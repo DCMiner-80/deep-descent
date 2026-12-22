@@ -140,20 +140,22 @@ export class GameAudio {
       osc.connect(filt); osc2.connect(filt); filt.connect(g); g.connect(this.master);
       src.connect(nf); nf.connect(ng); ng.connect(this.master);
       osc.start(t); osc2.start(t); src.start(t);
-      this.engine = { osc, osc2, filt, g, g2, src, ng };
+      this.engine = { osc, osc2, filt, g, g2, src, nf, ng };
     } catch { this.engine = null; }
   }
 
   updateEngine(speedRatio = 0, boosting = false, active = true) {
     if (!this.ctx || !this.engine) return;
-    const e = this.engine; const t = this.ctx.currentTime;
-    const target = active ? 0.026 + Math.min(1.3, speedRatio) * 0.028 + (boosting ? 0.03 : 0) : 0;
-    e.g.gain.setTargetAtTime(target, t, 0.12);
-    e.ng.gain.setTargetAtTime(active ? 0.015 + speedRatio * 0.035 + (boosting ? 0.04 : 0) : 0, t, 0.12);
-    e.osc.frequency.setTargetAtTime(52 + speedRatio * 42 + (boosting ? 22 : 0), t, 0.15);
-    e.osc2.frequency.setTargetAtTime(82 + speedRatio * 55 + (boosting ? 25 : 0), t, 0.15);
-    e.filt.frequency.setTargetAtTime(220 + speedRatio * 430 + (boosting ? 300 : 0), t, 0.15);
-    e.nf.frequency.setTargetAtTime(150 + speedRatio * 360 + (boosting ? 250 : 0), t, 0.15);
+    try {
+      const e = this.engine; const t = this.ctx.currentTime;
+      const target = active ? 0.026 + Math.min(1.3, speedRatio) * 0.028 + (boosting ? 0.03 : 0) : 0;
+      e.g.gain.setTargetAtTime(target, t, 0.12);
+      e.ng.gain.setTargetAtTime(active ? 0.015 + speedRatio * 0.035 + (boosting ? 0.04 : 0) : 0, t, 0.12);
+      e.osc.frequency.setTargetAtTime(52 + speedRatio * 42 + (boosting ? 22 : 0), t, 0.15);
+      e.osc2.frequency.setTargetAtTime(82 + speedRatio * 55 + (boosting ? 25 : 0), t, 0.15);
+      e.filt.frequency.setTargetAtTime(220 + speedRatio * 430 + (boosting ? 300 : 0), t, 0.15);
+      e.nf.frequency.setTargetAtTime(150 + speedRatio * 360 + (boosting ? 250 : 0), t, 0.15);
+    } catch { /* audio is optional */ }
   }
 
   setAlarm(on) {

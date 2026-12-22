@@ -535,6 +535,7 @@ function addRoomProps(parent, cell, mats) {
 export function buildMine(world) {
   const group = new THREE.Group();
   const cells = world.cells || CELLS;
+  const cellById = world.cellById || CELL_BY_ID;
   const accentMats = new Map();
   const glowStripMat = (hex, opacity = 0.85) => {
     const key = `${hex}:${opacity}`;
@@ -561,7 +562,7 @@ export function buildMine(world) {
         group.add(mesh);
       }
       if (cell.portals[face]) {
-        const dest = CELL_BY_ID[cell.portals[face]];
+        const dest = cellById[cell.portals[face]];
         addPortalTrim(group, face, basis, cell, dest ? dest.kind : 'start');
       }
     }
@@ -786,11 +787,13 @@ export function createBotVisual(kind) {
 // Reactor, exit pad, pickups
 // ---------------------------------------------------------------------------
 
-export function createReactor() {
+export function createReactor(world = null) {
   const group = new THREE.Group();
-  group.position.set(...REACTOR_POS);
-  const [rx, ry, rz] = REACTOR_POS;
-  const floorY = CELL_BY_ID.reactor.c[1] - CELL_BY_ID.reactor.h[1];
+  const pos = world?.reactorPos || REACTOR_POS;
+  const rc = world?.cellById?.[world.reactorCellId] || CELL_BY_ID.reactor;
+  group.position.set(...pos);
+  const [rx, ry, rz] = pos;
+  const floorY = rc.c[1] - rc.h[1];
   const baseH = ry - floorY - 3.2;
   const base = new THREE.Mesh(new THREE.CylinderGeometry(3.4, 5.4, baseH, 10), sharedMat(0x2a1c22, { roughness: 0.48, metalness: 0.75 }));
   base.position.y = -3.2 - baseH / 2; group.add(base);
@@ -856,10 +859,12 @@ export function updateReactorVisual(group, t, dt, hpFrac, alive) {
   }
 }
 
-export function createExitPad() {
+export function createExitPad(world = null) {
   const group = new THREE.Group();
-  const [ex, ey, ez] = EXIT_POS;
-  const floorY = CELL_BY_ID.bay.c[1] - CELL_BY_ID.bay.h[1];
+  const pos = world?.exitPos || EXIT_POS;
+  const bc = world?.cellById?.[world.exitCellId] || CELL_BY_ID.bay;
+  const ex = pos[0], ez = pos[2];
+  const floorY = bc.c[1] - bc.h[1];
   group.position.set(ex, 0, ez);
   const baseMat = sharedMat(0x23313e, { roughness: 0.5, metalness: 0.75 });
   const base = new THREE.Mesh(new THREE.CylinderGeometry(4.7, 5.1, 0.5, 28), baseMat); base.position.y = floorY + 0.25; group.add(base);
@@ -886,7 +891,8 @@ export function createExitPad() {
   const tex = new THREE.CanvasTexture(c); tex.colorSpace = THREE.SRGBColorSpace;
   const signMat = new THREE.MeshBasicMaterial({ map: tex, transparent: true, toneMapped: false });
   const sign = new THREE.Mesh(new THREE.PlaneGeometry(8.4, 2.1), signMat);
-  sign.position.set(0, -2.3, -17.55); group.add(sign);
+  const wallLocalZ = (bc.c[2] - bc.h[2]) - ez + 0.45;
+  sign.position.set(0, floorY + 9.7, wallLocalZ); group.add(sign);
   const drawSign = (unlocked) => {
     const g = c.getContext('2d');
     g.clearRect(0, 0, 512, 128);
@@ -901,7 +907,7 @@ export function createExitPad() {
   drawSign(false);
   let unlocked = false;
   const light = new THREE.PointLight(0xff3d56, 45, 42, 1.7);
-  light.position.set(ex, -4, ez); group.add(light);
+  light.position.set(0, floorY + 8, 0); group.add(light);
   return {
     group,
     light,
@@ -934,6 +940,9 @@ export function createPickupVisual(type) {
     shield: { color: '#58f0d5', hex: 0x58f0d5, shape: 'octa' },
     energy: { color: '#ffe066', hex: 0xffe066, shape: 'ico' },
     ammo: { color: '#ff9a4d', hex: 0xff9a4d, shape: 'missile' },
+    quad: { color: '#ff4fa3', hex: 0xff4fa3, shape: 'ico' },
+    haste: { color: '#7dff7a', hex: 0x7dff7a, shape: 'octa' },
+    repair: { color: '#8fd3ff', hex: 0x8fd3ff, shape: 'octa' },
   }[type] || { color: '#58f0d5', hex: 0x58f0d5, shape: 'octa' };
   const base = new THREE.Mesh(new THREE.CylinderGeometry(1.25, 1.5, 0.35, 6), sharedMat(0x24313c, { roughness: 0.45, metalness: 0.8 }));
   base.position.y = -1.6; group.add(base);
@@ -960,6 +969,32 @@ export function createPickupVisual(type) {
   }
   const glow = makeGlowSprite(conf.color, 4.4, 0.8); orb.add(glow);
   group.userData = { orb, ring, ringMat, glow, type, baseColor: conf.hex };
+  if (type === 'quad' || type === 'haste' || type === 'repair') {
+    // Power pickups get a larger beacon ring so they read as high-value targets.
+    ring.scale.setScalar(1.35);
+    glow.scale.setScalar(1.25);
+  }
+  return group;
+}
+
+export function createRelayVisual(pos) {
+  const group = new THREE.Group();
+  group.position.set(pos[0], pos[1], pos[2]);
+  const hullMat = sharedMat(0x2a3442, { roughness: 0.42, metalness: 0.82 });
+  const pylon = new THREE.Mesh(new THREE.CylinderGeometry(0.85, 1.35, 2.6, 6), hullMat);
+  group.add(pylon);
+  const ringMat = new THREE.MeshBasicMaterial({ color: 0x58e9ff, toneMapped: false });
+  ringMat.userData.shared = false;
+  const ring = new THREE.Mesh(new THREE.TorusGeometry(2.5, 0.16, 6, 28), ringMat);
+  ring.rotation.x = Math.PI / 2; group.add(ring);
+  const ring2 = new THREE.Mesh(new THREE.TorusGeometry(2.0, 0.1, 6, 24), ringMat);
+  ring2.rotation.y = Math.PI / 2; group.add(ring2);
+  const coreMat = new THREE.MeshBasicMaterial({ color: 0x9df6ff, toneMapped: false });
+  coreMat.userData.shared = false;
+  const core = new THREE.Mesh(new THREE.OctahedronGeometry(1.15, 0), coreMat);
+  core.position.y = 0.4; group.add(core);
+  const glow = makeGlowSprite('#58e9ff', 6.5, 0.7); group.add(glow);
+  group.userData = { ring, ring2, core, coreMat, ringMat, glow, alive: true, hpFrac: 1 };
   return group;
 }
 

@@ -6,7 +6,7 @@ import { UnrealBloomPass } from 'three/addons/postprocessing/UnrealBloomPass.js'
 import { OutputPass } from 'three/addons/postprocessing/OutputPass.js';
 import {
   WEAPONS, BOT_TYPES, PLAYER_COLORS, FLARE, SHIP_MAX_SHIELD, SHIP_MAX_ENERGY,
-  SHIP_MAX_BOOST, KILL_LIMIT, ESCAPE_SECONDS,
+  SHIP_MAX_BOOST, KILL_LIMIT, ESCAPE_SECONDS, POWERUP_TYPES, TEAM_COLORS, TEAM_NAMES, TEAM_SHORT,
 } from '../shared/config.js';
 import {
   createWorld, makeCollisionBoxes, insideBoxes, cellAtPoint, cellPathToWaypoints, findCellPath,
@@ -16,6 +16,7 @@ import {
 import {
   buildMine, createShip, createBotVisual, createReactor, updateReactorVisual, createExitPad,
   createPickupVisual, updatePickupVisual, createDustField, disposeObject, makeGlowSprite, cssColor,
+  createRelayVisual,
 } from './models.js';
 import { Effects } from './effects.js';
 import { HostSim } from './host.js';
@@ -40,9 +41,11 @@ const r2 = (v) => Math.round(v * 100) / 100;
 const r3 = (v) => Math.round(v * 1000) / 1000;
 const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
 const byId = (id) => document.getElementById(id);
+const REVIVE_RANGE = 17;
+const REVIVE_CHECK_RANGE = 26; // latency allowance for the reviver's last known position
 
 function loadSettings() {
-  const defaults = { sensitivity: 1, invertY: false, volume: 0.65, muted: false };
+  const defaults = { sensitivity: 1, invertY: false, volume: 0.65, muted: false, fov: 78, flightAssist: false };
   try {
     const raw = JSON.parse(localStorage.getItem('dd_settings') || '{}');
     return {
@@ -50,15 +53,33 @@ function loadSettings() {
       invertY: !!raw.invertY,
       volume: clamp(Number.isFinite(Number(raw.volume)) ? Number(raw.volume) : 0.65, 0, 1),
       muted: !!raw.muted,
+      fov: clamp(Number.isFinite(Number(raw.fov)) ? Number(raw.fov) : 78, 60, 110),
+      flightAssist: !!raw.flightAssist,
     };
   } catch { return defaults; }
 }
 
+function teamKills(game, team) {
+  if (!game) return 0;
+  let total = 0;
+  for (const pid of [game.pid, ...game.players.keys()]) {
+    if (pid && game.teamOf(pid) === team) total += game.ensureScore(pid).kills || 0;
+  }
+  return total;
+}
+
 function ksCheck(game, killerPid) {
   if (!game || !killerPid) return false;
-  const sc = game.ensureScore(killerPid);
-  return game.matchMode === 'anarchy' && sc.kills >= KILL_LIMIT;
+  const limit = game.world?.killLimit || KILL_LIMIT;
+  if (game.matchMode === 'anarchy') return game.ensureScore(killerPid).kills >= limit;
+  if (game.matchMode === 'team') return teamKills(game, game.teamOf(killerPid)) >= limit;
+  return false;
 }
+
+const RADIO_LINES = {
+  attack: 'ATTACK THE TARGET!', defend: 'DEFEND THE OBJECTIVE!', help: 'NEED BACKUP!',
+  nice: 'NICE SHOT!', revive: 'REVIVE ME!', exit: 'HEAD FOR THE EXIT!',
+};
 
 export class Game {
   constructor(canvas, opts = {}) {
@@ -90,6 +111,7 @@ export class Game {
     this.matchId = 0;
     this.matchMode = 'coop';
     this.matchDifficulty = 'pilot';
+    this.team = 0;
     this.worldSeed = 0;
     this.pendingInfo = null;
 
@@ -142,6 +164,12 @@ export class Game {
     this.currentCellId = 'bay';
     this.lastFeed = [];
     this.bannerUntil = 0;
+    this.pings = [];
+    this.extracted = false;
+    this.buffs = { quadUntil: 0, hasteUntil: 0 };
+    this.reviveCooldown = 0;
+    this.relayVisuals = [];
+    this.padPrev = { b: false, x: false, y: false, a: false };
 
     // HUD helpers
     this.dom = {};
@@ -271,7 +299,7 @@ export class Game {
       this.worldRoot = null;
     }
     this.mine = null; this.reactor = null; this.exitPad = null; this.heroShip.visible = false;
-    this.botRender = []; this.pickupVisuals = []; this.hostSim = null;
+    this.botRender = []; this.pickupVisuals = []; this.hostSim = null; this.relayVisuals = [];
   }
 
   setupWorldVisuals(world, { hero = false } = {}) {
@@ -289,11 +317,17 @@ export class Game {
 
     this.mine = buildMine(world);
     this.worldRoot.add(this.mine);
-    this.reactor = createReactor();
+    this.reactor = createReactor(world);
     this.worldRoot.add(this.reactor);
-    this.exitPad = createExitPad();
+    this.exitPad = createExitPad(world);
     this.worldRoot.add(this.exitPad.group);
     this.exitPad.setUnlocked(false);
+    this.relayVisuals = [];
+    for (const r of world.relays || []) {
+      const vis = createRelayVisual(r.pos);
+      this.worldRoot.add(vis);
+      this.relayVisuals.push(vis);
+    }
 
     this.pickupVisuals = [];
     world.pickups.forEach((p, i) => {
@@ -306,7 +340,7 @@ export class Game {
     this.pickupState = world.pickups.map((p) => ({ id: p.id, active: true, respawnAt: 0 }));
 
     this.botRender = [];
-    if (!hero && world.mode === 'coop') {
+    if (!hero && world.bots.length) {
       for (const def of world.bots) {
         const group = createBotVisual(def.kind);
         group.position.set(def.home[0], def.home[1], def.home[2]);
@@ -330,7 +364,7 @@ export class Game {
     this.audio.setAlarm(false);
     this.audio.updateEngine(0, false, false);
     this.buildHeroCurve();
-    this.heroWorld = createWorld(HERO_SEED, 'coop', 'pilot');
+    this.heroWorld = createWorld(HERO_SEED, 'coop', 'pilot', { mapId: 'abyss' });
     this.setupWorldVisuals(this.heroWorld, { hero: true });
     this.reactorDownHandled = false;
     this.camera.fov = 66;
@@ -388,8 +422,21 @@ export class Game {
       const live = this.matchMode === 'coop' || this.screenMode === 'hero' ? this.reactorHp > 0 : true;
       updateReactorVisual(this.reactor, this.time, dt, clamp(this.reactorHp / Math.max(1, this.reactorMax), 0, 1), live);
       const pulse = 0.7 + 0.3 * Math.sin(this.time * 2.6);
-      this.reactorLight.position.set(REACTOR_POS[0], REACTOR_POS[1], REACTOR_POS[2]);
+      const rp = this.world?.reactorPos || REACTOR_POS;
+      this.reactorLight.position.set(rp[0], rp[1], rp[2]);
       this.reactorLight.intensity = live ? 160 + pulse * 90 + (1 - this.reactorHp / Math.max(1, this.reactorMax)) * 90 : 0;
+    }
+    for (let i = 0; i < this.relayVisuals.length; i++) {
+      const vis = this.relayVisuals[i]; const r = this.hostSim?.relays[i]; const u = vis.userData;
+      const alive = !r || r.alive;
+      u.alive = alive;
+      if (!alive) { u.ringMat.color.setHex(0x3a2328); u.coreMat.color.setHex(0x4a2a30); u.glow.material.opacity = 0.08; }
+      else {
+        u.ringMat.color.setHex(0x58e9ff); u.coreMat.color.setHex(0x9df6ff); u.glow.material.opacity = 0.6 + 0.18 * Math.sin(this.time * 4 + i);
+        u.ring.rotation.z = this.time * 0.8 + i; u.ring2.rotation.x = this.time * 0.5; u.core.rotation.y = this.time * 1.4;
+        const frac = r ? clamp(r.hp / Math.max(1, r.maxHp), 0, 1) : 1;
+        vis.scale.setScalar(0.9 + 0.1 * frac + 0.03 * Math.sin(this.time * 5 + i));
+      }
     }
     if (this.exitPad) this.exitPad.update(this.time);
     for (let i = 0; i < this.pickupVisuals.length; i++) {
@@ -464,12 +511,13 @@ export class Game {
   // -------------------------------------------------------------------------
   // Session setup, match lifecycle and realtime protocol
   // -------------------------------------------------------------------------
-  configureSession({ code, pid, name, color, joinOrder, transport }) {
+  configureSession({ code, pid, name, color, joinOrder, team, transport }) {
     this.roomCode = code;
     this.pid = pid;
     this.name = name;
     this.color = color;
     this.joinOrder = joinOrder;
+    this.team = Number.isFinite(+team) ? +team : 0;
     this.transport = transport || null;
     this.scores.clear();
     this.online = new Set([pid]);
@@ -491,6 +539,9 @@ export class Game {
     this.reactorHp = this.reactorMax;
     this.escapeActive = false; this.escapeRemaining = -1; this.reactorDownHandled = false;
     this.exitCooldown = 0; this.elapsed = 0; this.netAcc = 0;
+    this.pings = []; this.extracted = false; this.buffs = { quadUntil: 0, hasteUntil: 0 };
+    this.reviveCooldown = 0; this.exitCooldown = 0;
+    if (this.dom.pingLayer) this.dom.pingLayer.replaceChildren();
     this.pickupState = this.world.pickups.map((p) => ({ id: p.id, active: true, respawnAt: 0 }));
     this.botRender.forEach((h) => {
       h.pos.set(h.group.position.x, h.group.position.y, h.group.position.z);
@@ -504,22 +555,24 @@ export class Game {
   }
 
   prepareMatch(info) {
+    const mapId = info.mapId || (info.mode === 'coop' ? 'abyss' : 'arena');
+    const rules = info.rules || {};
     const same = this.world && this.world.mode === info.mode && this.worldSeed === info.seed
-      && this.matchId === info.matchId && !this.ended;
-    this.pendingInfo = { ...info };
+      && this.world.mapId === mapId && this.matchId === info.matchId && !this.ended;
+    this.pendingInfo = { ...info, mapId, rules };
     if (same) return;
     this.matchId = info.matchId;
     this.worldSeed = info.seed;
     this.matchMode = info.mode;
     this.matchDifficulty = info.difficulty;
-    const world = createWorld(info.seed, info.mode, info.difficulty);
+    const world = createWorld(info.seed, info.mode, info.difficulty, { mapId, rules });
     this.screenMode = 'match';
     this.setupWorldVisuals(world, { hero: false });
     this.matchActive = false; this.ended = false; this.finishNotified = false;
     this.joinedActive = false; this.pendingJoin = false; this.summary = null;
     this.isHost = false; this.hostPid = null; this.hostGraceUntil = Infinity;
     this.initializeRuntime();
-    this.camera.fov = 78; this.camera.updateProjectionMatrix();
+    this.camera.fov = clamp(this.settings.fov || 78, 60, 110); this.camera.updateProjectionMatrix();
     this.heroShip.visible = false;
   }
 
@@ -534,12 +587,15 @@ export class Game {
 
   beginMatch(info) {
     const now = performance.now();
-    if (!this.pendingInfo || this.worldSeed !== info.seed || this.matchId !== info.matchId || this.matchMode !== info.mode || !this.world) {
+    const mapId = info.mapId || (info.mode === 'coop' ? 'abyss' : 'arena');
+    const rules = info.rules || {};
+    if (!this.pendingInfo || this.worldSeed !== info.seed || this.matchId !== info.matchId || this.matchMode !== info.mode || !this.world || this.world.mapId !== mapId) {
       this.ended = false;
       this.prepareMatch(info);
     }
     this.matchId = info.matchId; this.worldSeed = info.seed;
     this.matchMode = info.mode; this.matchDifficulty = info.difficulty;
+    this.team = (Number.isFinite(+info.team) ? +info.team : this.team) === 1 ? 1 : 0;
     this.initializeRuntime();
     this.resetBotsForNewMatch();
     this.ended = false; this.finishNotified = false; this.pendingJoin = false;
@@ -547,11 +603,11 @@ export class Game {
     this.elapsed = 0; this.currentCellId = 'bay';
     this.hostPid = null; this.isHost = false;
     this.hostGraceUntil = now + (this.joinOrder === 0 ? 0 : 1700);
-    const spawn = spawnPointForMatch(this.world, this.matchMode, this.joinOrder);
+    const spawn = spawnPointForMatch(this.world, this.matchMode, this.joinOrder, this.team);
     this.resetMe(spawn, now);
     this.updateHost(now, true);
     this.screenMode = 'match';
-    this.camera.fov = 78; this.camera.updateProjectionMatrix();
+    this.camera.fov = clamp(this.settings.fov || 78, 60, 110); this.camera.updateProjectionMatrix();
     this.mapOpen = false; this.mapHeld = false;
     this.dom.mapOverlay?.classList.add('hidden');
     this.setVisible('waiting-overlay', false);
@@ -563,22 +619,29 @@ export class Game {
     this.netAcc = NET_TICK;
     this.audio.startEngine(); this.audio.init();
     this.audio.setAlarm(false);
-    if (this.matchMode === 'anarchy') this.showBanner('ANARCHY', `FIRST PILOT TO ${KILL_LIMIT} KILLS TAKES THE SECTOR`, 3.2);
-    else this.showBanner('MINE RUN', 'DESTROY THE REACTOR CORE', 3.2);
-    this.addFeed(this.matchMode === 'anarchy' ? 'ANARCHY PROTOCOL ACTIVE — ALL WEAPONS HOT' : 'MISSION START — FIND AND DESTROY THE REACTOR', 'info');
+    const mapLabel = String(this.world.mapName || '').toUpperCase();
+    if (this.matchMode === 'anarchy') this.showBanner('ANARCHY', `FIRST PILOT TO ${this.world.killLimit} KILLS // ${mapLabel}`, 3.2);
+    else if (this.matchMode === 'team') this.showBanner('TEAM ANARCHY', `${TEAM_NAMES[this.team]} — FIRST SQUAD TO ${this.world.killLimit} KILLS`, 3.2);
+    else this.showBanner('MINE RUN', `${mapLabel} // DESTROY THE REACTOR CORE`, 3.2);
+    this.addFeed(this.matchMode === 'coop'
+      ? (this.world.relaysEnabled ? 'MISSION START — BREAK THE RELAYS, DESTROY THE REACTOR' : 'MISSION START — DESTROY THE REACTOR, THEN EXTRACT')
+      : this.matchMode === 'team' ? `${TEAM_NAMES[this.team] || TEAM_NAMES[0]} DEPLOYED — NO FRIENDLY FIRE` : 'ANARCHY PROTOCOL ACTIVE — ALL WEAPONS HOT', 'info');
+    if (this.matchMode === 'coop' && this.world.relaysEnabled) this.addFeed('SHIELD RELAYS CUT REACTOR DAMAGE TO 35% — DESTROY THEM FIRST', 'info');
   }
 
   joinInProgress(info) {
     const now = performance.now();
+    const mapId = info.mapId || (info.mode === 'coop' ? 'abyss' : 'arena');
+    const rules = info.rules || {};
     this.matchId = info.matchId; this.worldSeed = info.seed;
     this.matchMode = info.mode; this.matchDifficulty = info.difficulty;
-    if (!this.world || this.world.mode !== info.mode || this.worldSeed !== info.seed || this.pendingInfo?.matchId !== info.matchId) {
+    if (!this.world || this.world.mode !== info.mode || this.worldSeed !== info.seed || this.world.mapId !== mapId || this.pendingInfo?.matchId !== info.matchId) {
       this.pendingInfo = null;
       this.matchId = info.matchId; this.worldSeed = info.seed; this.matchMode = info.mode; this.matchDifficulty = info.difficulty;
       this.screenMode = 'match';
-      this.setupWorldVisuals(createWorld(info.seed, info.mode, info.difficulty), { hero: false });
+      this.setupWorldVisuals(createWorld(info.seed, info.mode, info.difficulty, { mapId, rules }), { hero: false });
     }
-    this.pendingInfo = { ...info };
+    this.pendingInfo = { ...info, mapId, rules };
     this.ended = false; this.finishNotified = false; this.matchActive = false;
     this.pendingJoin = true; this.joinedActive = false; this.summary = null;
     this.isHost = false; this.hostPid = null; this.hostGraceUntil = Infinity;
@@ -586,7 +649,7 @@ export class Game {
     this.resetBotsForNewMatch();
     this.joinRequestedAt = now; this.syncRetryAt = 0; this.helloCooldown = 0;
     this.screenMode = 'match';
-    this.camera.fov = 78; this.camera.updateProjectionMatrix();
+    this.camera.fov = clamp(this.settings.fov || 78, 60, 110); this.camera.updateProjectionMatrix();
     this.opts.onEnterGame?.();
     this.setVisible('waiting-overlay', true);
     this.setVisible('respawn-overlay', false);
@@ -612,7 +675,7 @@ export class Game {
     if (!this.pendingJoin || !this.world || !this.hostSim) return;
     this.pendingJoin = false; this.joinedActive = true; this.matchActive = true; this.ended = false;
     this.elapsed = 0; this.initializeRuntime(); this.resetBotsForNewMatch();
-    const spawn = spawnPointForMatch(this.world, this.matchMode, this.joinOrder);
+    const spawn = spawnPointForMatch(this.world, this.matchMode, this.joinOrder, this.team);
     this.resetMe(spawn, now);
     this.setVisible('waiting-overlay', false);
     this.hostPid = this.pid; this.isHost = false; this.hostGraceUntil = 0;
@@ -620,7 +683,7 @@ export class Game {
     this.netAcc = NET_TICK; this.helloCooldown = 2.5; this.escapeSentAt = 0;
     this.audio.startEngine(); this.audio.init();
     this.sendHello(true, false);
-    this.showBanner(this.matchMode === 'anarchy' ? 'ANARCHY' : 'MINE REBUILT', this.matchMode === 'anarchy' ? 'First to 15 kills' : 'No host found — taking command', 2.6);
+    this.showBanner(this.matchMode === 'coop' ? 'MINE REBUILT' : this.matchMode === 'team' ? 'TEAM ANARCHY' : 'ANARCHY', 'No host found — taking command', 2.6);
     this.addToast('NO ACTIVE HOST — YOU HAVE COMMAND', 'warn');
   }
 
@@ -632,6 +695,28 @@ export class Game {
     let s = this.scores.get(pid);
     if (!s) { s = { score: 0, kills: 0, deaths: 0 }; this.scores.set(pid, s); }
     return s;
+  }
+
+  teamOf(pid) {
+    if (!pid) return 0;
+    if (pid === this.pid) return this.team || 0;
+    return this.players.get(pid)?.team ?? 0;
+  }
+
+  winDetailFor(killerPid) {
+    if (this.matchMode === 'team') return `team:${this.teamOf(killerPid)}`;
+    return String(killerPid || '');
+  }
+
+  participantCount() {
+    const now = performance.now();
+    let n = this.joinedActive ? 1 : 0;
+    for (const pl of this.players.values()) {
+      if (!pl.joined || !pl.online) continue;
+      if (now - Math.max(pl.lastRecv, pl.metaAt) > 5000) continue;
+      n++;
+    }
+    return Math.max(1, n);
   }
 
   packPlayerBase(pl) {
@@ -728,9 +813,12 @@ export class Game {
   pickSpawnFar() {
     const existing = [];
     for (const pl of this.players.values()) if (pl.joined && pl.alive) existing.push(pl.targetPos);
+    const ffaQ = [0, -Math.SQRT1_2, 0, Math.SQRT1_2];
     const list = this.matchMode === 'anarchy'
-      ? this.world.arenaSpawns.map((p) => ({ p, q: [0, -Math.SQRT1_2, 0, Math.SQRT1_2] }))
-      : this.world.startSpawns;
+      ? this.world.arenaSpawns.map((p) => ({ p, q: ffaQ }))
+      : this.matchMode === 'team'
+        ? (this.team === 1 ? this.world.teamSpawns : this.world.startSpawns.map((s) => s.p)).map((p) => ({ p, q: ffaQ }))
+        : this.world.startSpawns;
     let best = list[0], bestD = -1;
     for (const cand of list) {
       const cp = cand.p;
@@ -763,7 +851,7 @@ export class Game {
 
   sendHello(active, wantSync) {
     this.transport?.broadcast('hello', {
-      i: this.pid, j: this.joinOrder, n: this.name, c: this.color,
+      i: this.pid, j: this.joinOrder, n: this.name, c: this.color, t: this.team || 0,
       a: active ? 1 : 0, w: wantSync ? 1 : 0,
     });
   }
@@ -773,7 +861,7 @@ export class Game {
     if (!force && (!this.matchActive || this.ended || this.pendingJoin)) return;
     const shots = this.outShots.splice(0);
     const events = this.outEvents.splice(0);
-    const batch = { i: this.pid, j: this.joinOrder, m: this.matchId, p: this.packSelf() };
+    const batch = { i: this.pid, j: this.joinOrder, m: this.matchId, p: this.packSelf(), t: this.team || 0 };
     if (shots.length) batch.s = shots;
     if (events.length) batch.ev = events;
     if (this.isHost && this.hostSim) {
@@ -799,9 +887,12 @@ export class Game {
       players.push([pl.pid, pl.joinOrder, [r2(pl.targetPos.x), r2(pl.targetPos.y), r2(pl.targetPos.z), r3(pl.targetQuat.x), r3(pl.targetQuat.y), r3(pl.targetQuat.z), r3(pl.targetQuat.w), r2(pl.vel.x), r2(pl.vel.y), r2(pl.vel.z), Math.round(pl.shield), Math.round(pl.energy), Math.round(pl.boost), pl.alive ? 1 : 0, pl.flags]]);
     }
     const pk = this.pickupState.filter((p) => !p.active).map((p) => [p.id, Math.max(0, Math.round(p.respawnAt - performance.now()))]);
+    const tm = { [this.pid]: this.team || 0 };
+    for (const pl of this.players.values()) if (pl.joined) tm[pl.pid] = pl.team ?? 0;
     const data = {
       t: 'sync', i: this.pid, j: this.joinOrder, to: toPid, m: this.matchId,
-      el: Math.round(this.elapsed * 10) / 10, b: this.hostSim.fullSnapshot(), g: this.hostSim.meta(), sc, pk, p: players,
+      el: Math.round(this.elapsed * 10) / 10, b: this.hostSim.fullSnapshot(), g: this.hostSim.meta(), sc, pk, p: players, tm,
+      mapId: this.world?.mapId, rules: this.world ? { killLimit: this.world.killLimit, roundMinutes: this.world.roundMinutes, botCount: this.world.botCount, relays: this.world.relaysEnabled } : null,
     };
     this.transport?.broadcast('sync', data);
   }
@@ -815,7 +906,7 @@ export class Game {
       if (!d || typeof d.i !== 'string') continue;
       set.add(d.i);
       if (d.i === this.pid) continue;
-      const rec = this.ensurePlayer(d.i, { joinOrder: d.j, name: d.n, color: d.c });
+      const rec = this.ensurePlayer(d.i, { joinOrder: d.j, name: d.n, color: d.c, team: d.t });
       if (rec && rec.joinOrder !== d.j && Number.isFinite(d.j)) rec.joinOrder = d.j;
     }
     this.online = set; this.online.add(this.pid);
@@ -842,7 +933,7 @@ export class Game {
     if (this.screenMode !== 'match') return;
     const pid = data.i;
     const now = performance.now();
-    let rec = this.ensurePlayer(pid, { joinOrder: data.j, name: data.n, color: data.c });
+    let rec = this.ensurePlayer(pid, { joinOrder: data.j, name: data.n, color: data.c, team: data.t });
     if (!rec) return;
     rec.metaAt = now;
     if (data.a) {
@@ -861,7 +952,7 @@ export class Game {
     if (!this.hostSim) return;
     const now = performance.now();
     const from = data.i;
-    const rec = this.ensurePlayer(from, { joinOrder: data.j });
+    const rec = this.ensurePlayer(from, { joinOrder: data.j, team: data.t });
     if (!rec) return;
     rec.joined = true; rec.online = true; rec.lastRecv = now; rec.metaAt = now;
     if (this.pendingJoin) { this.updateHost(now); return; }
@@ -902,11 +993,21 @@ export class Game {
         sc.deaths = clamp(Number(val[2]) || 0, 0, 999);
       }
     }
+    if (data.tm && typeof data.tm === 'object') {
+      for (const [pid, t] of Object.entries(data.tm)) {
+        const tv = +t === 1 ? 1 : 0;
+        if (pid === this.pid) this.team = tv;
+        else {
+          const r = this.ensurePlayer(pid);
+          if (r && r.team !== tv) { r.team = tv; this.refreshPlayerVisuals(r); }
+        }
+      }
+    }
     if (Array.isArray(data.pk)) {
       this.pickupState.forEach((p) => { p.active = true; p.respawnAt = 0; });
       for (const entry of data.pk) {
         const st = this.pickupState[entry[0]];
-        if (st) { st.active = false; st.respawnAt = now + clamp(Number(entry[1]) || 0, 0, 60000); }
+        if (st) { st.active = false; st.respawnAt = now + clamp(Number(entry[1]) || 0, 0, 70000); }
       }
     }
     if (Array.isArray(data.p)) {
@@ -923,6 +1024,7 @@ export class Game {
   }
 
   activateFromSync(data, now) {
+    if (data.tm && typeof data.tm === 'object' && data.tm[this.pid] !== undefined) this.team = +data.tm[this.pid] === 1 ? 1 : 0;
     const spawn = this.pickSpawnFar();
     this.resetMe(spawn, now);
     this.pendingJoin = false; this.joinedActive = true; this.matchActive = true; this.ended = false;
@@ -936,7 +1038,7 @@ export class Game {
       this.hostSim.escapeActive = true;
       this.escapeActive = true; this.escapeRemaining = this.hostSim.escapeRemaining;
       this.audio.setAlarm(true);
-      this.showBanner('REACTOR DESTROYED', 'Escape to the Landing Bay', 3);
+      this.showBanner('REACTOR DESTROYED', 'ALL PILOTS ESCAPE TO THE EXIT', 3);
     }
     this.hostPid = data.i;
     this.hostGraceUntil = now + 2200;
@@ -945,7 +1047,8 @@ export class Game {
     this.audio.startEngine(); this.audio.init();
     this.sendHello(true, false);
     this.opts.onRequestPresence?.();
-    this.showBanner(this.matchMode === 'anarchy' ? 'ANARCHY' : 'CREW LINKED', this.matchMode === 'anarchy' ? 'First to 15 kills' : 'Join the fight', 2.2);
+    const sub = this.matchMode === 'coop' ? 'Join the fight — all pilots must extract' : this.matchMode === 'team' ? `${TEAM_NAMES[this.team] || TEAM_NAMES[0]} — no friendly fire` : `First to ${this.world?.killLimit || KILL_LIMIT} kills`;
+    this.showBanner(this.matchMode === 'anarchy' ? 'ANARCHY' : this.matchMode === 'team' ? 'TEAM ANARCHY' : 'CREW LINKED', sub, 2.2);
   }
 
   // -------------------------------------------------------------------------
@@ -958,6 +1061,7 @@ export class Game {
       const j = Number.isFinite(+info.joinOrder) ? +info.joinOrder : 99;
       pl = {
         pid, joinOrder: j, name: `PILOT ${String(pid).slice(-3).toUpperCase()}`,
+        team: Number.isFinite(+info.team) ? (+info.team === 1 ? 1 : 0) : 0,
         color: PLAYER_COLORS[((j % PLAYER_COLORS.length) + PLAYER_COLORS.length) % PLAYER_COLORS.length],
         online: true, joined: false, offlineAt: 0, lastRecv: 0, metaAt: 0,
         pos: new THREE.Vector3(), targetPos: new THREE.Vector3(), vel: new THREE.Vector3(),
@@ -973,6 +1077,7 @@ export class Game {
     if (info.name) { const n = String(info.name).replace(/[<>]/g, '').slice(0, 16).trim(); if (n && n !== pl.name) { pl.name = n; changed = true; } }
     if (info.color && /^#[0-9a-fA-F]{6}$/.test(info.color) && info.color !== pl.color) { pl.color = info.color; changed = true; }
     if (Number.isFinite(+info.joinOrder) && +info.joinOrder !== pl.joinOrder) { pl.joinOrder = +info.joinOrder; if (!info.color) pl.color = PLAYER_COLORS[((pl.joinOrder % 8) + 8) % 8]; changed = true; }
+    if (info.team !== undefined && Number.isFinite(+info.team) && (+info.team === 1 ? 1 : 0) !== pl.team) { pl.team = +info.team === 1 ? 1 : 0; changed = true; }
     if (changed) this.refreshPlayerVisuals(pl);
     return pl;
   }
@@ -990,7 +1095,7 @@ export class Game {
     const fill = document.createElement('div'); fill.className = 'np-fill';
     bar.append(fill);
     el.append(top, bar);
-    el.style.setProperty('--c', pl.color);
+    el.style.setProperty('--c', this.colorOf(pl.pid) || pl.color);
     el.style.display = 'none';
     root.append(el);
     pl.labelBar = fill; pl.labelName = nm;
@@ -998,11 +1103,12 @@ export class Game {
   }
 
   refreshPlayerVisuals(pl) {
+    const color = this.colorOf(pl.pid) || pl.color;
     if (pl.label) {
-      pl.label.style.setProperty('--c', pl.color);
+      pl.label.style.setProperty('--c', color);
       if (pl.labelName) pl.labelName.textContent = pl.name;
     }
-    if (pl.ship && pl.shipColor !== pl.color) {
+    if (pl.ship && pl.shipColor !== color) {
       const parent = pl.ship.parent;
       if (parent) parent.remove(pl.ship);
       disposeObject(pl.ship);
@@ -1011,8 +1117,9 @@ export class Game {
   }
 
   makeRemoteShip(pl) {
-    const ship = createShip(pl.color);
-    pl.shipColor = pl.color;
+    const color = this.colorOf(pl.pid) || pl.color;
+    const ship = createShip(color);
+    pl.shipColor = color;
     const parent = this.worldRoot || this.scene;
     parent.add(ship);
     ship.position.copy(pl.pos); ship.quaternion.copy(pl.quat);
@@ -1074,9 +1181,139 @@ export class Game {
     const now = performance.now();
     for (const ev of events) {
       this.handleRemoteEvent(ev, this.pid, now);
-      this.outEvents.push(ev);
+      if (this.transport) this.outEvents.push(ev);
     }
     // Mission events are emitted by explicit hostEndMatch/broadcastMission calls.
+  }
+
+  buffMult() { return performance.now() < this.buffs.quadUntil ? 1.75 : 1; }
+
+  checkExtractionComplete() {
+    if (!this.isHost || this.ended || this.matchMode !== 'coop' || !this.hostSim || !this.matchActive) return;
+    if (this.hostSim.reactorHp > 0 || !this.hostSim.escapeActive) return;
+    const now = performance.now();
+    const active = [];
+    if (this.joinedActive) active.push({ pid: this.pid, living: !!(this.me?.alive || this.hostSim.escaped.has(this.pid)) });
+    for (const pl of this.players.values()) {
+      if (!pl.joined || !pl.online) continue;
+      if (now - Math.max(pl.lastRecv, pl.metaAt) > 5000) continue;
+      active.push({ pid: pl.pid, living: !!(pl.alive || this.hostSim.escaped.has(pl.pid)) });
+    }
+    const living = active.filter((a) => a.living);
+    if (!living.length) return;
+    if (living.every((a) => this.hostSim.escaped.has(a.pid))) {
+      const list = [...this.hostSim.escaped];
+      this.hostEndMatch('complete', list[list.length - 1] || this.pid);
+    }
+  }
+
+  roundWinnerDetail() {
+    if (this.matchMode === 'team') {
+      const a = teamKills(this, 0), b = teamKills(this, 1);
+      if (a !== b) return a > b ? 'team:0' : 'team:1';
+      let sa = 0, sb = 0;
+      for (const pid of [this.pid, ...this.players.keys()]) {
+        if (!pid) continue;
+        if (this.teamOf(pid) === 0) sa += this.ensureScore(pid).score; else sb += this.ensureScore(pid).score;
+      }
+      return sa >= sb ? 'team:0' : 'team:1';
+    }
+    let best = null;
+    const consider = (pid) => {
+      if (!pid) return;
+      const s = this.ensureScore(pid);
+      if (!best) { best = { pid, k: s.kills, d: s.deaths, sc: s.score }; return; }
+      if (s.kills > best.k || (s.kills === best.k && s.deaths < best.d) || (s.kills === best.k && s.deaths === best.d && s.score > best.sc)) best = { pid, k: s.kills, d: s.deaths, sc: s.score };
+    };
+    consider(this.pid);
+    for (const pl of this.players.values()) if (pl.joined || pl.online) consider(pl.pid);
+    return best?.pid || this.pid;
+  }
+
+  reviveLocal(reviverPid, now) {
+    if (!this.me || this.me.alive || this.matchMode !== 'coop' || this.ended) return;
+    const spawn = { p: [this.deathPos.x, this.deathPos.y, this.deathPos.z], q: [this.deathQuat.x, this.deathQuat.y, this.deathQuat.z, this.deathQuat.w] };
+    const invuln = now + 2600;
+    this.resetMe(spawn, invuln, true);
+    this.me.shield = 65; this.me.energy = Math.max(this.me.energy, 70); this.me.invulnUntil = invuln;
+    this.me.respawnAt = 0;
+    this.extracted = false;
+    this.setVisible('respawn-overlay', false);
+    this.spawnSparkBurst(this.me.p, '#7dff7a', 18, 5);
+    this.addToast('SHIP REVIVED — SHIELDS AT 65', 'good');
+    this.addFeed(`${reviverPid && reviverPid !== this.pid ? this.nameOf(reviverPid) : 'AN ALLY'} REVIVED ${this.name}`, 'good');
+    this.audio.escape();
+    this.netAcc = NET_TICK;
+  }
+
+  sendPing() {
+    if (!this.matchActive || this.ended || !this.me || !this.me.alive) return;
+    const now = performance.now();
+    if (now - (this.lastPingAt || 0) < 1200) return;
+    this.lastPingAt = now;
+    const fwd = _v1.set(0, 0, -1).applyQuaternion(this.me.q);
+    const pos = [this.me.p.x + fwd.x * 55, this.me.p.y + fwd.y * 55, this.me.p.z + fwd.z * 55];
+    const label = this.matchMode === 'coop' ? (this.reactorHp > 0 ? 'ATTACK HERE' : 'EXIT ROUTE') : 'CONTACT';
+    const color = this.matchMode === 'coop' ? '#ffe066' : this.matchMode === 'team' ? TEAM_COLORS[this.team] : '#ff8a8f';
+    const ev = ['ping', this.pid, r2(pos[0]), r2(pos[1]), r2(pos[2]), label, color];
+    this.addPing(this.pid, [pos[0], pos[1], pos[2]], label, color, false);
+    this.outEvents.push(ev);
+    this.audio.tone({ type: 'sine', freq: 880, endFreq: 1320, dur: 0.14, gain: 0.05 });
+  }
+
+  addPing(pid, pos, label, color, announce = true) {
+    const cleanPos = [clamp(+pos[0] || 0, -1000, 1000), clamp(+pos[1] || 0, -1000, 1000), clamp(+pos[2] || 0, -1000, 1000)];
+    const now = performance.now();
+    // One active ping per pilot.
+    this.pings = this.pings.filter((p) => p.pid !== pid && p.until > now);
+    this.pings.push({ pid: pid || '', pos: cleanPos, label: String(label || 'PING').toUpperCase().slice(0, 16), color: /^#[0-9a-fA-F]{6}$/.test(color || '') ? color : '#ffe066', until: now + 9000 });
+    if (this.pings.length > 10) this.pings.shift();
+    if (announce && pid !== this.pid) {
+      this.addFeed(`${this.nameOf(pid)} PINGS ${String(label || 'A LOCATION').toUpperCase()}`, 'info');
+      this.audio.tone({ type: 'sine', freq: 760, endFreq: 1040, dur: 0.1, gain: 0.035 });
+    }
+  }
+
+  sendRadio(code) {
+    if (!this.matchActive || this.ended || !this.me || !this.me.alive) return;
+    const now = performance.now();
+    if (now - (this.lastRadioAt || 0) < 1300) return;
+    this.lastRadioAt = now;
+    this.outEvents.push(['radio', this.pid, code]);
+    this.handleRadio(code, this.pid, true);
+  }
+
+  handleRadio(code, pid, self = false) {
+    const line = RADIO_LINES[code] || String(code || '').toUpperCase().slice(0, 20);
+    const who = self ? 'YOU' : this.nameOf(pid);
+    this.addFeed(`${who}: ${line}`, self ? 'self' : 'kill');
+    this.addToast(`${who}: ${line}`, self ? 'info' : 'warn');
+    if (!self) this.audio.tone({ type: 'square', freq: code === 'help' ? 420 : 620, endFreq: code === 'help' ? 360 : 760, dur: 0.14, gain: 0.035 });
+  }
+
+  updatePingMarkers(now) {
+    const layer = this.dom.pingLayer; if (!layer) return;
+    this.pings = this.pings.filter((p) => p.until > now);
+    const seen = new Set();
+    for (const p of this.pings) {
+      let el = p.el;
+      if (!el || !el.isConnected) {
+        el = document.createElement('div'); el.className = 'ping-marker'; layer.append(el); p.el = el;
+      }
+      seen.add(el);
+      _v1.set(p.pos[0], p.pos[1], p.pos[2]);
+      const dist = _v1.distanceTo(this.camera.position);
+      _v1.project(this.camera);
+      if (_v1.z > -1 && _v1.z < 1 && Math.abs(_v1.x) < 1.15 && Math.abs(_v1.y) < 1.15) {
+        el.style.display = 'flex';
+        el.style.left = `${(_v1.x * 0.5 + 0.5) * 100}%`;
+        el.style.top = `${(-_v1.y * 0.5 + 0.5) * 100}%`;
+        el.style.setProperty('--c', p.color);
+        el.textContent = `${p.label} · ${Math.round(dist)}m`;
+        el.style.opacity = String(clamp(1.4 - dist / 210, 0.35, 1));
+      } else el.style.display = 'none';
+    }
+    for (const child of [...layer.children]) if (!seen.has(child)) child.remove();
   }
 
   handleRemoteEvent(ev, from, now) {
@@ -1139,17 +1376,76 @@ export class Game {
       case 'pickup': {
         const id = ev[1] | 0;
         const st = this.pickupState[id];
-        if (st) { st.active = false; st.respawnAt = now + 35000; }
+        const p = this.world?.pickups[id];
+        if (st) { st.active = false; st.respawnAt = now + (p?.power ? 45000 : 35000); }
         break;
       }
       case 'exit': {
         const pid = String(ev[1] || '');
         if (!this.isHost || !this.matchActive || this.ended || this.matchMode !== 'coop' || !this.hostSim) break;
-        if (this.hostSim.reactorHp > 0 || !this.hostSim.escapeActive) break;
+        if (this.hostSim.reactorHp > 0 || !this.hostSim.escapeActive || this.hostSim.escaped.has(pid)) break;
         const pl = this.players.get(pid);
-        if (pl && pl.targetPos.distanceTo(_v1.set(EXIT_POS[0], EXIT_POS[1], EXIT_POS[2])) < EXIT_RADIUS + 7) {
-          this.hostEndMatch('complete', pid);
+        const ep = this.world.exitPos;
+        const ex = Number(ev[2]), ey = Number(ev[3]), ez = Number(ev[4]);
+        const hasPos = Number.isFinite(ex) && Number.isFinite(ey) && Number.isFinite(ez);
+        // The position in the same batch has not been applied yet, so use the coordinates sent with the exit call.
+        const atExit = hasPos
+          ? Math.hypot(ex - ep[0], ey - ep[1], ez - ep[2]) < (this.world.exitRadius || EXIT_RADIUS) + 3
+          : !!(pl && pl.targetPos.distanceTo(_v1.set(ep[0], ep[1], ep[2])) < (this.world.exitRadius || EXIT_RADIUS) + 7);
+        if (atExit) {
+          this.applyHostEvents(this.hostSim.markEscaped(pid));
+          this.checkExtractionComplete();
         }
+        break;
+      }
+      case 'escaped': {
+        const pid = String(ev[1] || '');
+        if (pid === this.pid) {
+          this.extracted = true;
+          this.addToast('EXIT CONFIRMED — HOLD FOR THE CREW', 'good');
+        } else this.addFeed(`${this.nameOf(pid)} REACHED THE EXIT`, 'good');
+        break;
+      }
+      case 'relay_hit': {
+        const rid = ev[1] | 0, hp = clamp(+ev[2] || 0, 0, 9999);
+        const r = this.hostSim?.relays[rid];
+        if (r) { r.hp = hp; r.alive = hp > 0; }
+        break;
+      }
+      case 'relay_down': {
+        const rid = ev[1] | 0, byPid = String(ev[2] || '');
+        const r = this.hostSim?.relays[rid];
+        if (r) { r.hp = 0; r.alive = false; }
+        const vis = this.relayVisuals[rid];
+        if (vis) {
+          const u = vis.userData;
+          u.ringMat.color.setHex(0x3a2328); u.coreMat.color.setHex(0x4a2a30); u.glow.material.opacity = 0.08;
+          this.effects.explosion([r?.pos?.[0] ?? 0, r?.pos?.[1] ?? 0, r?.pos?.[2] ?? 0], 1.6, 0x58e9ff, this.camera);
+        }
+        if (byPid === this.pid) this.addToast('SHIELD RELAY DESTROYED — REACTOR EXPOSED', 'good');
+        else this.addFeed(`${this.nameOf(byPid)} DESTROYED A SHIELD RELAY`, 'kill');
+        break;
+      }
+      case 'relay_hit_req': {
+        if (!this.isHost || !this.hostSim || this.matchMode !== 'coop') break;
+        this.applyHostEvents(this.hostSim.applyRelayHit(ev[1] | 0, clamp(+ev[2] || 0, 0, 200), String(ev[3] || '')));
+        break;
+      }
+      case 'revive_req': {
+        const targetPid = String(ev[1] || ''), reviverPid = String(ev[2] || '');
+        if (this.matchMode !== 'coop' || targetPid !== this.pid || !this.me || this.me.alive) break;
+        if (!reviverPid || reviverPid === this.pid) break;
+        const r = this.players.get(reviverPid);
+        if (!r || now - r.lastRecv > 5000 || r.targetPos.distanceTo(this.deathPos) > REVIVE_CHECK_RANGE) break;
+        this.reviveLocal(reviverPid, now);
+        break;
+      }
+      case 'ping': {
+        this.addPing(String(ev[1] || ''), [ev[2], ev[3], ev[4]], String(ev[5] || 'PING'), ev[6], true);
+        break;
+      }
+      case 'radio': {
+        this.handleRadio(String(ev[2] || ''), String(ev[1] || from), false);
         break;
       }
       case 'r_hit_req': {
@@ -1207,10 +1503,11 @@ export class Game {
     this.exitPad?.setUnlocked(true);
     this.audio.setAlarm(true);
     this.shake = Math.max(this.shake, 1.1);
-    this.showBanner('REACTOR DESTROYED', 'ESCAPE TO THE LANDING BAY BEFORE MELTDOWN', 3.6);
-    this.addToast('EXIT UNLOCKED — LANDING BAY', 'warn');
-    this.addFeed('REACTOR CORE DESTROYED — MELTDOWN IMMINENT', 'danger');
-    const base = REACTOR_POS;
+    const exitName = (this.world?.cellById?.[this.world.exitCellId]?.name || 'Exit Pad').toUpperCase();
+    this.showBanner('REACTOR DESTROYED', `FULL SQUAD EXTRACT — EVERY LIVING PILOT TO ${exitName}`, 3.6);
+    this.addToast(`EXIT UNLOCKED — ${exitName}`, 'warn');
+    this.addFeed('REACTOR CORE DESTROYED — ALL LIVING PILOTS MUST EXTRACT', 'danger');
+    const base = this.world.reactorPos;
     const blasts = [[0, 0, 0, 0], [6, 4, -5, 130], [-7, -3, 4, 260], [4, -6, -6, 420], [-5, 5, 5, 600]];
     for (const [dx, dy, dz, delay] of blasts) {
       setTimeout(() => {
@@ -1226,9 +1523,10 @@ export class Game {
   handleLocalDeath(killerPid, w) {
     if (!this.me || !this.me.alive) return;
     const now = performance.now();
+    const coop = this.matchMode === 'coop';
     this.me.alive = 0; this.me.flags = 0; this.me.v.set(0, 0, 0);
     this.deathPos.copy(this.me.p); this.deathQuat.copy(this.me.q);
-    this.me.respawnAt = now + (this.matchMode === 'anarchy' ? 2800 : 4500);
+    this.me.respawnAt = now + (coop ? 18000 : 2800);
     this.effects.explosion([this.me.p.x, this.me.p.y, this.me.p.z], 2.3, new THREE.Color(this.color).getHex(), this.camera);
     this.audio.explosion(2.3, 0);
     this.shake = 1.6;
@@ -1241,12 +1539,14 @@ export class Game {
       this.addToast(`DESTROYED BY ${this.nameOf(killer).toUpperCase()}`, 'danger');
     } else {
       this.addFeed(`${this.name} WAS DESTROYED`, 'danger');
-      this.addToast('SHIP DESTROYED — REBUILDING', 'danger');
+      this.addToast(coop ? 'SHIP DOWN — HOLD FOR REVIVE OR AUTO-REBUILD' : 'SHIP DESTROYED — REBUILDING', 'danger');
     }
+    if (coop && !this.ended) this.outEvents.push(['radio', this.pid, 'revive']);
     this.outEvents.push(['p_death', this.pid, killer, w === null || w === undefined ? -1 : w]);
-    if (this.matchMode === 'anarchy' && killer && !this.ended && ksCheck(this, killer)) {
-      this.outEvents.push(['mission', 'anarchy', killer]);
-      this.endMatchLocal('anarchy', killer, killer);
+    if (this.matchMode !== 'coop' && killer && !this.ended && ksCheck(this, killer)) {
+      const detail = this.winDetailFor(killer);
+      this.outEvents.push(['mission', 'anarchy', detail]);
+      this.endMatchLocal('anarchy', detail, detail);
       this.sendBatch(true);
     }
   }
@@ -1273,8 +1573,9 @@ export class Game {
     } else {
       this.addFeed(`${this.nameOf(victimPid)} WAS DESTROYED`, 'kill');
     }
-    if (this.matchMode === 'anarchy' && killer && !this.ended && ksCheck(this, killer)) {
-      this.endMatchLocal('anarchy', killer, killer);
+    if (this.matchMode !== 'coop' && killer && !this.ended && ksCheck(this, killer)) {
+      const detail = this.winDetailFor(killer);
+      this.endMatchLocal('anarchy', detail, detail);
     }
   }
 
@@ -1288,7 +1589,7 @@ export class Game {
   endMatchLocal(outcome, detail, actorPid) {
     if (this.ended) return;
     this.ended = true; this.matchActive = false;
-    this.audio.setAlarm(false); this.audio.updateEngine(0, false, false);
+    try { this.audio.setAlarm(false); this.audio.updateEngine(0, false, false); } catch { /* audio is optional */ }
     this.mouse.left = false; this.mouse.right = false; this.keys.clear();
     this.summary = this.buildSummary(outcome, detail, actorPid);
     this.setVisible('respawn-overlay', false);
@@ -1300,18 +1601,25 @@ export class Game {
   }
 
   buildSummary(outcome, detail, actorPid) {
+    const coopWin = outcome === 'complete';
+    const escapedSet = this.hostSim?.escaped || new Set();
     const entries = this.boardEntries(true);
     const players = entries.map((e) => ({
-      callsign: e.name.slice(0, 16), pid: e.pid, score: Math.max(0, Math.round(e.score || 0)),
+      callsign: e.name.slice(0, 16), pid: e.pid, team: this.teamOf(e.pid),
+      score: Math.max(0, Math.round(e.score || 0)),
       kills: Math.max(0, Math.round(e.kills || 0)), deaths: Math.max(0, Math.round(e.deaths || 0)),
-      escaped: outcome === 'complete' && e.pid === actorPid ? 1 : 0,
+      escaped: coopWin && (escapedSet.has(e.pid) || e.pid === actorPid || (e.pid === this.pid && this.extracted)) ? 1 : 0,
     }));
     const selfScore = this.ensureScore(this.pid);
+    const winnerStr = outcome === 'anarchy' ? String(detail || '') : '';
+    const wm = this.matchMode === 'team' ? winnerStr.match(/^team:([01])$/) : null;
     return {
-      matchId: this.matchId, mode: this.matchMode, seed: this.worldSeed, outcome, detail: detail || '',
-      winner: outcome === 'anarchy' ? String(detail || '') : '',
-      escapedPid: outcome === 'complete' ? String(detail || '') : '',
+      matchId: this.matchId, mode: this.matchMode, mapId: this.world?.mapId || 'abyss', mapName: this.world?.mapName || 'Abyss Mine',
+      seed: this.worldSeed, outcome, detail: detail || '',
+      winner: winnerStr, winnerTeam: wm ? +wm[1] : -1,
+      escapedPid: coopWin ? String(detail || '') : '',
       duration: Math.max(0, Math.round(this.elapsed)), score: Math.max(0, Math.round(selfScore.score)),
+      killLimit: this.world?.killLimit || 0,
       players,
     };
   }
@@ -1319,16 +1627,16 @@ export class Game {
   boardEntries(includeOffline = false) {
     const out = [];
     const selfScore = this.ensureScore(this.pid);
-    out.push({ pid: this.pid, name: this.name, color: this.color, online: true, self: true, score: selfScore.score, kills: selfScore.kills, deaths: selfScore.deaths, scoreObj: selfScore });
+    out.push({ pid: this.pid, name: this.name, color: this.color, team: this.team || 0, online: true, self: true, score: selfScore.score, kills: selfScore.kills, deaths: selfScore.deaths, scoreObj: selfScore });
     for (const pl of this.players.values()) {
       const sc = this.ensureScore(pl.pid);
       const active = pl.joined || sc.score > 0 || sc.kills > 0 || sc.deaths > 0;
       if (!active) continue;
       if (!includeOffline && !pl.online && !pl.joined) continue;
-      out.push({ pid: pl.pid, name: pl.name, color: pl.color, online: pl.online, self: false, score: sc.score, kills: sc.kills, deaths: sc.deaths, scoreObj: sc });
+      out.push({ pid: pl.pid, name: pl.name, color: pl.color, team: pl.team ?? 0, online: pl.online, self: false, score: sc.score, kills: sc.kills, deaths: sc.deaths, scoreObj: sc });
     }
     const mode = this.matchMode;
-    out.sort((a, b) => mode === 'anarchy'
+    out.sort((a, b) => (mode === 'anarchy' || mode === 'team')
       ? (b.kills - a.kills || a.deaths - b.deaths || b.score - a.score)
       : (b.score - a.score || a.deaths - b.deaths || a.name.localeCompare(b.name)));
     return out;
@@ -1340,6 +1648,7 @@ export class Game {
   }
 
   colorOf(pid) {
+    if (this.matchMode === 'team') return TEAM_COLORS[this.teamOf(pid)] || TEAM_COLORS[0];
     if (pid === this.pid) return this.color;
     return this.players.get(pid)?.color || '#8fb8cc';
   }
@@ -1394,8 +1703,11 @@ export class Game {
     if (!root || !data) return;
     const row = document.createElement('div');
     row.className = 'chat-line';
-    const nm = document.createElement('span'); nm.className = 'chat-name'; nm.style.color = /^#[0-9a-fA-F]{6}$/.test(data.c || '') ? data.c : '#7fe6ff';
-    nm.textContent = `${String(data.n || 'PILOT').slice(0, 16)}:`;
+    const teamMsg = data.ch === 'team';
+    const nm = document.createElement('span'); nm.className = 'chat-name';
+    nm.style.color = teamMsg ? TEAM_COLORS[Number(data.tm) === 1 ? 1 : 0]
+      : (/^#[0-9a-fA-F]{6}$/.test(data.c || '') ? data.c : '#7fe6ff');
+    nm.textContent = `${teamMsg ? '[TEAM] ' : ''}${String(data.n || 'PILOT').slice(0, 16)}:`;
     const tx = document.createElement('span'); tx.className = 'chat-text'; tx.textContent = String(data.t || '').replace(/[<>]/g, '').slice(0, 160);
     row.append(nm, tx); root.append(row);
     while (root.children.length > 5) root.firstChild.remove();
@@ -1403,14 +1715,16 @@ export class Game {
     setTimeout(() => row.remove(), 9800);
   }
 
-  sendChat(text) {
+  sendChat(text, channel = 'all') {
     const clean = String(text || '').replace(/[<>]/g, '').trim().slice(0, 140);
     if (!clean || !this.transport) return;
     const now = performance.now();
     if (this.lastChatAt && now - this.lastChatAt < 650) return;
     this.lastChatAt = now;
-    this.transport.broadcast('chat', { i: this.pid, n: this.name, c: this.color, t: clean });
-    this.addChat({ n: this.name, c: this.color, t: clean });
+    const ch = channel === 'team' ? 'team' : 'all';
+    const payload = { i: this.pid, n: this.name, c: this.color, t: clean, ch, tm: this.team || 0 };
+    this.transport.broadcast('chat', payload);
+    this.addChat(payload);
   }
 
   // -------------------------------------------------------------------------
@@ -1437,12 +1751,11 @@ export class Game {
   }
 
   respawnLocal(now) {
-    const list = this.matchMode === 'anarchy'
-      ? this.world.arenaSpawns.map((p) => ({ p, q: [0, -Math.SQRT1_2, 0, Math.SQRT1_2] }))
-      : this.world.startSpawns;
-    const spawn = this.matchMode === 'anarchy' ? this.pickSpawnFar() : list[this.joinOrder % list.length];
+    const ffa = this.matchMode === 'anarchy' || this.matchMode === 'team';
+    const spawn = ffa ? this.pickSpawnFar() : this.world.startSpawns[this.joinOrder % this.world.startSpawns.length];
     this.resetMe(spawn, now, true);
     this.me.invulnUntil = now + 3000;
+    this.extracted = false;
     this.setVisible('respawn-overlay', false);
     this.spawnSparkBurst(this.me.p, this.color, 16, 5);
     this.addToast('SHIP REBUILT — SHIELDS ONLINE', 'good');
@@ -1505,6 +1818,7 @@ export class Game {
     } else {
       for (const pl of this.players.values()) {
         if (!pl.joined || !pl.alive || !pl.online) continue;
+        if (this.matchMode === 'team' && this.teamOf(pl.pid) === this.teamOf(this.pid)) continue;
         const d = pl.targetPos.distanceTo(origin);
         if (d > 160) continue;
         if (d < bestScore) { bestScore = d; best = `p${pl.pid}`; }
@@ -1528,10 +1842,11 @@ export class Game {
     const { fwd, right, up } = this.shipBasis();
     const origin = this.me.p.clone().addScaledVector(fwd, 2.15).addScaledVector(right, 0.55).addScaledVector(up, -0.28);
     const offsets = spec.shots === 3 ? [-spec.spread, 0, spec.spread] : [0];
+    const mult = this.buffMult();
     for (const ang of offsets) {
       const dir = fwd.clone();
       if (ang) dir.applyAxisAngle(up, ang).normalize();
-      this.addLocalProjectile(spec.w, origin, dir, null);
+      this.addLocalProjectile(spec.w, origin, dir, null, mult);
     }
     this.spawnSparkBurst(origin, spec.color, spec.w === 2 ? 5 : 2, 2.2);
     this.audio.laser(spec.w);
@@ -1554,7 +1869,7 @@ export class Game {
     const { fwd, up } = this.shipBasis();
     const origin = this.me.p.clone().addScaledVector(fwd, 2.5).addScaledVector(up, -0.35);
     const targetKey = idx === 1 ? this.findSeekerTargetKey() : null;
-    this.addLocalProjectile(w, origin, fwd.clone().normalize(), targetKey);
+    this.addLocalProjectile(w, origin, fwd.clone().normalize(), targetKey, this.buffMult());
     this.spawnSparkBurst(origin, spec.color, 6, 3.5);
     this.audio.missile();
     this.shake = Math.min(1.4, this.shake + 0.16);
@@ -1623,11 +1938,23 @@ export class Game {
       if (p.type === 'shield' && this.me.shield < 99.5) { this.me.shield = Math.min(100, this.me.shield + 45); apply = true; label = 'SHIELD +45'; color = 0x58f0d5; }
       else if (p.type === 'energy' && this.me.energy < 98) { this.me.energy = 100; apply = true; label = 'ENERGY RESTORED'; color = 0xffe066; }
       else if (p.type === 'ammo' && (this.me.ammo[0] < 12 || this.me.ammo[1] < 6)) { this.addAmmo(3, 1); apply = true; label = 'ORDNANCE +3 / +1'; color = 0xff9a4d; }
+      else if (p.type === 'quad') {
+        this.buffs.quadUntil = now + POWERUP_TYPES.quad.duration; apply = true;
+        label = 'OVERDRIVE — DAMAGE x1.75 FOR 14s'; color = POWERUP_TYPES.quad.hex;
+      } else if (p.type === 'haste') {
+        this.buffs.hasteUntil = now + POWERUP_TYPES.haste.duration; apply = true;
+        label = 'AFTERBURNER — FLIGHT SPEED UP FOR 14s'; color = POWERUP_TYPES.haste.hex;
+      } else if (p.type === 'repair' && (this.me.shield < 99.5 || this.me.energy < 98 || this.me.ammo[0] < 12 || this.me.ammo[1] < 6)) {
+        this.me.shield = 100; this.me.energy = 100; this.addAmmo(4, 2); apply = true;
+        label = 'REPAIR KIT — FULL RESTORE'; color = POWERUP_TYPES.repair.hex;
+      }
       if (!apply) continue;
-      st.active = false; st.respawnAt = now + 35000;
+      const delay = p.power ? 45000 : 35000;
+      st.active = false; st.respawnAt = now + delay;
       this.outEvents.push(['pickup', p.id, this.pid]);
       this.audio.pickup();
       this.addToast(label, 'good');
+      this.addFeed(`${this.name} grabbed ${p.power ? (POWERUP_TYPES[p.type]?.name || 'POWER-UP') : 'a supply pod'}`, 'info');
       this.spawnSparkBurst([p.pos[0], p.pos[1], p.pos[2]], color, 14, 5);
     }
   }
@@ -1640,7 +1967,7 @@ export class Game {
   // -------------------------------------------------------------------------
   // Projectiles, impacts and robot visuals
   // -------------------------------------------------------------------------
-  addLocalProjectile(w, origin, dir, targetKey) {
+  addLocalProjectile(w, origin, dir, targetKey, dmgMult = 1) {
     const spec = WEAPONS[w];
     const visual = this.effects.createPlayerShotVisual(w);
     this.effects.shotRoot.add(visual);
@@ -1650,7 +1977,7 @@ export class Game {
     const nd = new THREE.Vector3(dir.x / len, dir.y / len, dir.z / len);
     this.localShots.push({
       w, pos: origin.clone(), dir: nd, visual, local: true, homing: w === 4,
-      targetKey: targetKey || null, life: spec.life, radius: spec.radius, splash: spec.splash || 0, dmg: spec.dmg,
+      targetKey: targetKey || null, life: spec.life, radius: spec.radius, splash: spec.splash || 0, dmg: spec.dmg * dmgMult,
     });
     const entry = [r2(origin.x), r2(origin.y), r2(origin.z), r3(nd.x), r3(nd.y), r3(nd.z), w];
     if (targetKey) entry.push(String(targetKey).slice(0, 28));
@@ -1743,28 +2070,39 @@ export class Game {
       return true;
     }
     if (this.matchMode === 'coop' && this.hostSim && this.hostSim.reactorHp > 0) {
-      const dx = pos.x - REACTOR_POS[0], dy = pos.y - REACTOR_POS[1], dz = pos.z - REACTOR_POS[2];
-      const rr = REACTOR_RADIUS + s.radius;
+      const rp = this.world.reactorPos;
+      const dx = pos.x - rp[0], dy = pos.y - rp[1], dz = pos.z - rp[2];
+      const rr = (this.world.reactorRadius || REACTOR_RADIUS) + s.radius;
       if (dx * dx + dy * dy + dz * dz <= rr * rr) {
         this.impactLocalShot(s, pos, 'reactor', null, now);
         return true;
       }
     }
     const pA = [prev.x, prev.y, prev.z], pB = [pos.x, pos.y, pos.z];
-    if (this.matchMode === 'coop') {
-      for (const h of this.botRender) {
-        if (!h) continue;
-        const b = this.hostSim?.bots[h.id];
-        if (!b || !b.alive) continue;
-        const rr = b.radius + s.radius;
-        if (segmentDistanceSq(pA, pB, [h.pos.x, h.pos.y, h.pos.z]) <= rr * rr) {
-          this.impactLocalShot(s, pos, 'bot', h.id, now);
+    if (this.matchMode === 'coop' && this.hostSim) {
+      for (const r of this.hostSim.relays) {
+        if (!r.alive) continue;
+        const rr = 2.5 + s.radius;
+        if (segmentDistanceSq(pA, pB, r.pos) <= rr * rr) {
+          this.impactLocalShot(s, pos, 'relay', r.id, now);
           return true;
         }
       }
-    } else if (this.matchMode === 'anarchy') {
+    }
+    for (const h of this.botRender) {
+      if (!h) continue;
+      const b = this.hostSim?.bots[h.id];
+      if (!b || !b.alive) continue;
+      const rr = b.radius + s.radius;
+      if (segmentDistanceSq(pA, pB, [h.pos.x, h.pos.y, h.pos.z]) <= rr * rr) {
+        this.impactLocalShot(s, pos, 'bot', h.id, now);
+        return true;
+      }
+    }
+    if (this.matchMode === 'anarchy' || this.matchMode === 'team') {
       for (const pl of this.players.values()) {
         if (!pl.joined || !pl.alive || !pl.online) continue;
+        if (this.matchMode === 'team' && this.teamOf(pl.pid) === this.teamOf(this.pid)) continue;
         const rr = 2.2 + s.radius;
         if (segmentDistanceSq(pA, pB, [pl.pos.x, pl.pos.y, pl.pos.z]) <= rr * rr) {
           this.impactLocalShot(s, pos, 'player', pl.pid, now);
@@ -1792,6 +2130,23 @@ export class Game {
       this.hitReactorDamage(s.dmg);
       this.effects.spawnBurst(pArr, 0xffd36b, heavy ? 12 : 5, heavy ? 14 : 7, 0.4);
       if (heavy) this.effects.explosion(pArr, 0.8, spec.color, this.camera);
+      return;
+    }
+    if (kind === 'relay') {
+      const rid = targetId | 0;
+      this.hitMarkerUntil = now + 140;
+      if (this.isHost && this.hostSim) {
+        this.applyHostEvents(this.hostSim.applyRelayHit(rid, s.dmg, this.pid));
+      } else {
+        this.outEvents.push(['relay_hit_req', rid, Math.round(s.dmg), this.pid]);
+      }
+      this.audio.hit();
+      this.effects.spawnBurst(pArr, 0x58e9ff, heavy ? 12 : 5, heavy ? 12 : 6, 0.35);
+      if (heavy) {
+        this.effects.explosion(pArr, s.w >= 3 ? 0.9 : 0.55, spec.color, this.camera);
+        const d = this.me ? this.me.p.distanceTo(pos) : 25;
+        this.audio.explosion(s.w >= 3 ? 0.9 : 0.5, d * 1.8);
+      }
       return;
     }
     if (kind === 'bot') {
@@ -1834,6 +2189,7 @@ export class Game {
       if (s.splash > 0) {
         for (const other of this.players.values()) {
           if (other.pid === target.pid || !other.online || !other.alive || !other.joined) continue;
+          if (this.matchMode === 'team' && this.teamOf(other.pid) === this.teamOf(this.pid)) continue;
           const dd = other.pos.distanceTo(target.pos);
           if (dd <= s.splash + 2.2) this.outEvents.push(['p_hit', other.pid, Math.max(1, Math.round(s.dmg * 0.55)), this.pid, s.w]);
         }
@@ -1956,6 +2312,7 @@ export class Game {
   applyLocalDamage(amount, attackerPid, w, now) {
     if (!this.me || !this.me.alive || this.ended) return;
     if (now < this.me.invulnUntil) return;
+    if (this.matchMode === 'team' && attackerPid && attackerPid !== this.pid && this.teamOf(attackerPid) === this.teamOf(this.pid)) return;
     const dmg = clamp(Number(amount) || 0, 0, 200);
     if (dmg <= 0) return;
     this.me.shield = Math.max(0, this.me.shield - dmg);
@@ -2056,6 +2413,11 @@ export class Game {
       case 'Digit3': this.selectPrimary(2); break;
       case 'KeyX': this.cycleSecondary(); break;
       case 'KeyF': e.preventDefault(); this.fireFlare(); break;
+      case 'KeyV': e.preventDefault(); this.sendPing(); break;
+      case 'KeyZ': this.sendRadio('attack'); break;
+      case 'KeyG': this.sendRadio('defend'); break;
+      case 'KeyH': this.sendRadio('help'); break;
+      case 'KeyJ': this.sendRadio('nice'); break;
       case 'Space': case 'ArrowUp': case 'ArrowDown': case 'ArrowLeft': case 'ArrowRight': e.preventDefault(); break;
       default: break;
     }
@@ -2105,10 +2467,31 @@ export class Game {
     this.enterHero();
   }
 
+  readGamepad() {
+    let pads = [];
+    try { pads = navigator.getGamepads ? navigator.getGamepads() : []; } catch { pads = []; }
+    let gp = null;
+    for (const p of pads) if (p && p.connected) { gp = p; break; }
+    if (!gp) return null;
+    const dz = (v) => (Math.abs(v || 0) < 0.18 ? 0 : clamp(v, -1, 1));
+    const ax = gp.axes || [];
+    const btn = (i) => !!(gp.buttons?.[i] && (gp.buttons[i].pressed || (gp.buttons[i].value ?? 0) > 0.4));
+    return {
+      lx: dz(ax[0]), ly: dz(ax[1]), rx: dz(ax[2]), ry: dz(ax[3]),
+      a: btn(0), b: btn(1), x: btn(2), y: btn(3), lb: btn(4), rb: btn(5), lt: btn(6), rt: btn(7),
+      up: btn(12), down: btn(13), left: btn(14), right: btn(15),
+    };
+  }
+
   updateLocalControls(dt, now) {
     const me = this.me;
     if (!me || !me.alive) return;
+    const gp = this.readGamepad();
     // orientation: yaw/pitch around the ship's local axes for true 6DOF flight
+    if (gp) {
+      if (gp.lx) me.q.multiply(_q1.setFromAxisAngle(_axY, -gp.lx * 2.3 * dt));
+      if (gp.ly) me.q.multiply(_q2.setFromAxisAngle(_axX, -gp.ly * 1.85 * dt));
+    }
     if (this.locked) {
       const sens = 0.0021 * this.settings.sensitivity;
       const mx = this.mouse.dx, my = this.mouse.dy;
@@ -2129,24 +2512,46 @@ export class Game {
     if (K.has('ArrowDown')) pitchRate -= 1.45;
     if (yawRate) me.q.multiply(_q1.setFromAxisAngle(_axY, yawRate * dt));
     if (pitchRate) me.q.multiply(_q2.setFromAxisAngle(_axX, pitchRate * dt));
-    const rollRate = ((K.has('KeyQ') ? 1 : 0) - (K.has('KeyE') ? 1 : 0)) * 2.2;
+    let rollRate = ((K.has('KeyQ') ? 1 : 0) - (K.has('KeyE') ? 1 : 0)) * 2.2;
+    if (gp) rollRate += -gp.rx * 2.4 + (gp.rb ? -1.8 : 0) + (gp.lb ? 1.8 : 0);
     if (rollRate) me.q.multiply(_q1.setFromAxisAngle(_axZ, rollRate * dt));
     me.q.normalize();
 
-    const f = (K.has('KeyW') ? 1 : 0) - (K.has('KeyS') ? 1 : 0);
-    const s = (K.has('KeyD') ? 1 : 0) - (K.has('KeyA') ? 1 : 0);
-    const u = (K.has('Space') ? 1 : 0) - ((K.has('KeyC') || K.has('ControlLeft') || K.has('ControlRight')) ? 1 : 0);
-    const boosting = (K.has('ShiftLeft') || K.has('ShiftRight')) && (f !== 0 || s !== 0 || u !== 0) && me.boost > 0.5;
+    let f = (K.has('KeyW') ? 1 : 0) - (K.has('KeyS') ? 1 : 0);
+    let s = (K.has('KeyD') ? 1 : 0) - (K.has('KeyA') ? 1 : 0);
+    let u = (K.has('Space') ? 1 : 0) - ((K.has('KeyC') || K.has('ControlLeft') || K.has('ControlRight')) ? 1 : 0);
+    let boostHeld = K.has('ShiftLeft') || K.has('ShiftRight');
+    if (gp) {
+      f += gp.ry < 0 ? -gp.ry : gp.ry * 0.75; // right stick Y: forward / reverse
+      s += (gp.right ? 1 : 0) - (gp.left ? 1 : 0);
+      u += (gp.up ? 1 : 0) - (gp.down ? 1 : 0);
+      boostHeld = boostHeld || gp.a;
+    }
+    f = clamp(f, -1, 1); s = clamp(s, -1, 1); u = clamp(u, -1, 1);
+
+    const haste = now < this.buffs.hasteUntil;
+    const speedK = haste ? 1.32 : 1;
+    const boosting = boostHeld && (f !== 0 || s !== 0 || u !== 0) && me.boost > 0.5;
     me.flags = boosting ? 1 : 0;
     if (boosting) me.boost = Math.max(0, me.boost - 30 * dt);
     else me.boost = Math.min(SHIP_MAX_BOOST, me.boost + 19 * dt);
 
     const { fwd, right, up } = this.shipBasis();
-    if (f) me.v.addScaledVector(fwd, (f > 0 ? (boosting ? 168 : 94) : 64) * f * dt);
-    if (s) me.v.addScaledVector(right, 76 * s * dt);
-    if (u) me.v.addScaledVector(up, 76 * u * dt);
-    me.v.multiplyScalar(Math.exp(-1.38 * dt));
-    const cap = boosting ? 56 : 40;
+    if (f) me.v.addScaledVector(fwd, (f > 0 ? (boosting ? 168 : 94) : 64) * f * speedK * dt);
+    if (s) me.v.addScaledVector(right, 76 * s * speedK * dt);
+    if (u) me.v.addScaledVector(up, 76 * u * speedK * dt);
+    const assist = !!this.settings.flightAssist;
+    if (assist) {
+      // Flight assist: auto-level the horizon and bleed off drift when thrust is released.
+      const rightW = _v1.set(1, 0, 0).applyQuaternion(me.q);
+      if (Math.abs(rightW.y) > 0.002) {
+        me.q.multiply(_q1.setFromAxisAngle(_axZ, -clamp(rightW.y, -1, 1) * 1.9 * dt));
+        me.q.normalize();
+      }
+    }
+    const drifting = !f && !s && !u;
+    me.v.multiplyScalar(Math.exp(-(assist && drifting ? 2.35 : 1.38) * dt));
+    const cap = (boosting ? 56 : 40) * (haste ? 1.2 : 1);
     const sp = me.v.length();
     if (sp > cap) me.v.multiplyScalar(cap / sp);
 
@@ -2160,12 +2565,13 @@ export class Game {
         if (insideBoxes(this.playerBoxes, me.p.x, me.p.y + sy, me.p.z)) me.p.y += sy; else me.v.y *= -0.05;
         if (insideBoxes(this.playerBoxes, me.p.x, me.p.y, me.p.z + sz)) me.p.z += sz; else me.v.z *= -0.05;
         if (this.matchMode === 'coop' && this.hostSim && this.hostSim.reactorHp > 0) {
-          const dx = me.p.x - REACTOR_POS[0], dy = me.p.y - REACTOR_POS[1], dz = me.p.z - REACTOR_POS[2];
+          const rp = this.world.reactorPos;
+          const dx = me.p.x - rp[0], dy = me.p.y - rp[1], dz = me.p.z - rp[2];
           const d = Math.hypot(dx, dy, dz);
           const keep = 7.6;
           if (d < keep && d > 0.001) {
             const nx = dx / d, ny = dy / d, nz = dz / d;
-            const px = REACTOR_POS[0] + nx * keep, py = REACTOR_POS[1] + ny * keep, pz = REACTOR_POS[2] + nz * keep;
+            const px = rp[0] + nx * keep, py = rp[1] + ny * keep, pz = rp[2] + nz * keep;
             if (insideBoxes(this.playerBoxes, px, py, pz)) {
               me.p.set(px, py, pz);
               const vn = me.v.x * nx + me.v.y * ny + me.v.z * nz;
@@ -2182,12 +2588,21 @@ export class Game {
     }
     if (this.mouse.left) this.firePrimary();
     if (this.mouse.right) this.fireSecondary();
+    if (gp) {
+      if (gp.rt) this.firePrimary();
+      if (gp.lt) this.fireSecondary();
+      if (gp.b && !this.padPrev.b) this.fireFlare();
+      if (gp.x && !this.padPrev.x) this.cyclePrimary(1);
+      if (gp.y && !this.padPrev.y) this.cycleSecondary();
+      this.padPrev = { a: gp.a, b: gp.b, x: gp.x, y: gp.y };
+    }
   }
 
   updateCamera(dt) {
     const me = this.me;
     if (!me) return;
-    let targetFov = 78;
+    const baseFov = clamp(Number(this.settings.fov) || 78, 60, 110);
+    let targetFov = baseFov;
     if (me.alive) {
       this.camera.position.copy(me.p);
       const right = _v1.set(1, 0, 0).applyQuaternion(me.q);
@@ -2203,7 +2618,7 @@ export class Game {
         this.camera.rotateY(Math.cos(this.time * 37) * sh * 0.009);
       }
       const boosting = !!(me.flags & 1);
-      targetFov = 78 + (boosting ? 7 : 0) + clamp(me.v.length() / 56, 0, 1) * 2.5;
+      targetFov = baseFov + (boosting ? 7 : 0) + clamp(me.v.length() / 56, 0, 1) * 2.5;
     } else {
       this.camera.position.copy(this.deathPos);
       this.camera.quaternion.copy(this.deathQuat);
@@ -2251,6 +2666,11 @@ export class Game {
       const events = this.hostSim.update(dt, this.buildPlayerViews(), now);
       if (events.length) this.applyHostEvents(events);
       if (this.hostSim.timedOut) { this.hostSim.timedOut = false; this.hostEndMatch('failed', 'MELTDOWN'); }
+      else if (this.matchMode !== 'coop' && this.hostSim.roundExpired) {
+        this.hostSim.roundExpired = false;
+        const detail = this.roundWinnerDetail();
+        this.hostEndMatch('anarchy', detail);
+      }
     }
 
     this.reactorHp = this.matchMode === 'coop' ? this.hostSim.reactorHp : this.reactorMax;
@@ -2268,12 +2688,37 @@ export class Game {
 
     if (this.matchActive && !this.ended && !me.alive && me.respawnAt && now >= me.respawnAt) this.respawnLocal(now);
 
+    // Co-op revive: hold R near a downed ally to bring them back.
+    this.reviveCooldown = Math.max(0, this.reviveCooldown - dt);
+    if (this.matchMode === 'coop' && me.alive && this.matchActive && !this.ended && this.keys.has('KeyR') && this.reviveCooldown <= 0) {
+      for (const pl of this.players.values()) {
+        if (!pl.joined || !pl.online || pl.alive) continue;
+        if (now - pl.lastRecv > 4500) continue;
+        const d = Math.hypot(pl.targetPos.x - me.p.x, pl.targetPos.y - me.p.y, pl.targetPos.z - me.p.z);
+        if (d < REVIVE_RANGE) {
+          this.reviveCooldown = 1.6;
+          this.outEvents.push(['revive_req', pl.pid, this.pid]);
+          this.addToast(`REVIVING ${pl.name.toUpperCase()}…`, 'good');
+          this.addFeed(`HOLDING POSITION — REVIVING ${pl.name}`, 'good');
+          break;
+        }
+      }
+    }
+
+    // Full-squad extraction: every living pilot must reach the exit.
     if (this.matchActive && !this.ended && this.matchMode === 'coop' && me.alive && this.hostSim.reactorHp <= 0 && this.hostSim.escapeActive) {
-      const dx = me.p.x - EXIT_POS[0], dy = me.p.y - EXIT_POS[1], dz = me.p.z - EXIT_POS[2];
-      if (dx * dx + dy * dy + dz * dz < EXIT_RADIUS * EXIT_RADIUS && this.exitCooldown <= 0) {
+      const ep = this.world.exitPos; const er = this.world.exitRadius || EXIT_RADIUS;
+      const dx = me.p.x - ep[0], dy = me.p.y - ep[1], dz = me.p.z - ep[2];
+      if (dx * dx + dy * dy + dz * dz < er * er && this.exitCooldown <= 0 && !this.extracted) {
         this.exitCooldown = 0.65;
-        if (this.isHost) this.hostEndMatch('complete', this.pid);
-        else this.outEvents.push(['exit', this.pid]);
+        if (this.isHost) {
+          this.applyHostEvents(this.hostSim.markEscaped(this.pid));
+          this.checkExtractionComplete();
+        } else {
+          this.extracted = true;
+          this.outEvents.push(['exit', this.pid, r2(me.p.x), r2(me.p.y), r2(me.p.z)]);
+          this.addToast('EXIT REACHED — HOLD FOR THE CREW', 'good');
+        }
       }
     }
 
@@ -2290,6 +2735,40 @@ export class Game {
     this.shake *= Math.exp(-4.4 * dt);
     this.alarmPulse += dt;
     this.updateHud(dt, now);
+  }
+
+  // Local offline practice drill: solo co-op on Foundry Ring, no server or rankings.
+  startPractice({ pid, name, color } = {}) {
+    this.releaseLock();
+    this.roomCode = ''; this.transport = null;
+    this.pid = pid || this.pid || 'solo';
+    this.name = name || this.name || 'PILOT';
+    this.color = color || PLAYER_COLORS[0];
+    this.joinOrder = 0; this.team = 0;
+    this.matchId = 0; this.matchMode = 'coop'; this.matchDifficulty = 'cadet';
+    this.worldSeed = 0x9fa11ce;
+    this.screenMode = 'match';
+    const world = createWorld(this.worldSeed, 'coop', 'cadet', { mapId: 'arena', rules: { relays: true } });
+    this.setupWorldVisuals(world, { hero: false });
+    this.scores.clear();
+    this.initializeRuntime(); this.resetBotsForNewMatch();
+    this.ensureScore(this.pid);
+    this.matchActive = true; this.ended = false; this.finishNotified = false; this.summary = null;
+    this.joinedActive = true; this.pendingJoin = false;
+    this.isHost = true; this.hostPid = this.pid; this.hostGraceUntil = 0;
+    this.elapsed = 0; this.currentCellId = 'bay';
+    const now = performance.now();
+    this.resetMe(spawnPointForMatch(world, 'coop', 0), now);
+    this.camera.fov = clamp(this.settings.fov || 78, 60, 110); this.camera.updateProjectionMatrix();
+    this.dom.mapOverlay?.classList.add('hidden');
+    this.setVisible('waiting-overlay', false);
+    this.setVisible('respawn-overlay', false);
+    this.opts.onEnterGame?.();
+    this.audio.startEngine(); this.audio.init(); this.audio.setAlarm(false);
+    this.showBanner('PRACTICE RANGE', 'FOUNDRY RING // SOLO FLIGHT DRILL // ESC TO LEAVE', 3.2);
+    this.addFeed('PRACTICE RANGE — NO CREW, NO RANKINGS. PRESS ESC TO LEAVE', 'info');
+    this.addFeed('DESTROY THE TWO SHIELD RELAYS, THEN THE REACTOR', 'info');
+    this.netAcc = NET_TICK; this.helloCooldown = 999;
   }
 
   // -------------------------------------------------------------------------
@@ -2324,7 +2803,11 @@ export class Game {
     if (!me.alive && active) {
       this.setVisible('respawn-overlay', true);
       if (dom.respawnCount) dom.respawnCount.textContent = String(Math.max(0, Math.ceil((me.respawnAt - now) / 1000)));
-      if (dom.respawnBy) dom.respawnBy.textContent = this.matchMode === 'anarchy' ? 'REDEPLOYING AT A CLEAR BAY' : 'REBUILDING AT THE LANDING BAY';
+      if (dom.respawnBy) dom.respawnBy.textContent = this.matchMode === 'coop'
+        ? 'DOWNED — AN ALLY CAN REVIVE YOU (THEY HOLD R NEAR YOU) · AUTO-REBUILD AT THE BAY'
+        : this.matchMode === 'team' ? `REDEPLOYING WITH ${TEAM_SHORT[this.team] || 'YOUR SQUAD'}` : 'REDEPLOYING AT A CLEAR BAY';
+      const respTitle = dom.respawnOverlay?.querySelector('span');
+      if (respTitle) respTitle.textContent = this.matchMode === 'coop' ? 'SHIP DOWN — WAITING FOR REVIVE' : 'SHIP DESTROYED';
     } else this.setVisible('respawn-overlay', false);
 
     const mapVisible = active && (this.mapHeld || this.mapOpen);
@@ -2340,24 +2823,46 @@ export class Game {
     this.hudAcc = 0;
 
     let objTitle = '', objText = '', targetPos = null, targetLabel = '', objColor = '#ffe066';
+    let timerLabel = 'MELTDOWN', timerSecs = -1, timerUrgent = false;
+    const world = this.world;
+    const rp = world.reactorPos, ep = world.exitPos;
+    const limit = world.killLimit || KILL_LIMIT;
     if (this.matchMode === 'coop') {
+      const relaysAlive = this.hostSim.relays.filter((r) => r.alive).length;
       if (this.reactorHp > 0) {
-        targetPos = REACTOR_POS; targetLabel = 'REACTOR'; objColor = '#ff6a75';
-        objTitle = 'PRIMARY OBJECTIVE'; objText = 'Destroy the reactor core';
+        targetPos = rp; targetLabel = relaysAlive ? `REACTOR · ${relaysAlive} RELAY${relaysAlive > 1 ? 'S' : ''}` : 'REACTOR'; objColor = '#ff6a75';
+        objTitle = 'PRIMARY OBJECTIVE';
+        objText = relaysAlive
+          ? `Destroy the reactor core — ${relaysAlive} shield relay${relaysAlive > 1 ? 's' : ''} up (reactor takes 35% damage)`
+          : 'Destroy the reactor core — shield relays down';
       } else {
-        targetPos = EXIT_POS; targetLabel = 'EXIT'; objColor = '#9dff7a';
-        objTitle = this.escapeActive ? 'EMERGENCY' : 'REACTOR DOWN';
-        objText = this.escapeActive ? 'Escape to the Landing Bay' : 'Reach the Landing Bay exit pad';
+        targetPos = ep; targetLabel = 'EXIT'; objColor = '#9dff7a';
+        const escaped = this.hostSim.escaped?.size || 0;
+        const total = Math.max(1, this.participantCount());
+        objTitle = this.escapeActive ? 'EMERGENCY — FULL EXTRACTION' : 'REACTOR DOWN';
+        objText = this.escapeActive
+          ? `Every living pilot must reach the exit (${Math.min(escaped, total)}/${total} extracted)`
+          : 'Reach the exit pad';
       }
+      if (this.escapeActive) { timerLabel = 'MELTDOWN'; timerSecs = Math.max(0, Math.ceil(this.escapeRemaining)); timerUrgent = timerSecs <= 20; }
     } else {
-      objTitle = 'ANARCHY'; objText = `First pilot to ${KILL_LIMIT} kills wins`;
       let nearest = null, nd = Infinity;
       for (const pl of this.players.values()) {
         if (!pl.online || !pl.alive || !pl.joined) continue;
+        if (this.matchMode === 'team' && this.teamOf(pl.pid) === this.team) continue;
         const d = pl.pos.distanceToSquared(me.p);
         if (d < nd) { nd = d; nearest = pl; }
       }
       if (nearest) { targetPos = [nearest.pos.x, nearest.pos.y, nearest.pos.z]; targetLabel = 'HOSTILE'; objColor = '#ff6a75'; }
+      if (this.matchMode === 'team') {
+        const mine = teamKills(this, this.team), theirs = teamKills(this, 1 - this.team);
+        objTitle = `${TEAM_NAMES[this.team] || 'TEAM ANARCHY'} — ${mine} : ${theirs}`;
+        objText = `Your squad ${mine} — enemy squad ${theirs}. First squad to ${limit} team kills wins. No friendly fire.`;
+      } else {
+        objTitle = 'ANARCHY';
+        objText = `First pilot to ${limit} kills wins — you have ${Math.round(this.ensureScore(this.pid).kills || 0)}`;
+      }
+      if (this.hostSim.roundRemaining > 0) { timerLabel = 'ROUND TIMER'; timerSecs = Math.max(0, Math.ceil(this.hostSim.roundRemaining)); timerUrgent = timerSecs <= 20; }
     }
     if (dom.hudObjectiveTitle) dom.hudObjectiveTitle.textContent = objTitle;
     if (dom.hudObjectiveText) dom.hudObjectiveText.textContent = objText;
@@ -2387,13 +2892,36 @@ export class Game {
       }
       if (dom.reactorValue) dom.reactorValue.textContent = this.reactorHp > 0 ? `${Math.ceil(this.reactorHp)} / ${this.reactorMax}` : 'OFFLINE';
     }
-    const showTimer = showReactor && this.escapeActive;
+    const showTimer = timerSecs >= 0;
     if (dom.escapeTimer) dom.escapeTimer.classList.toggle('hidden', !showTimer);
     if (showTimer) {
-      const secs = Math.max(0, Math.ceil(this.escapeRemaining));
-      if (dom.timerValue) dom.timerValue.textContent = `${Math.floor(secs / 60)}:${String(secs % 60).padStart(2, '0')}`;
-      dom.escapeTimer.classList.toggle('urgent', secs <= 20);
+      const escLabel = dom.escapeTimer.querySelector('.escape-label');
+      if (escLabel) escLabel.textContent = timerLabel;
+      if (dom.timerValue) dom.timerValue.textContent = `${Math.floor(timerSecs / 60)}:${String(timerSecs % 60).padStart(2, '0')}`;
+      dom.escapeTimer.classList.toggle('urgent', timerUrgent);
     }
+
+    if (dom.buffLine) {
+      const q = Math.max(0, this.buffs.quadUntil - now), h = Math.max(0, this.buffs.hasteUntil - now);
+      const parts = [];
+      if (q > 0) parts.push(`OVERDRIVE x1.75 · ${Math.ceil(q / 1000)}s`);
+      if (h > 0) parts.push(`AFTERBURNER · ${Math.ceil(h / 1000)}s`);
+      dom.buffLine.textContent = parts.join('   |   ');
+      dom.buffLine.classList.toggle('hidden', !parts.length);
+    }
+    if (dom.reviveHint) {
+      let near = '';
+      if (this.matchMode === 'coop' && active && me.alive) {
+        for (const pl of this.players.values()) {
+          if (!pl.joined || !pl.online || pl.alive || now - pl.lastRecv > 4500) continue;
+          const d = Math.hypot(pl.targetPos.x - me.p.x, pl.targetPos.y - me.p.y, pl.targetPos.z - me.p.z);
+          if (d < REVIVE_RANGE) { near = `HOLD [R] TO REVIVE ${pl.name.toUpperCase()}`; break; }
+        }
+      }
+      dom.reviveHint.textContent = near;
+      dom.reviveHint.classList.toggle('hidden', !near);
+    }
+    this.updatePingMarkers(now);
 
     if (dom.shieldFill) dom.shieldFill.style.width = `${clamp(me.shield, 0, 100)}%`;
     if (dom.energyFill) dom.energyFill.style.width = `${clamp(me.energy, 0, 100)}%`;
@@ -2428,18 +2956,20 @@ export class Game {
     const root = this.dom.hudPilots;
     if (!root) return;
     const entries = this.boardEntries(false).slice(0, 8);
-    if (this.dom.hudBoardTitle) this.dom.hudBoardTitle.textContent = this.matchMode === 'anarchy' ? `ANARCHY — ${KILL_LIMIT} KILLS` : 'CREW SCORE';
+    const limit = this.world?.killLimit || KILL_LIMIT;
+    if (this.dom.hudBoardTitle) this.dom.hudBoardTitle.textContent = this.matchMode === 'anarchy' ? `ANARCHY — ${limit} KILLS` : this.matchMode === 'team' ? `TEAM ANARCHY — ${limit} KILLS` : 'CREW SCORE';
     root.replaceChildren();
     for (const e of entries) {
       const row = document.createElement('div');
       row.className = `pilot-row${e.self ? ' self' : ''}${e.online ? '' : ' offline'}`;
-      row.style.setProperty('--c', e.color);
+      row.style.setProperty('--c', this.matchMode === 'team' ? TEAM_COLORS[e.team] : e.color);
       const dot = document.createElement('span'); dot.className = 'pilot-dot';
-      const nm = document.createElement('span'); nm.className = 'pilot-name'; nm.textContent = e.self ? `${e.name} (YOU)` : e.name;
+      const nm = document.createElement('span'); nm.className = 'pilot-name';
+      nm.textContent = this.matchMode === 'team' ? `[${TEAM_SHORT[e.team] || 'T'}] ${e.name}${e.self ? ' (YOU)' : ''}` : (e.self ? `${e.name} (YOU)` : e.name);
       const val = document.createElement('span'); val.className = 'pilot-val';
-      val.textContent = this.matchMode === 'anarchy' ? `${e.kills} K` : String(Math.round(e.score)).padStart(5, '0');
+      val.textContent = (this.matchMode === 'anarchy' || this.matchMode === 'team') ? `${e.kills} K` : String(Math.round(e.score)).padStart(5, '0');
       const sub = document.createElement('span'); sub.className = 'pilot-sub';
-      sub.textContent = `${e.kills}K · ${e.deaths}D`;
+      sub.textContent = this.matchMode === 'team' ? `${TEAM_NAMES[e.team] || ''} · ${e.kills}K · ${e.deaths}D` : `${e.kills}K · ${e.deaths}D`;
       row.append(dot, nm, val, sub);
       root.append(row);
     }
@@ -2457,27 +2987,35 @@ export class Game {
       _v1.applyQuaternion(inv);
       blips.push({ rx: _v1.x, ry: -_v1.z, color, kind, big });
     };
+    for (const h of this.botRender) {
+      if (!h) continue;
+      const b = this.hostSim.bots[h.id];
+      if (!b || !b.alive) continue;
+      const bt = BOT_TYPES[h.kind] || { color: 0xff5a45 };
+      add([h.pos.x, h.pos.y, h.pos.z], cssColor(bt.color), 'enemy', h.kind === 'bomber' || h.kind === 'warden');
+    }
     if (this.matchMode === 'coop') {
-      for (const h of this.botRender) {
-        if (!h) continue;
-        const b = this.hostSim.bots[h.id];
-        if (!b || !b.alive) continue;
-        const bt = BOT_TYPES[h.kind] || { color: 0xff5a45 };
-        add([h.pos.x, h.pos.y, h.pos.z], cssColor(bt.color), 'enemy', h.kind === 'bomber' || h.kind === 'warden');
-      }
-      if (this.hostSim.reactorHp > 0) add(REACTOR_POS, '#ff5a65', 'objective', true);
-      else if (this.hostSim.escapeActive) add(EXIT_POS, '#9dff7a', 'objective', true);
+      const rp = this.world.reactorPos, ep = this.world.exitPos;
+      if (this.hostSim.reactorHp > 0) {
+        add(rp, '#ff5a65', 'objective', true);
+        for (const r of this.hostSim.relays) if (r.alive) add(r.pos, '#58e9ff', 'ally');
+      } else if (this.hostSim.escapeActive) add(ep, '#9dff7a', 'objective', true);
     }
     for (const pl of this.players.values()) {
       if (!pl.joined || !pl.online || !pl.alive) continue;
-      add([pl.pos.x, pl.pos.y, pl.pos.z], this.matchMode === 'anarchy' ? '#ff6a75' : '#58e9ff', 'ally');
+      let color = '#58e9ff';
+      if (this.matchMode === 'team') color = this.teamOf(pl.pid) === this.team ? '#58e9ff' : '#ff6a75';
+      else if (this.matchMode === 'anarchy') color = '#ff6a75';
+      add([pl.pos.x, pl.pos.y, pl.pos.z], color, 'ally');
     }
+    const PCOL = { shield: '#58f0d5', energy: '#ffe066', ammo: '#ff9a4d', quad: '#ff4fa3', haste: '#7dff7a', repair: '#8fd3ff' };
     for (let i = 0; i < this.world.pickups.length; i++) {
       const st = this.pickupState[i];
       if (!st || !st.active) continue;
       const p = this.world.pickups[i];
-      add(p.pos, p.type === 'shield' ? '#58f0d5' : p.type === 'energy' ? '#ffe066' : '#ff9a4d', 'pickup');
+      add(p.pos, PCOL[p.type] || '#ff9a4d', 'pickup');
     }
+    for (const pg of this.pings) add(pg.pos, pg.color, 'ping');
     drawRadar(canvas, blips, this.time, 0.5 + 0.5 * Math.sin(this.time * 5));
   }
 
@@ -2486,25 +3024,32 @@ export class Game {
     if (!canvas || !this.me || !this.world) return;
     const me = this.me;
     const fwd = _v1.set(0, 0, -1).applyQuaternion(me.q);
-    const bots = this.matchMode === 'coop' ? this.hostSim.bots.map((b, i) => ({
-      alive: b.alive, pos: b.pos, cell: this.world.bots[i]?.cell || 'hall', big: b.kind === 'bomber' || b.kind === 'warden',
+    const bots = this.world.bots.length ? this.hostSim.bots.map((b, i) => ({
+      alive: b.alive, pos: b.pos, cell: this.world.bots[i]?.cell || this.world.cells[0].id, big: b.kind === 'bomber' || b.kind === 'warden',
     })) : [];
     const players = [];
     for (const pl of this.players.values()) {
       if (!pl.joined) continue;
       const p = [pl.pos.x, pl.pos.y, pl.pos.z];
-      players.push({ pos: p, cell: cellAtPoint(p, this.cells).id, color: this.matchMode === 'anarchy' ? '#ff6a75' : pl.color, online: pl.online, alive: !!pl.alive });
+      let color = pl.color;
+      if (this.matchMode === 'team') color = this.teamOf(pl.pid) === this.team ? '#42f5e6' : '#ff6a75';
+      else if (this.matchMode === 'anarchy') color = '#ff6a75';
+      players.push({ pos: p, cell: cellAtPoint(p, this.cells).id, color, online: pl.online, alive: !!pl.alive });
     }
     const pickups = this.world.pickups.map((p, i) => ({ ...p, active: !!this.pickupState[i]?.active }));
     let target = null;
     if (this.matchMode === 'coop') {
-      target = this.hostSim.reactorHp > 0 ? { cell: 'reactor', pos: REACTOR_POS } : { cell: 'bay', pos: EXIT_POS };
+      target = this.hostSim.reactorHp > 0 ? { cell: this.world.reactorCellId, pos: this.world.reactorPos } : { cell: this.world.exitCellId, pos: this.world.exitPos };
     }
     drawMap(canvas, {
-      cells: this.cells,
+      cells: this.cells, cellById: this.world.cellById, mapName: this.world.mapName, mode: this.matchMode,
+      reactorPos: this.world.reactorPos, exitPos: this.world.exitPos, reactorCellId: this.world.reactorCellId, exitCellId: this.world.exitCellId,
       self: { pos: [me.p.x, me.p.y, me.p.z], cell: cellAtPoint([me.p.x, me.p.y, me.p.z], this.cells).id, fwd: [fwd.x, fwd.y, fwd.z] },
-      bots, players, pickups, mode: this.matchMode,
-      reactorAlive: this.hostSim.reactorHp > 0, exitUnlocked: this.matchMode === 'coop' && this.hostSim.reactorHp <= 0 && this.hostSim.escapeActive, target,
+      bots, players, pickups,
+      relays: this.hostSim.relays.map((r) => ({ pos: r.pos, alive: r.alive, cell: this.world.reactorCellId })),
+      pings: this.pings.map((p) => ({ pos: p.pos, color: p.color, cell: cellAtPoint(p.pos, this.cells).id })),
+      reactorAlive: this.hostSim.reactorHp > 0,
+      exitUnlocked: this.matchMode === 'coop' && this.hostSim.reactorHp <= 0 && this.hostSim.escapeActive, target,
     });
   }
 }

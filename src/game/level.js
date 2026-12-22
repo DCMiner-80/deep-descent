@@ -1,8 +1,12 @@
-// The hand-built mine layout plus deterministic helpers used by every peer.
+// Hand-built mine layouts plus deterministic helpers used by every peer.
 import {
   BOT_TYPES, DIFFICULTIES, ESCAPE_SECONDS, SHIP_MAX_ENERGY, SHIP_MAX_SHIELD, WEAPONS,
+  KILL_LIMIT, KILL_LIMIT_MIN, KILL_LIMIT_MAX, MAX_BOTS,
 } from '../shared/config.js';
 
+// ---------------------------------------------------------------------------
+// Abyss Mine (classic 17-room expedition)
+// ---------------------------------------------------------------------------
 export const CELLS = [
   { id: 'bay', name: 'Landing Bay', kind: 'start', c: [0, 0, 0], h: [18, 12, 18], portals: { px: 'entry' } },
   { id: 'entry', name: 'Entry Shaft', kind: 'tunnel', c: [38, 0, 0], h: [20, 6, 6], portals: { nx: 'bay', px: 'hall' } },
@@ -21,6 +25,28 @@ export const CELLS = [
   { id: 'ante', name: 'Reactor Anteroom', kind: 'ante', c: [164, 86, 88], h: [22, 17, 24], portals: { nz: 'south2', px: 'east3' } },
   { id: 'east3', name: 'Core Bridge', kind: 'tunnel', c: [202, 86, 88], h: [16, 6, 6], portals: { nx: 'ante', px: 'reactor' } },
   { id: 'reactor', name: 'Reactor Core', kind: 'reactor', c: [242, 86, 88], h: [24, 19, 24], portals: { nx: 'east3' } },
+];
+
+// ---------------------------------------------------------------------------
+// Foundry Ring (compact PvP / quick raid map)
+// ---------------------------------------------------------------------------
+const ARENA_CELLS = [
+  { id: 'bay', name: 'Landing Bay', kind: 'start', c: [0, 0, 0], h: [18, 12, 18], portals: { px: 'hub' } },
+  { id: 'hub', name: 'Foundry Hub', kind: 'hall', c: [40, 0, 0], h: [22, 14, 22], portals: { nx: 'bay', px: 'vault', pz: 'dock' } },
+  { id: 'vault', name: 'Smelter Vault', kind: 'vault', c: [84, 0, 0], h: [22, 14, 22], portals: { nx: 'hub' } },
+  { id: 'dock', name: 'Loading Dock', kind: 'workshop', c: [40, 0, 40], h: [18, 12, 18], portals: { nz: 'hub', py: 'gallery' } },
+  { id: 'gallery', name: 'Gantry', kind: 'gallery', c: [40, 20, 40], h: [18, 8, 18], portals: { ny: 'dock' } },
+];
+
+// ---------------------------------------------------------------------------
+// Crossfire (compact four-arm cross with a reactor chapel)
+// ---------------------------------------------------------------------------
+const CIRCUIT_CELLS = [
+  { id: 'bay', name: 'West Dock', kind: 'start', c: [-40, 0, 0], h: [18, 12, 18], portals: { px: 'hub' } },
+  { id: 'hub', name: 'Crossfire Hub', kind: 'hall', c: [0, 0, 0], h: [22, 14, 22], portals: { nx: 'bay', px: 'east', nz: 'north', pz: 'south' } },
+  { id: 'east', name: 'Core Chapel', kind: 'reactor', c: [38, 0, 0], h: [16, 12, 16], portals: { nx: 'hub' } },
+  { id: 'north', name: 'Cryo Gallery', kind: 'gallery', c: [0, 0, -38], h: [16, 10, 16], portals: { pz: 'hub' } },
+  { id: 'south', name: 'Ore Works', kind: 'workshop', c: [0, 0, 38], h: [16, 12, 16], portals: { nz: 'hub' } },
 ];
 
 export const CELL_BY_ID = Object.fromEntries(CELLS.map((c) => [c.id, c]));
@@ -121,6 +147,81 @@ const BOT_SPAWNS = [
   ['reactor', 'bomber', -8, -10, 13],
 ];
 
+const COMPACT_START = [[-10, -2, -4], [-10, -2, 4], [-12, 3, 0], [-8, 4, 2], [-8, 3, -3], [-6, -4, 3], [-13, 0, 5], [-13, 0, -5]];
+
+const MAP_DEFS = {
+  abyss: {
+    id: 'abyss', name: 'Abyss Mine', desc: 'Full 17-room expedition with two decks, long routes and heavy robot guards.',
+    cells: CELLS, reactorCell: 'reactor', exitCell: 'bay', reactorPos: [242, 86, 88], exitPos: [-4, -8.4, -13],
+    startSpawns: START_SPAWNS.map((s) => ({ p: [...s.p], q: [...s.q] })),
+    arenaSpawns: ARENA_SPAWNS.map((p) => [...p]),
+    // Orange Squad deploys in the Excavation Hall / Machine Shop, away from the Landing Bay.
+    teamSpawns: ARENA_SPAWNS.slice(8, 16),
+    pickups: PICKUP_DEFS,
+    powerups: [
+      { type: 'quad', cell: 'hall', pos: [70, -4, -16] },
+      { type: 'haste', cell: 'vault', pos: [164, 86, -16] },
+      { type: 'repair', cell: 'ante', pos: [150, 96, 74] },
+    ],
+    botSpawns: BOT_SPAWNS,
+  },
+  arena: {
+    id: 'arena', name: 'Foundry Ring', desc: 'Compact five-room ring. Fast fights and short runs to the core.',
+    cells: ARENA_CELLS, reactorCell: 'vault', exitCell: 'bay', reactorPos: [84, 2, 0], exitPos: [-6, -8.4, -8],
+    startSpawns: COMPACT_START.map((p) => ({ p: [...p], q: [0, -Math.SQRT1_2, 0, Math.SQRT1_2] })),
+    arenaSpawns: [
+      [40, -8, 0], [40, 8, 0], [28, 0, -14], [52, 0, 14], [30, 8, 12], [50, -8, -12], [40, 0, 14], [40, 0, -14],
+      [72, -6, -10], [96, 6, 10], [74, 6, 12], [94, -6, -10],
+      [30, -6, 32], [50, 6, 48], [50, -4, 34], [30, 6, 46],
+      [28, 22, 32], [52, 24, 48], [32, 20, 46], [50, 23, 30],
+    ],
+    pickups: [
+      ['bay', 'shield', 10, 6, -10], ['hub', 'energy', 24, -6, -14], ['hub', 'shield', 55, 8, 12],
+      ['vault', 'shield', 72, -8, 12], ['vault', 'energy', 96, 8, -12], ['dock', 'ammo', 52, 6, 50],
+      ['gallery', 'ammo', 50, 22, 48], ['hub', 'ammo', 28, -8, 14],
+    ],
+    powerups: [
+      { type: 'quad', cell: 'hub', pos: [40, 10, 16] },
+      { type: 'haste', cell: 'vault', pos: [84, -8, -14] },
+      { type: 'repair', cell: 'gallery', pos: [24, 22, 34] },
+    ],
+    botSpawns: [
+      ['hub', 'drone', -12, 6, 10], ['hub', 'wasp', 10, -7, -12], ['vault', 'driller', 8, 4, 10],
+      ['dock', 'wasp', -8, 5, -10], ['gallery', 'drone', 8, 4, 10], ['vault', 'warden', -10, -5, -9],
+      ['hub', 'bomber', 12, 7, -6],
+    ],
+  },
+  circuit: {
+    id: 'circuit', name: 'Crossfire', desc: 'Compact four-arm cross. One hub, one reactor chapel and no place to hide.',
+    cells: CIRCUIT_CELLS, reactorCell: 'east', exitCell: 'bay', reactorPos: [38, 2, 0], exitPos: [-44, -8.4, -8],
+    startSpawns: [[-50, -2, -4], [-50, -2, 4], [-52, 3, 0], [-48, 4, 2], [-48, 3, -3], [-46, -4, 3], [-53, 0, 5], [-53, 0, -5]]
+      .map((p) => ({ p, q: [0, -Math.SQRT1_2, 0, Math.SQRT1_2] })),
+    arenaSpawns: [
+      [0, -8, -12], [0, 8, 12], [-12, 0, 0], [12, 0, -10], [-12, 8, 14], [12, -8, -14], [0, 0, 14], [-14, 0, -14],
+      [-6, 4, -44], [6, -4, -34], [4, 2, -46], [-6, -2, -34],
+      [-6, -4, 44], [6, 4, 34], [4, -4, 46], [-6, 4, 34],
+      [30, 4, 8], [46, -4, -8], [34, -6, 6], [44, 6, -6],
+      [-50, 0, 10], [-32, 4, -10], [-46, -4, 6], [-34, -2, 10],
+    ],
+    pickups: [
+      ['hub', 'shield', -14, -8, -14], ['hub', 'energy', 14, 8, 14], ['north', 'ammo', 0, 2, -42],
+      ['south', 'energy', 0, -4, 42], ['east', 'shield', 30, -6, 8], ['bay', 'ammo', -30, 6, 10],
+      ['hub', 'shield', 10, -8, 14],
+    ],
+    powerups: [
+      { type: 'quad', cell: 'hub', pos: [0, 10, 0] },
+      { type: 'haste', cell: 'east', pos: [46, 6, 8] },
+      { type: 'repair', cell: 'bay', pos: [-40, 6, 0] },
+    ],
+    botSpawns: [
+      ['hub', 'drone', -10, 6, -10], ['hub', 'wasp', 10, -6, 10], ['north', 'sentry', 0, 3, -42],
+      ['south', 'driller', 0, -4, 42], ['east', 'warden', -6, 4, 8], ['hub', 'bomber', 8, 6, 14],
+    ],
+  },
+};
+
+export function getMapDef(mapId) { return MAP_DEFS[mapId] || null; }
+
 export function makeRng(seed) {
   let a = (Number(seed) >>> 0) || 0x9e3779b9;
   return () => {
@@ -156,7 +257,6 @@ export function cellAtPoint(point, cells = CELLS) {
       && point[1] >= c[1] - h[1] && point[1] <= c[1] + h[1]
       && point[2] >= c[2] - h[2] && point[2] <= c[2] + h[2]) return cell;
   }
-  // nearest cell by distance to its box (helps at exact seams)
   let best = cells[0]; let bestD = Infinity;
   for (const cell of cells) {
     const dx = Math.max(cell.c[0] - cell.h[0] - point[0], 0, point[0] - cell.c[0] - cell.h[0]);
@@ -203,7 +303,6 @@ export function segmentInsideCells(a, b, cells = CELLS, inset = 0.35) {
   for (const cell of cells) {
     const mn = [cell.c[0] - cell.h[0] + inset, cell.c[1] - cell.h[1] + inset, cell.c[2] - cell.h[2] + inset];
     const mx = [cell.c[0] + cell.h[0] - inset, cell.c[1] + cell.h[1] - inset, cell.c[2] + cell.h[2] - inset];
-    // Cell centres count as safe even for tiny tunnels.
     let t0 = 0, t1 = 1, ok = true;
     const o = [ax, ay, az]; const d = [dx, dy, dz];
     for (let k = 0; k < 3; k++) {
@@ -249,7 +348,6 @@ export function buildNav(cells = CELLS) {
       const to = cell.portals[face];
       if (!to) continue;
       const pt = facePoint(cell, face);
-      const other = cellMap[to];
       const dist = Math.hypot(pt[0] - cell.c[0], pt[1] - cell.c[1], pt[2] - cell.c[2]);
       edges[cell.id].push({ to, face, pt, dist });
     }
@@ -296,7 +394,6 @@ export function findCellPath(nav, fromId, toId) {
   return [{ cell: fromId, portal: null }];
 }
 
-// Turn a cell path into world waypoints, starting with the portal out of the current cell.
 export function cellPathToWaypoints(nav, path, destPoint) {
   const pts = [];
   for (let i = 1; i < path.length; i++) {
@@ -312,71 +409,125 @@ export function cellPathToWaypoints(nav, path, destPoint) {
   return pts;
 }
 
-export function spawnPointForMatch(level, mode, index) {
+const FACE_X = [0, -Math.SQRT1_2, 0, Math.SQRT1_2]; // facing +X
+
+export function spawnPointForMatch(level, mode, index, team = 0) {
   if (mode === 'anarchy') {
     const list = level.arenaSpawns;
-    return { p: list[index % list.length], q: [0, -Math.SQRT1_2, 0, Math.SQRT1_2] };
+    return { p: [...list[index % list.length]], q: [...FACE_X] };
   }
-  return level.startSpawns[index % level.startSpawns.length];
+  if (mode === 'team') {
+    if (team === 1) {
+      const list = level.teamSpawns && level.teamSpawns.length ? level.teamSpawns : level.arenaSpawns;
+      return { p: [...list[index % list.length]], q: [...FACE_X] };
+    }
+    const list = level.startSpawns;
+    const s = list[index % list.length];
+    return { p: [...s.p], q: [...s.q] };
+  }
+  return { p: [...level.startSpawns[index % level.startSpawns.length].p], q: [...level.startSpawns[index % level.startSpawns.length].q] };
 }
 
 export function buildStartSpawns() {
   return START_SPAWNS.map((s) => ({ p: [...s.p], q: [...s.q] }));
 }
 
-export function createWorld(seed, mode = 'coop', difficulty = 'pilot') {
+export function createWorld(seed, mode = 'coop', difficulty = 'pilot', options = {}) {
   const rng = makeRng(seed);
   const diff = DIFFICULTIES[difficulty] || DIFFICULTIES.pilot;
-  const cells = CELLS.map((c) => ({ ...c, c: [...c.c], h: [...c.h], portals: { ...c.portals } }));
+  const opts = typeof options === 'string' ? { mapId: options } : (options || {});
+  const rules = opts.rules || {};
+  const map = getMapDef(opts.mapId) || MAP_DEFS[mode === 'coop' ? 'abyss' : 'arena'];
+  const cells = map.cells.map((c) => ({ ...c, c: [...c.c], h: [...c.h], portals: { ...c.portals } }));
+  const cellById = Object.fromEntries(cells.map((c) => [c.id, c]));
   const nav = buildNav(cells);
   const jitter = (span) => (rng() * 2 - 1) * span;
 
-  const pickups = PICKUP_DEFS.map(([cellId, type, x, y, z], i) => {
-    const cell = CELL_BY_ID[cellId];
-    return {
-      id: i, type, cell: cellId,
+  const pickups = [];
+  for (const [cellId, type, x, y, z] of map.pickups) {
+    const cell = cellById[cellId] || cells[0];
+    pickups.push({
+      id: pickups.length, type, cell: cellId, power: false,
       pos: [x + jitter(cellId === 'bay' ? 0 : 0.8), y, z + jitter(cellId === 'bay' ? 0 : 0.8)],
       active: true, respawnAt: 0,
-    };
-  });
-
-  let bots = [];
-  if (mode === 'coop') {
-    bots = BOT_SPAWNS.map(([cellId, kind, ox, oy, oz], index) => {
-      const cell = CELL_BY_ID[cellId];
-      const def = BOT_TYPES[kind];
-      return {
-        id: index,
-        kind,
-        cell: cellId,
-        home: [cell.c[0] + ox + jitter(1.2), cell.c[1] + oy + jitter(0.8), cell.c[2] + oz + jitter(1.2)],
-        maxHp: Math.round(def.hp * diff.hp),
-        optional: def.optional,
-      };
-    }).filter((b) => !(difficulty === 'cadet' && b.optional));
-    // Stable ids after filtering.
-    bots.forEach((b, i) => { b.id = i; });
+    });
+  }
+  for (const pu of map.powerups || []) {
+    pickups.push({
+      id: pickups.length, type: pu.type, cell: pu.cell, power: true,
+      pos: [...pu.pos], active: true, respawnAt: 0,
+    });
   }
 
-  const startSpawns = buildStartSpawns();
-  const arenaSpawns = ARENA_SPAWNS.map((p) => [...p]);
+  const botCount = Math.max(0, Math.min(MAX_BOTS, Math.floor(Number(rules.botCount) || 0)));
+  let botDefs = [];
+  if (mode === 'coop') {
+    botDefs = map.botSpawns.map(([cellId, kind, ox, oy, oz]) => {
+      const cell = cellById[cellId] || cells[0];
+      const def = BOT_TYPES[kind];
+      return {
+        kind, cell: cellId,
+        home: [cell.c[0] + ox + jitter(1.2), cell.c[1] + oy + jitter(0.8), cell.c[2] + oz + jitter(1.2)],
+        maxHp: Math.round(def.hp * diff.hp), optional: def.optional,
+      };
+    }).filter((b) => !(difficulty === 'cadet' && b.optional));
+  } else if (botCount > 0) {
+    const kinds = ['drone', 'wasp', 'driller', 'sentry', 'wasp', 'drone'];
+    for (let i = 0; i < botCount; i++) {
+      const kind = kinds[i % kinds.length];
+      const base = map.arenaSpawns[(i * 3 + 2) % map.arenaSpawns.length];
+      const home = [base[0] + jitter(2.5), base[1] + 2.5 + jitter(1.2), base[2] + jitter(2.5)];
+      // Keep bots clear of the reactor housing on co-op capable maps.
+      const rx = home[0] - map.reactorPos[0], ry = home[1] - map.reactorPos[1], rz = home[2] - map.reactorPos[2];
+      const rd = Math.hypot(rx, ry, rz);
+      if (rd < 13) {
+        const shift = 14 / Math.max(1, rd);
+        home[0] = map.reactorPos[0] + rx * shift; home[1] = map.reactorPos[1] + ry * shift; home[2] = map.reactorPos[2] + rz * shift;
+      }
+      botDefs.push({ kind, cell: cellAtPoint(home, cells).id, home, maxHp: Math.round(BOT_TYPES[kind].hp * diff.hp * 0.8), optional: false });
+    }
+  }
+  botDefs.forEach((b, i) => { b.id = i; });
+
+  const startSpawns = map.startSpawns.map((s) => ({ p: [...s.p], q: [...s.q] }));
+  const arenaSpawns = map.arenaSpawns.map((p) => [...p]);
+  const teamSpawns = (map.teamSpawns || map.arenaSpawns.slice(0, 8)).map((p) => [...p]);
+
+  // Shield relays protect the reactor with a damage shield until both are destroyed.
+  const reactorCell = cellById[map.reactorCell] || cells[cells.length - 1];
+  const relaysEnabled = mode === 'coop' && rules.relays !== false;
+  const relays = relaysEnabled ? [-1, 1].map((s, i) => ({
+    id: i, hp: 120, maxHp: 120, alive: true,
+    pos: [
+      map.reactorPos[0] + s * reactorCell.h[0] * 0.58,
+      map.reactorPos[1] + (i === 0 ? 1 : -1) * reactorCell.h[1] * 0.28,
+      map.reactorPos[2] + s * reactorCell.h[2] * 0.5,
+    ],
+  })) : [];
 
   const roomLights = cells.filter((c) => c.kind !== 'tunnel').map((c) => ({
     cell: c.id, pos: [...c.c], color: LIGHT_COLORS[c.kind] || 0x88bbff,
   }));
 
+  const killLimit = mode === 'coop' ? 0 : Math.max(KILL_LIMIT_MIN, Math.min(KILL_LIMIT_MAX, Math.floor(Number(rules.killLimit) || KILL_LIMIT)));
+  const roundMinutes = mode === 'coop' ? 0 : Math.max(0, Math.min(30, Math.floor(rules.roundMinutes === undefined ? 6 : Number(rules.roundMinutes) || 0)));
+
   return {
-    seed, mode, difficulty, cells, nav, pickups, bots, startSpawns, arenaSpawns, roomLights,
+    seed, mode, difficulty, mapId: map.id, mapName: map.name, cells, cellById, nav, pickups, bots: botDefs,
+    startSpawns, arenaSpawns, teamSpawns, roomLights,
     reactorHp: Math.round(diff.reactor),
+    reactorPos: [...map.reactorPos], reactorCellId: map.reactorCell,
+    exitPos: [...map.exitPos], exitCellId: map.exitCell,
+    relays, relaysEnabled,
     escapeSeconds: ESCAPE_SECONDS,
-    killLimit: mode === 'anarchy' ? 15 : 0,
-    diff,
-    startedAt: 0,
+    killLimit, roundSeconds: roundMinutes * 60, roundMinutes, botCount,
+    diff, startedAt: 0,
   };
 }
 
 export const LIGHT_COLORS = {
   start: 0x5ee8ff,
+  tunnel: 0x9a8f80,
   hall: 0xffa25e,
   workshop: 0x93f06a,
   pump: 0xff8d4a,

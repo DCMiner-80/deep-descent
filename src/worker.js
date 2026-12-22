@@ -2,7 +2,8 @@
 import { createFreebuffAuth, isSameOriginRequest } from '@freebuff/auth';
 import { createRealtimeTicket, publishRealtime } from '../freebuff-realtime/server.js';
 import {
-  MODES, DIFFICULTIES, MAX_PLAYERS, cleanCallsign, cleanRoomName,
+  MODES, DIFFICULTIES, MAX_PLAYERS, KILL_LIMIT, DEFAULT_ROUND_MINUTES, MAX_BOTS,
+  KILL_LIMIT_MIN, KILL_LIMIT_MAX, cleanCallsign, cleanRoomName,
 } from './shared/config.js';
 
 const CODE_ALPHABET = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
@@ -10,6 +11,41 @@ const MEMBER_STALE_MS = 45 * 60 * 1000;
 const ROOM_STALE_MS = 6 * 60 * 60 * 1000;
 const HOST_STALE_MS = 80 * 1000;
 const ROOM_KEEP_MS = 3 * 60 * 60 * 1000;
+const ONLINE_MS = 75 * 1000;
+const MAP_IDS = new Set(['abyss', 'arena', 'circuit']);
+
+function cleanMap(value, mode) {
+  const v = String(value || '');
+  if (MAP_IDS.has(v)) return v;
+  return mode === 'coop' ? 'abyss' : 'arena';
+}
+function cleanKillLimit(value) {
+  const n = Math.floor(Number(value));
+  return Number.isFinite(n) ? Math.max(KILL_LIMIT_MIN, Math.min(KILL_LIMIT_MAX, n)) : KILL_LIMIT;
+}
+function cleanRoundMinutes(value) {
+  if (value === undefined || value === null || value === '') return DEFAULT_ROUND_MINUTES;
+  const n = Math.floor(Number(value));
+  return Number.isFinite(n) ? Math.max(0, Math.min(30, n)) : DEFAULT_ROUND_MINUTES;
+}
+function cleanBots(value) {
+  const n = Math.floor(Number(value));
+  return Number.isFinite(n) ? Math.max(0, Math.min(MAX_BOTS, n)) : 0;
+}
+function matchRules(room) {
+  return {
+    killLimit: cleanKillLimit(room.kill_limit),
+    roundMinutes: cleanRoundMinutes(room.round_minutes),
+    botCount: cleanBots(room.bot_count),
+    relays: !!room.relays,
+  };
+}
+function startInfo(room, matchId, seed, startedAt) {
+  return {
+    matchId, seed, mode: room.mode, difficulty: room.difficulty,
+    mapId: cleanMap(room.map, room.mode), rules: matchRules(room), startedAt,
+  };
+}
 
 const SCHEMA = [
   `CREATE TABLE IF NOT EXISTS users (
@@ -33,6 +69,14 @@ const SCHEMA = [
     status TEXT NOT NULL DEFAULT 'lobby',
     seed INTEGER NOT NULL,
     match_id INTEGER NOT NULL DEFAULT 0,
+    map TEXT NOT NULL DEFAULT 'abyss',
+    is_private INTEGER NOT NULL DEFAULT 0,
+    kill_limit INTEGER NOT NULL DEFAULT 15,
+    round_minutes INTEGER NOT NULL DEFAULT 6,
+    bot_count INTEGER NOT NULL DEFAULT 0,
+    relays INTEGER NOT NULL DEFAULT 1,
+    auto_start INTEGER NOT NULL DEFAULT 0,
+    auto_rematch INTEGER NOT NULL DEFAULT 0,
     created_at INTEGER NOT NULL,
     updated_at INTEGER NOT NULL
   )`,
@@ -42,6 +86,8 @@ const SCHEMA = [
     callsign TEXT NOT NULL,
     joined_at INTEGER NOT NULL,
     last_seen INTEGER NOT NULL,
+    team INTEGER NOT NULL DEFAULT 0,
+    ready INTEGER NOT NULL DEFAULT 0,
     PRIMARY KEY (room_code, user_sub)
   )`,
   `CREATE TABLE IF NOT EXISTS runs (
@@ -61,6 +107,20 @@ const SCHEMA = [
   'CREATE INDEX IF NOT EXISTS idx_members_room ON room_members(room_code)',
   'CREATE INDEX IF NOT EXISTS idx_runs_room_match ON runs(room_code, match_id)',
   'CREATE INDEX IF NOT EXISTS idx_rooms_updated ON rooms(updated_at)',
+];
+
+// Columns added after launch. Existing production databases get them through ALTER TABLE.
+const MIGRATIONS = [
+  "ALTER TABLE rooms ADD COLUMN map TEXT NOT NULL DEFAULT 'abyss'",
+  'ALTER TABLE rooms ADD COLUMN is_private INTEGER NOT NULL DEFAULT 0',
+  'ALTER TABLE rooms ADD COLUMN kill_limit INTEGER NOT NULL DEFAULT 15',
+  'ALTER TABLE rooms ADD COLUMN round_minutes INTEGER NOT NULL DEFAULT 6',
+  'ALTER TABLE rooms ADD COLUMN bot_count INTEGER NOT NULL DEFAULT 0',
+  'ALTER TABLE rooms ADD COLUMN relays INTEGER NOT NULL DEFAULT 1',
+  'ALTER TABLE rooms ADD COLUMN auto_start INTEGER NOT NULL DEFAULT 0',
+  'ALTER TABLE rooms ADD COLUMN auto_rematch INTEGER NOT NULL DEFAULT 0',
+  'ALTER TABLE room_members ADD COLUMN team INTEGER NOT NULL DEFAULT 0',
+  'ALTER TABLE room_members ADD COLUMN ready INTEGER NOT NULL DEFAULT 0',
 ];
 
 const authCache = new Map();
@@ -85,6 +145,9 @@ function ensureSchema(env) {
   if (!schemaPromise) {
     schemaPromise = (async () => {
       for (const sql of SCHEMA) await env.DB.prepare(sql).run();
+      for (const sql of MIGRATIONS) {
+        try { await env.DB.prepare(sql).run(); } catch { /* column already exists */ }
+      }
     })().catch((err) => { schemaPromise = null; throw err; });
   }
   return schemaPromise;
@@ -190,7 +253,7 @@ async function reconcileHost(env, code, now) {
   const next = await env.DB.prepare('SELECT user_sub FROM room_members WHERE room_code = ? ORDER BY joined_at ASC, user_sub ASC LIMIT 1').bind(code).first();
   if (!next) {
     await env.DB.prepare('DELETE FROM rooms WHERE code = ?').bind(code).run();
-    await env.DB.prepare('DELETE FROM runs WHERE room_code = ?').bind(code).run();
+    // Finished run rows are the global leaderboard history; keep them after the room closes.
     await safePublish(env, `room:${code}`, 'room', { type: 'deleted' });
     return;
   }
@@ -214,7 +277,7 @@ async function roomView(env, code, user) {
   const room = await env.DB.prepare('SELECT * FROM rooms WHERE code = ?').bind(code).first();
   if (!room) return null;
   const res = await env.DB.prepare(
-    'SELECT user_sub, callsign, joined_at, last_seen FROM room_members WHERE room_code = ? ORDER BY joined_at ASC, user_sub ASC',
+    'SELECT user_sub, callsign, joined_at, last_seen, team, ready FROM room_members WHERE room_code = ? ORDER BY joined_at ASC, user_sub ASC',
   ).bind(code).all();
   const rows = res.results || [];
   const selfIndex = rows.findIndex((m) => m.user_sub === user.sub);
@@ -223,18 +286,29 @@ async function roomView(env, code, user) {
     callsign: m.callsign,
     host: m.user_sub === room.host_sub,
     self: m.user_sub === user.sub,
-    online: now - m.last_seen < 75000,
+    online: now - m.last_seen < ONLINE_MS,
     joinedAt: m.joined_at,
+    team: m.team === 1 ? 1 : 0,
+    ready: !!m.ready,
   }));
+  const mode = room.mode;
   return {
     code: room.code,
     name: room.name,
-    mode: room.mode,
+    mode,
     difficulty: room.difficulty,
+    map: cleanMap(room.map, mode),
     maxPlayers: room.max_players,
     status: room.status,
     seed: room.seed,
     matchId: room.match_id,
+    isPrivate: !!room.is_private,
+    killLimit: cleanKillLimit(room.kill_limit),
+    roundMinutes: cleanRoundMinutes(room.round_minutes),
+    botCount: cleanBots(room.bot_count),
+    relays: !!room.relays,
+    autoStart: !!room.auto_start,
+    autoRematch: !!room.auto_rematch,
     startedAt: room.updated_at,
     createdAt: room.created_at,
     updatedAt: room.updated_at,
@@ -255,27 +329,52 @@ async function requireMember(env, code, user) {
 async function listRooms(env, user) {
   const now = Date.now();
   const res = await env.DB.prepare(
-    `SELECT r.code, r.name, r.mode, r.difficulty, r.max_players, r.status, r.updated_at,
+    `SELECT r.code, r.name, r.mode, r.difficulty, r.map, r.max_players, r.status, r.updated_at,
        (SELECT COUNT(*) FROM room_members m WHERE m.room_code = r.code AND m.last_seen > ?) AS member_count,
        (SELECT callsign FROM room_members m WHERE m.room_code = r.code AND m.user_sub = r.host_sub) AS host_callsign,
        EXISTS (SELECT 1 FROM room_members m WHERE m.room_code = r.code AND m.user_sub = ?) AS mine
      FROM rooms r
      WHERE r.status IN ('lobby', 'playing') AND r.updated_at > ?
+       AND (r.is_private = 0 OR EXISTS (SELECT 1 FROM room_members m2 WHERE m2.room_code = r.code AND m2.user_sub = ?))
      ORDER BY CASE r.status WHEN 'playing' THEN 0 ELSE 1 END, r.updated_at DESC
      LIMIT 30`,
-  ).bind(now - MEMBER_STALE_MS, user.sub, now - ROOM_KEEP_MS).all();
+  ).bind(now - MEMBER_STALE_MS, user.sub, now - ROOM_KEEP_MS, user.sub).all();
   return (res.results || []).map((r) => ({
-    code: r.code, name: r.name, mode: r.mode, difficulty: r.difficulty, maxPlayers: r.max_players,
+    code: r.code, name: r.name, mode: r.mode, difficulty: r.difficulty, map: cleanMap(r.map, r.mode), maxPlayers: r.max_players,
     status: r.status, updatedAt: r.updated_at, members: r.member_count || 1,
     host: r.host_callsign || 'PILOT', mine: !!r.mine,
   }));
+}
+
+async function hostAuthorized(env, code, room, user, now) {
+  if (room.host_sub === user.sub) return true;
+  const hostRow = await env.DB.prepare('SELECT last_seen FROM room_members WHERE room_code = ? AND user_sub = ?').bind(code, room.host_sub).first();
+  if (!hostRow || now - hostRow.last_seen > HOST_STALE_MS) {
+    await env.DB.prepare('UPDATE rooms SET host_sub = ? WHERE code = ?').bind(user.sub, code).run();
+    room.host_sub = user.sub;
+    return true;
+  }
+  return false;
+}
+
+async function launchRoom(env, code, room, now) {
+  const matchId = (room.match_id || 0) + 1;
+  const seed = makeSeed();
+  const upd = await env.DB.prepare("UPDATE rooms SET status = 'playing', match_id = ?, seed = ?, updated_at = ? WHERE code = ? AND status != 'playing'")
+    .bind(matchId, seed, now, code).run();
+  // Another launch (for example a second ready click) won the race; do not publish a second start.
+  if (upd.meta && upd.meta.changes === 0) return null;
+  await env.DB.prepare('UPDATE room_members SET ready = 0 WHERE room_code = ?').bind(code).run();
+  const info = startInfo(room, matchId, seed, now);
+  await safePublish(env, `room:${code}`, 'room', { type: 'started', ...info });
+  return info;
 }
 
 async function cleanOldRooms(env, now) {
   const old = await env.DB.prepare('SELECT code FROM rooms WHERE updated_at < ?').bind(now - ROOM_STALE_MS).all();
   for (const row of old.results || []) {
     await env.DB.prepare('DELETE FROM room_members WHERE room_code = ?').bind(row.code).run();
-    await env.DB.prepare('DELETE FROM runs WHERE room_code = ?').bind(row.code).run();
+    // Runs stay in the table for the global leaderboard.
     await env.DB.prepare('DELETE FROM rooms WHERE code = ?').bind(row.code).run();
   }
 }
@@ -318,6 +417,11 @@ async function handleApi(request, env, user) {
     const mode = MODES[b.mode] ? b.mode : 'coop';
     const difficulty = DIFFICULTIES[b.difficulty] ? b.difficulty : 'pilot';
     const maxPlayers = Math.max(1, Math.min(MAX_PLAYERS, Math.floor(Number(b.maxPlayers) || MAX_PLAYERS)));
+    const map = cleanMap(b.map, mode);
+    const isPrivate = b.isPrivate ? 1 : 0;
+    const killLimit = cleanKillLimit(b.killLimit);
+    const roundMinutes = cleanRoundMinutes(b.roundMinutes);
+    const botCount = mode === 'coop' ? 0 : cleanBots(b.botCount);
     const callsign = defaultCallsign(user, b.callsign);
     const name = cleanRoomName(b.name) || `${callsign}'s Run`;
     await cleanOldRooms(env, now);
@@ -331,17 +435,17 @@ async function handleApi(request, env, user) {
     if (!code) return fail('room_exists', 503);
     const seed = makeSeed();
     await env.DB.batch([
-      env.DB.prepare('INSERT INTO rooms (code, name, mode, difficulty, max_players, host_sub, status, seed, match_id, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)')
-        .bind(code, name, mode, difficulty, maxPlayers, user.sub, 'lobby', seed, 0, now, now),
-      env.DB.prepare('INSERT INTO room_members (room_code, user_sub, callsign, joined_at, last_seen) VALUES (?, ?, ?, ?, ?)')
-        .bind(code, user.sub, callsign, now, now),
+      env.DB.prepare('INSERT INTO rooms (code, name, mode, difficulty, max_players, host_sub, status, seed, match_id, map, is_private, kill_limit, round_minutes, bot_count, relays, auto_start, auto_rematch, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)')
+        .bind(code, name, mode, difficulty, maxPlayers, user.sub, 'lobby', seed, 0, map, isPrivate, killLimit, roundMinutes, botCount, 1, 0, 0, now, now),
+      env.DB.prepare('INSERT INTO room_members (room_code, user_sub, callsign, joined_at, last_seen, team, ready) VALUES (?, ?, ?, ?, ?, ?, ?)')
+        .bind(code, user.sub, callsign, now, now, 0, 0),
     ]);
     await upsertUser(env, user, now);
     const view = await roomView(env, code, user);
     return json({ room: view }, 201);
   }
 
-  const roomMatch = path.match(/^\/api\/rooms\/([A-Za-z0-9]{4})(?:\/(join|leave|start|finish|ping))?$/);
+  const roomMatch = path.match(/^\/api\/rooms\/([A-Za-z0-9]{4})(?:\/(join|leave|start|finish|ping|settings|ready|team|kick))?$/);
   if (roomMatch) {
     const code = cleanCode(roomMatch[1]);
     const action = roomMatch[2] || '';
@@ -367,10 +471,17 @@ async function handleApi(request, env, user) {
       }
       const callsign = defaultCallsign(user, parsed.value.callsign);
       await leaveOtherRooms(env, user.sub, code);
+      let team = 0;
+      if (!existing && room.mode === 'team') {
+        const counts = await env.DB.prepare('SELECT team, COUNT(*) AS c FROM room_members WHERE room_code = ? GROUP BY team').bind(code).all();
+        let c0 = 0, c1 = 0;
+        for (const row of counts.results || []) { if (row.team === 1) c1 = row.c; else c0 = row.c; }
+        team = c0 <= c1 ? 0 : 1;
+      }
       await env.DB.prepare(
-        `INSERT INTO room_members (room_code, user_sub, callsign, joined_at, last_seen) VALUES (?, ?, ?, ?, ?)
+        `INSERT INTO room_members (room_code, user_sub, callsign, joined_at, last_seen, team, ready) VALUES (?, ?, ?, ?, ?, ?, ?)
          ON CONFLICT(room_code, user_sub) DO UPDATE SET callsign = excluded.callsign, last_seen = excluded.last_seen`,
-      ).bind(code, user.sub, callsign, now, now).run();
+      ).bind(code, user.sub, callsign, now, now, team, 0).run();
       await env.DB.prepare('UPDATE rooms SET updated_at = ? WHERE code = ?').bind(now, code).run();
       await upsertUser(env, user, now);
       await safePublish(env, `room:${code}`, 'room', { type: 'member' });
@@ -399,24 +510,104 @@ async function handleApi(request, env, user) {
       if (access.error) return access.error;
       const room = access.room;
       if (room.status === 'playing') return fail('already_playing', 409);
-      if (room.host_sub !== user.sub) {
-        const hostRow = await env.DB.prepare('SELECT last_seen FROM room_members WHERE room_code = ? AND user_sub = ?').bind(code, room.host_sub).first();
-        if (!hostRow || now - hostRow.last_seen > HOST_STALE_MS) {
-          await env.DB.prepare('UPDATE rooms SET host_sub = ? WHERE code = ?').bind(user.sub, code).run();
-        } else {
-          return fail('not_host', 403);
-        }
-      }
+      if (!(await hostAuthorized(env, code, room, user, now))) return fail('not_host', 403);
       const memberCount = await env.DB.prepare('SELECT COUNT(*) AS c FROM room_members WHERE room_code = ? AND last_seen > ?').bind(code, now - MEMBER_STALE_MS).first();
       if ((memberCount?.c || 0) < 1) return fail('not_member', 403);
-      const matchId = (room.match_id || 0) + 1;
-      const seed = makeSeed();
-      await env.DB.prepare("UPDATE rooms SET status = 'playing', match_id = ?, seed = ?, updated_at = ? WHERE code = ? AND status != 'playing'")
-        .bind(matchId, seed, now, code).run();
-      await safePublish(env, `room:${code}`, 'room', {
-        type: 'started', matchId, seed, mode: room.mode, difficulty: room.difficulty, startedAt: now,
-      });
-      return json({ room: await roomView(env, code, user), start: { matchId, seed, mode: room.mode, difficulty: room.difficulty, startedAt: now } });
+      const start = await launchRoom(env, code, room, now);
+      if (!start) return fail('already_playing', 409);
+      return json({ room: await roomView(env, code, user), start });
+    }
+
+    if (action === 'settings' && method === 'POST') {
+      const access = await requireMember(env, code, user);
+      if (access.error) return access.error;
+      const room = access.room;
+      if (!(await hostAuthorized(env, code, room, user, now))) return fail('not_host', 403);
+      if (room.status === 'playing') return fail('room_playing', 409);
+      const parsed = await readJson(request);
+      if (parsed.error) return fail(parsed.error, 400);
+      const b = parsed.value;
+      const countRow = await env.DB.prepare('SELECT COUNT(*) AS c FROM room_members WHERE room_code = ?').bind(code).first();
+      const memberTotal = Math.max(1, countRow?.c || 1);
+      const mode = MODES[b.mode] ? b.mode : room.mode;
+      const difficulty = DIFFICULTIES[b.difficulty] ? b.difficulty : room.difficulty;
+      const maxPlayers = Math.max(memberTotal, Math.min(MAX_PLAYERS, Math.floor(Number(b.maxPlayers) || room.max_players || MAX_PLAYERS)));
+      const map = cleanMap(b.map !== undefined ? b.map : room.map, mode);
+      const isPrivate = b.isPrivate ? 1 : 0;
+      const killLimit = cleanKillLimit(b.killLimit !== undefined ? b.killLimit : room.kill_limit);
+      const roundMinutes = cleanRoundMinutes(b.roundMinutes !== undefined ? b.roundMinutes : room.round_minutes);
+      const botCount = mode === 'coop' ? 0 : cleanBots(b.botCount !== undefined ? b.botCount : room.bot_count);
+      const relays = b.relays === undefined ? (room.relays ? 1 : 0) : (b.relays ? 1 : 0);
+      const autoStart = b.autoStart ? 1 : 0;
+      const autoRematch = b.autoRematch ? 1 : 0;
+      await env.DB.prepare(
+        `UPDATE rooms SET mode = ?, difficulty = ?, map = ?, max_players = ?, is_private = ?, kill_limit = ?, round_minutes = ?, bot_count = ?, relays = ?, auto_start = ?, auto_rematch = ?, updated_at = ? WHERE code = ?`,
+      ).bind(mode, difficulty, map, maxPlayers, isPrivate, killLimit, roundMinutes, botCount, relays, autoStart, autoRematch, now, code).run();
+      if (mode !== 'team') await env.DB.prepare('UPDATE room_members SET team = 0 WHERE room_code = ?').bind(code).run();
+      await safePublish(env, `room:${code}`, 'room', { type: 'member' });
+      return json({ room: await roomView(env, code, user) });
+    }
+
+    if (action === 'ready' && method === 'POST') {
+      const access = await requireMember(env, code, user);
+      if (access.error) return access.error;
+      const parsed = await readJson(request);
+      if (parsed.error) return fail(parsed.error, 400);
+      const room = access.room;
+      if (room.status === 'playing') return json({ room: await roomView(env, code, user), start: null });
+      const wantReady = parsed.value.ready === undefined ? !access.member.ready : !!parsed.value.ready;
+      await env.DB.prepare('UPDATE room_members SET ready = ?, last_seen = ? WHERE room_code = ? AND user_sub = ?').bind(wantReady ? 1 : 0, now, code, user.sub).run();
+      await env.DB.prepare('UPDATE rooms SET updated_at = ? WHERE code = ?').bind(now, code).run();
+      let start = null;
+      const allowAuto = (room.status === 'lobby' && room.auto_start) || (room.status === 'finished' && room.auto_rematch);
+      if (allowAuto) {
+        // Away pilots do not block auto-start.
+        const mem = await env.DB.prepare('SELECT user_sub, ready FROM room_members WHERE room_code = ? AND last_seen > ?').bind(code, now - ONLINE_MS).all();
+        const rows = mem.results || [];
+        const hostRow = rows.find((r) => r.user_sub === room.host_sub);
+        if (rows.length >= 1 && hostRow && hostRow.ready === 1 && rows.every((r) => r.ready === 1)) {
+          start = await launchRoom(env, code, room, now);
+        }
+      }
+      if (!start) await safePublish(env, `room:${code}`, 'room', { type: 'member' });
+      return json({ room: await roomView(env, code, user), start });
+    }
+
+    if (action === 'team' && method === 'POST') {
+      const access = await requireMember(env, code, user);
+      if (access.error) return access.error;
+      if (access.room.mode !== 'team') return fail('bad_request', 400);
+      if (access.room.status === 'playing') return fail('room_playing', 409);
+      const parsed = await readJson(request);
+      if (parsed.error) return fail(parsed.error, 400);
+      const team = +parsed.value.team === 1 ? 1 : 0;
+      await env.DB.prepare('UPDATE room_members SET team = ?, last_seen = ? WHERE room_code = ? AND user_sub = ?').bind(team, now, code, user.sub).run();
+      await env.DB.prepare('UPDATE rooms SET updated_at = ? WHERE code = ?').bind(now, code).run();
+      await safePublish(env, `room:${code}`, 'room', { type: 'member' });
+      return json({ room: await roomView(env, code, user) });
+    }
+
+    if (action === 'kick' && method === 'POST') {
+      const access = await requireMember(env, code, user);
+      if (access.error) return access.error;
+      const room = access.room;
+      if (!(await hostAuthorized(env, code, room, user, now))) return fail('not_host', 403);
+      if (room.status === 'playing') return fail('room_playing', 409);
+      const parsed = await readJson(request);
+      if (parsed.error) return fail(parsed.error, 400);
+      const callsign = cleanCallsign(parsed.value.callsign);
+      if (!callsign) return fail('bad_request', 400);
+      const members = await env.DB.prepare('SELECT user_sub, callsign FROM room_members WHERE room_code = ? ORDER BY joined_at ASC, user_sub ASC').bind(code).all();
+      const list = members.results || [];
+      const wantIndex = Number.isInteger(parsed.value.index) ? parsed.value.index : -1;
+      let targetIndex = wantIndex >= 0 && wantIndex < list.length && list[wantIndex].user_sub !== user.sub ? wantIndex : -1;
+      if (targetIndex < 0) targetIndex = list.findIndex((m) => m.user_sub !== user.sub && m.callsign.toLowerCase() === callsign.toLowerCase());
+      const target = targetIndex >= 0 ? list[targetIndex] : null;
+      if (!target) return fail('not_member', 404);
+      await env.DB.prepare('DELETE FROM room_members WHERE room_code = ? AND user_sub = ?').bind(code, target.user_sub).run();
+      await env.DB.prepare('UPDATE rooms SET updated_at = ? WHERE code = ?').bind(now, code).run();
+      await safePublish(env, `room:${code}`, 'room', { type: 'kicked', name: target.callsign, index: targetIndex });
+      return json({ room: await roomView(env, code, user) });
     }
 
     if (action === 'finish' && method === 'POST') {
@@ -433,7 +624,7 @@ async function handleApi(request, env, user) {
         return json({ ok: true, duplicate: true, summary: prev ? JSON.parse(prev.summary) : null });
       }
       if (room.status !== 'playing' || room.match_id !== matchId) return fail('bad_match', 409);
-      const allowed = room.mode === 'anarchy' ? ['anarchy'] : ['complete', 'failed'];
+      const allowed = room.mode === 'coop' ? ['complete', 'failed'] : ['anarchy'];
       const outcome = String(b.outcome || '');
       if (!allowed.includes(outcome)) return fail('bad_request', 400);
       const playersIn = Array.isArray(b.players) ? b.players.slice(0, MAX_PLAYERS) : [];
@@ -441,6 +632,7 @@ async function handleApi(request, env, user) {
       const players = playersIn.map((p) => ({
         callsign: cleanCallsign(p?.callsign) || 'Pilot',
         pid: String(p?.pid || '').slice(0, 40),
+        team: room.mode === 'team' ? (p?.team === 1 ? 1 : 0) : 0,
         score: Math.max(0, Math.min(10000000, Math.floor(Number(p?.score) || 0))),
         kills: Math.max(0, Math.min(999, Math.floor(Number(p?.kills) || 0))),
         deaths: Math.max(0, Math.min(999, Math.floor(Number(p?.deaths) || 0))),
@@ -450,10 +642,13 @@ async function handleApi(request, env, user) {
       const selfScore = selfPlayer ? selfPlayer.score : Math.max(0, Math.min(10000000, Math.floor(Number(b.score) || 0)));
       const duration = Math.max(0, Math.min(7200, Math.floor(Number(b.duration) || 0)));
       const topScore = players.reduce((m, p) => Math.max(m, p.score), selfScore);
+      const winnerRaw = String(b.winner || '').slice(0, 40);
+      const winnerTeam = room.mode === 'team' && /^team:([01])$/.test(winnerRaw) ? +winnerRaw.slice(5) : -1;
       const summary = {
-        matchId, mode: room.mode, difficulty: room.difficulty, seed: room.seed, outcome,
+        matchId, mode: room.mode, mapId: cleanMap(b.mapId || room.map, room.mode), difficulty: room.difficulty, seed: room.seed, outcome,
         detail: String(b.detail || '').slice(0, 40),
-        winner: outcome === 'anarchy' ? String(b.winner || '').slice(0, 40) : '',
+        winner: outcome === 'anarchy' ? winnerRaw : '', winnerTeam,
+        killLimit: cleanKillLimit(room.kill_limit),
         escapedPid: outcome === 'complete' ? String(b.escapedPid || b.detail || '').slice(0, 40) : '',
         duration, score: topScore, players, finishedAt: now,
       };
@@ -485,8 +680,33 @@ async function handleApi(request, env, user) {
 
   if (path === '/api/leaderboard' && method === 'GET') {
     const top = await env.DB.prepare('SELECT name, missions, escapes, best_score, kills, deaths FROM users ORDER BY best_score DESC, escapes DESC LIMIT 10').all();
-    const runs = await env.DB.prepare('SELECT mode, outcome, score, duration, players, created_at FROM runs ORDER BY id DESC LIMIT 8').all();
-    return json({ top: top.results || [], runs: (runs.results || []).map((r) => ({ ...r, players: (() => { try { return JSON.parse(r.players); } catch { return []; } })() })) });
+    const runsRaw = await env.DB.prepare('SELECT mode, outcome, score, duration, players, summary, created_at FROM runs ORDER BY id DESC LIMIT 8').all();
+    const parse = (txt, fallback) => { try { return JSON.parse(txt); } catch { return fallback; } };
+    const runs = (runsRaw.results || []).map((r) => {
+      const sm = parse(r.summary, {});
+      return {
+        mode: r.mode, outcome: r.outcome, score: r.score, duration: r.duration, created_at: r.created_at,
+        players: parse(r.players, []), mapId: sm.mapId || null, winner: sm.winner || '', winnerTeam: sm.winnerTeam ?? -1, escapedPid: sm.escapedPid || '',
+      };
+    });
+    const fastRaw = await env.DB.prepare("SELECT mode, duration, players, summary, created_at FROM runs WHERE outcome = 'complete' ORDER BY duration ASC, id DESC LIMIT 5").all();
+    const fastest = (fastRaw.results || []).map((r) => {
+      const sm = parse(r.summary, {}); const pl = parse(r.players, []);
+      const escapedNames = pl.filter((p) => p && p.escaped).map((p) => p.callsign || 'Pilot');
+      return { mode: r.mode, duration: r.duration, mapId: sm.mapId || 'abyss', players: escapedNames.slice(0, 8), created_at: r.created_at };
+    });
+    const [killer, saver, scorer, veteran] = await Promise.all([
+      env.DB.prepare('SELECT name, kills FROM users WHERE kills > 0 ORDER BY kills DESC, best_score DESC LIMIT 1').first(),
+      env.DB.prepare('SELECT name, escapes FROM users WHERE escapes > 0 ORDER BY escapes DESC LIMIT 1').first(),
+      env.DB.prepare('SELECT name, best_score FROM users WHERE best_score > 0 ORDER BY best_score DESC LIMIT 1').first(),
+      env.DB.prepare('SELECT name, missions FROM users WHERE missions > 0 ORDER BY missions DESC LIMIT 1').first(),
+    ]);
+    const awards = [];
+    if (killer) awards.push({ id: 'top_gun', label: 'TOP GUN', name: killer.name, value: `${killer.kills} kills` });
+    if (saver) awards.push({ id: 'escape_artist', label: 'ESCAPE ARTIST', name: saver.name, value: `${saver.escapes} escapes` });
+    if (scorer) awards.push({ id: 'high_score', label: 'HIGH SCORE', name: scorer.name, value: `${scorer.best_score} pts` });
+    if (veteran) awards.push({ id: 'veteran', label: 'VETERAN', name: veteran.name, value: `${veteran.missions} missions` });
+    return json({ top: top.results || [], runs, fastest, awards });
   }
 
   if (path === '/api/realtime/ticket' && method === 'POST') {

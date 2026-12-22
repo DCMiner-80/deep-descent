@@ -45,6 +45,9 @@ async function request(path, { method = 'GET', body = undefined, timeoutMs = 150
         room_finished: 'The mission already ended. Launch a new one from the lobby.',
         rate_limited: 'Too many requests. Wait a moment and try again.',
         room_exists: 'Could not make a room code. Try again.',
+        already_playing: 'The mission is already running.',
+        room_playing: 'Change room settings after the mission ends.',
+        bad_match: 'That mission is no longer active.',
       };
       throw new ApiError(messages[code] || `Request failed (${res.status}).`, res.status, code);
     }
@@ -66,6 +69,10 @@ export const api = {
   startRoom: (code) => request(`/api/rooms/${encodeURIComponent(code)}/start`, { method: 'POST', body: {} }),
   finishRoom: (code, payload) => request(`/api/rooms/${encodeURIComponent(code)}/finish`, { method: 'POST', body: payload }),
   pingRoom: (code) => request(`/api/rooms/${encodeURIComponent(code)}/ping`, { method: 'POST', body: {} }),
+  updateSettings: (code, payload) => request(`/api/rooms/${encodeURIComponent(code)}/settings`, { method: 'POST', body: payload }),
+  setReady: (code, ready) => request(`/api/rooms/${encodeURIComponent(code)}/ready`, { method: 'POST', body: ready === undefined ? {} : { ready } }),
+  pickTeam: (code, team) => request(`/api/rooms/${encodeURIComponent(code)}/team`, { method: 'POST', body: { team } }),
+  kickMember: (code, callsign, index) => request(`/api/rooms/${encodeURIComponent(code)}/kick`, { method: 'POST', body: { callsign, index } }),
   leaderboard: () => request('/api/leaderboard'),
   tickets: () => request('/api/tickets'),
 };

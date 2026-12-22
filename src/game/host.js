@@ -1,15 +1,16 @@
-// Host-authoritative robot simulation. One peer (the lowest join order in the
-// room) runs this and broadcasts compact snapshots. If that peer drops, the
-// next peer adopts the latest snapshot and continues the same simulation.
+// Host-authoritative robot, relay and objective simulation. One peer (the lowest
+// join order in the room) runs this and broadcasts compact snapshots. If that peer
+// drops, the next peer adopts the latest snapshot and continues the same simulation.
 import * as THREE from 'three';
 import { BOT_TYPES } from '../shared/config.js';
 import {
   BOT_MARGIN, makeCollisionBoxes, insideBoxes, cellAtPoint, findCellPath,
-  cellPathToWaypoints, segmentInsideCells, makeRng, REACTOR_POS,
+  cellPathToWaypoints, segmentInsideCells, makeRng,
 } from './level.js';
 
 const TAU = Math.PI * 2;
 const SHOT_STYLE = { drone: 0, wasp: 1, driller: 2, sentry: 0, bomber: 3, warden: 4 };
+const RELAY_SHIELD_SCALE = 0.35;
 const _eye = new THREE.Vector3(), _tar = new THREE.Vector3(), _up = new THREE.Vector3(), _mat = new THREE.Matrix4(), _quat = new THREE.Quaternion();
 
 const r2 = (v) => Math.round(v * 100) / 100;
@@ -21,9 +22,7 @@ function quatLookAt(from, to, out) {
   _tar.set(to[0], to[1], to[2]);
   const dx = _tar.x - _eye.x, dy = _tar.y - _eye.y, dz = _tar.z - _eye.z;
   if (Math.abs(dx) + Math.abs(dy) + Math.abs(dz) < 1e-5) return out;
-  // If the look vector is nearly straight up/down, roll the up vector.
   if (Math.abs(dx) < 0.01 && Math.abs(dz) < 0.01) _up.set(0, 0, 1); else _up.set(0, 1, 0);
-  // Matrix4.lookAt(eye,target,up) points local -Z at the target.
   _mat.lookAt(_eye, _tar, _up);
   _quat.setFromRotationMatrix(_mat);
   out[0] = _quat.x; out[1] = _quat.y; out[2] = _quat.z; out[3] = _quat.w;
@@ -43,6 +42,10 @@ export class HostSim {
     this.escapeRemaining = -1;
     this.escapeActive = false;
     this.timedOut = false;
+    this.roundRemaining = world.roundSeconds || 0;
+    this.roundExpired = false;
+    this.escaped = new Set();
+    this.relays = (world.relays || []).map((r) => ({ id: r.id, pos: [...r.pos], hp: r.maxHp, maxHp: r.maxHp, alive: true }));
     this.time = 0;
     this.players = new Map();
     this.newEnemyShots = [];
@@ -53,18 +56,27 @@ export class HostSim {
 
   makeBot(def) {
     const bt = BOT_TYPES[def.kind];
+    const modeScale = this.world.mode === 'coop' ? 1 : 0.88;
     return {
       id: def.id, def, kind: def.kind, home: [...def.home], pos: [...def.home],
       quat: [0, 0, 0, 1], hp: def.maxHp, maxHp: def.maxHp, alive: true,
-      radius: bt.radius, speed: bt.speed * this.diff.speed, target: null,
+      radius: bt.radius, speed: bt.speed * this.diff.speed * modeScale, target: null,
       path: [], pathIdx: 0, think: this.rng() * 0.7, fireCd: 1.0 + this.rng() * 2.4,
       strafeSign: this.rng() < 0.5 ? -1 : 1, strafeTimer: 1.5 + this.rng() * 2.8,
       phase: this.rng() * TAU, respawnAt: 0, flash: 0, los: false, dist: 999, aggroUntil: 0,
     };
   }
 
+  relayShieldUp() { return this.relays.some((r) => r.alive); }
+
   meta() {
-    return [Math.round(this.reactorHp), this.escapeActive ? Math.max(0, Math.ceil(this.escapeRemaining)) : -1];
+    return [
+      Math.round(this.reactorHp),
+      this.escapeActive ? Math.max(0, Math.ceil(this.escapeRemaining)) : -1,
+      [...this.escaped].join('|'),
+      this.relays.map((r) => Math.round(r.hp)).join(','),
+      this.world.mode === 'coop' ? -1 : Math.max(0, Math.ceil(this.roundRemaining)),
+    ];
   }
 
   botSnapshot(onlyAlive = true) {
@@ -81,7 +93,6 @@ export class HostSim {
   }
 
   fullSnapshot() {
-    // Include dead bots (hp 0) so a late joiner can reconstruct every slot.
     return this.bots.map((b) => [
       b.id, r2(b.pos[0]), r2(b.pos[1]), r2(b.pos[2]),
       r3(b.quat[0]), r3(b.quat[1]), r3(b.quat[2]), r3(b.quat[3]),
@@ -102,7 +113,7 @@ export class HostSim {
       b.alive = true; b.hp = hp;
       b.pos[0] = s[1]; b.pos[1] = s[2]; b.pos[2] = s[3];
       b.quat[0] = s[4]; b.quat[1] = s[5]; b.quat[2] = s[6]; b.quat[3] = s[7];
-      b.think = 999; // remote copies do not run AI
+      b.think = 999;
     }
     if (seen) {
       for (const b of this.bots) if (!seen.has(b.id)) { b.alive = false; b.hp = 0; }
@@ -112,9 +123,23 @@ export class HostSim {
 
   applyMeta(meta) {
     if (!Array.isArray(meta)) return;
-    this.reactorHp = meta[0];
+    this.reactorHp = Math.max(0, Number(meta[0]) || 0);
     if (meta[1] >= 0) { this.escapeActive = true; this.escapeRemaining = meta[1]; }
     else if (!this.escapeActive) this.escapeRemaining = -1;
+    if (typeof meta[2] === 'string') {
+      this.escaped = new Set(meta[2].split('|').filter(Boolean));
+    }
+    if (typeof meta[3] === 'string') {
+      const parts = meta[3].split(',');
+      this.relays.forEach((r, i) => {
+        const hp = Math.max(0, Math.round(Number(parts[i]) || 0));
+        r.hp = hp; r.alive = hp > 0;
+      });
+    }
+    if (meta.length > 4 && this.world.mode !== 'coop' && Number.isFinite(Number(meta[4]))) {
+      this.roundRemaining = Math.max(0, Number(meta[4]));
+      if (this.roundRemaining <= 0) this.roundExpired = true;
+    }
   }
 
   applyHit(botId, dmg, byPid, now) {
@@ -129,8 +154,10 @@ export class HostSim {
     if (b.hp <= 0) {
       b.alive = false;
       this.aliveCount = Math.max(0, this.aliveCount - 1);
-      const delay = 26 + this.rng() * 16;
-      b.respawnAt = now + delay * 1000;
+      if (this.world.mode === 'coop') {
+        const delay = 26 + this.rng() * 16;
+        b.respawnAt = now + delay * 1000;
+      } else b.respawnAt = 0;
       const bt = BOT_TYPES[b.kind];
       this.pendingEvents.push(['r_kill', botId, byPid, b.kind, bt.score, Math.round(b.pos[0]), Math.round(b.pos[1]), Math.round(b.pos[2])]);
     }
@@ -139,7 +166,8 @@ export class HostSim {
 
   applyReactorHit(dmg, now) {
     if (this.reactorHp <= 0) return [];
-    const amount = Math.max(0, Math.min(300, Number(dmg) || 0));
+    const raw = Math.max(0, Math.min(300, Number(dmg) || 0));
+    const amount = raw * (this.relayShieldUp() ? RELAY_SHIELD_SCALE : 1);
     this.reactorHp = Math.max(0, this.reactorHp - amount);
     if (this.reactorHp <= 0) {
       this.escapeActive = true;
@@ -150,12 +178,37 @@ export class HostSim {
     return this.pendingEvents.splice(0);
   }
 
+  applyRelayHit(relayId, dmg, byPid) {
+    const r = this.relays[relayId | 0];
+    if (!r || !r.alive) return [];
+    const amount = Math.max(0, Math.min(200, Number(dmg) || 0));
+    if (!amount) return [];
+    r.hp = Math.max(0, r.hp - amount);
+    this.pendingEvents.push(['relay_hit', r.id, r2(r.hp), byPid || '']);
+    if (r.hp <= 0) {
+      r.alive = false;
+      this.pendingEvents.push(['relay_down', r.id, byPid || '']);
+    }
+    return this.pendingEvents.splice(0);
+  }
+
+  markEscaped(pid) {
+    if (!pid || this.escaped.has(pid)) return [];
+    this.escaped.add(pid);
+    this.pendingEvents.push(['escaped', pid]);
+    return this.pendingEvents.splice(0);
+  }
+
   drainEvents() { return this.pendingEvents.splice(0); }
   drainEnemyShots() { const s = this.newEnemyShots; this.newEnemyShots = []; return s; }
 
   update(dt, players, now) {
     this.players = players;
     this.time += dt;
+    if (this.world.mode !== 'coop' && this.roundRemaining > 0 && !this.roundExpired) {
+      this.roundRemaining = Math.max(0, this.roundRemaining - dt);
+      if (this.roundRemaining <= 0) this.roundExpired = true;
+    }
     if (this.escapeActive && this.escapeRemaining > 0) {
       this.escapeRemaining -= dt;
       if (this.escapeRemaining <= 0) { this.escapeRemaining = 0; this.timedOut = true; }
@@ -163,8 +216,7 @@ export class HostSim {
     let alive = this.aliveCount;
     for (const b of this.bots) {
       if (!b.alive) {
-        if (b.respawnAt && now >= b.respawnAt) {
-          // Do not respawn in a pilot's face.
+        if (this.world.mode === 'coop' && b.respawnAt && now >= b.respawnAt) {
           let nearest = Infinity;
           for (const pl of players.values()) {
             if (!pl.alive) continue;
@@ -190,12 +242,11 @@ export class HostSim {
   chooseTarget(b, now) {
     let best = null, bestD = Infinity;
     const aggro = b.aggroUntil && now < b.aggroUntil;
-    // Robots guard their own sector until a pilot comes near or shoots them.
     const maxD = aggro ? 120 : 64;
     for (const [pid, pl] of this.players) {
       if (!pl.alive) continue;
-      // The Landing Bay is a safe zone: robots never target pilots inside it.
-      if (cellAtPoint(pl.p, this.cells).id === 'bay') continue;
+      // In co-op the Landing Bay is a safe zone: robots never target pilots inside it.
+      if (this.world.mode === 'coop' && cellAtPoint(pl.p, this.cells).id === 'bay') continue;
       const d = dist3(b.pos, pl.p);
       if (d > maxD) continue;
       if (d < bestD) { bestD = d; best = pid; }
@@ -274,19 +325,19 @@ export class HostSim {
 
     // Keep a respectful distance from the reactor housing.
     if (this.world.mode === 'coop') {
-      const rx = b.pos[0] - REACTOR_POS[0], ry = b.pos[1] - REACTOR_POS[1], rz = b.pos[2] - REACTOR_POS[2];
+      const rp = this.world.reactorPos;
+      const rx = b.pos[0] - rp[0], ry = b.pos[1] - rp[1], rz = b.pos[2] - rp[2];
       const rd = Math.hypot(rx, ry, rz);
       const keep = 9.8 + b.radius;
       if (rd < keep && rd > 0.01) {
         const s = keep / rd;
-        const np = [REACTOR_POS[0] + rx * s, REACTOR_POS[1] + ry * s, REACTOR_POS[2] + rz * s];
+        const np = [rp[0] + rx * s, rp[1] + ry * s, rp[2] + rz * s];
         if (insideBoxes(this.boxes, np[0], np[1], np[2])) b.pos = np;
       }
     }
 
     if (face) quatLookAt(b.pos, face, b.quat);
 
-    // Fire control
     b.fireCd -= dt;
     if (tgt.alive && los && dist < bt.range && b.fireCd <= 0) {
       b.fireCd = bt.fireRate * (0.82 + this.rng() * 0.36);
@@ -307,14 +358,13 @@ export class HostSim {
     let dx = tp[0] - ox, dy = tp[1] - oy, dz = tp[2] - oz;
     const inv = 1 / (Math.hypot(dx, dy, dz) || 1);
     dx *= inv; dy *= inv; dz *= inv;
-    // right and up vectors relative to aim direction
     let rx = dz, rz = -dx; const rl = Math.hypot(rx, rz);
     if (rl > 1e-4) { rx /= rl; rz /= rl; } else { rx = 1; rz = 0; }
-    const ux = -dy * rx * 0 + 0; // horizontal right; pitch offsets below
     const spread = bt.spread;
     const offsets = spread === 3 ? [-1, 0, 1] : spread === 2 ? [-1, 1] : [0];
     const speed = bt.shotSpeed;
-    const dmg = Math.round(bt.dmg * this.diff.dmg * 10) / 10;
+    const modeDmg = this.world.mode === 'coop' ? 1 : 0.82;
+    const dmg = Math.round(bt.dmg * this.diff.dmg * modeDmg * 10) / 10;
     const style = SHOT_STYLE[b.kind] ?? 0;
     for (const off of offsets) {
       const ang = off * 0.075;

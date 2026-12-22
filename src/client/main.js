@@ -9,7 +9,8 @@ import '@fontsource/rajdhani/700.css';
 import './styles.css';
 import { Game } from '../game/game.js';
 import { api, RoomSocket } from '../game/net.js';
-import { MODES, DIFFICULTIES, PLAYER_COLORS, KILL_LIMIT, cleanCallsign, cleanRoomName } from '../shared/config.js';
+import { MODES, DIFFICULTIES, PLAYER_COLORS, KILL_LIMIT, cleanCallsign, cleanRoomName, TEAM_COLORS, TEAM_NAMES, TEAM_SHORT } from '../shared/config.js';
+import { getMapDef } from '../game/level.js';
 
 const $ = (id) => document.getElementById(id);
 const el = (tag, cls, text) => { const n = document.createElement(tag); if (cls) n.className = cls; if (text !== undefined) n.textContent = text; return n; };
@@ -22,7 +23,11 @@ const state = {
   connectionId: null, presenceMembers: [], screen: 'loading', results: null, resultsOpen: false,
   pauseOpen: false, inGameChat: false, finishSent: new Set(), homeTimer: null, pingTimer: null,
   busy: false, returnRoom: '', homeLoading: false, lastRoomRefresh: 0, ignoreLockFailureUntil: 0,
+  practice: false, team: 0, records: null,
 };
+
+const modeName = (mode) => (MODES[mode] || MODES.coop).name;
+const mapName = (id, fallback = 'Abyss Mine') => getMapDef(id)?.name || fallback;
 
 function getPid() {
   try {
@@ -113,7 +118,7 @@ window.__ddApp = state;
 // ---------------------------------------------------------------------------
 function sendPresence() {
   if (!state.socket || !state.room) return;
-  state.socket.sendPresence({ i: state.pid, n: state.callsign, c: state.color, j: state.joinOrder });
+  state.socket.sendPresence({ i: state.pid, n: state.callsign, c: state.color, j: state.joinOrder, t: state.team || 0 });
 }
 
 function updateSocketUI() {
@@ -180,7 +185,13 @@ function handleBroadcast(msg) {
   if (event === 'room') { handleServerRoomEvent(data); return; }
   if (event === 'chat') {
     if (!data || data.i === state.pid || own) return;
-    if (state.screen === 'game' && game.screenMode === 'match') game.addChat(data);
+    const inMatch = state.screen === 'game' && game.screenMode === 'match';
+    if (data.ch === 'team') {
+      const myTeam = inMatch ? (game.team || 0) : (state.team || 0);
+      const mode = inMatch ? game.matchMode : state.room?.mode;
+      if (mode !== 'team' || (Number(data.tm) === 1 ? 1 : 0) !== myTeam) return;
+    }
+    if (inMatch) game.addChat(data);
     else addLobbyChat(data);
     return;
   }
@@ -252,7 +263,7 @@ function stopHomeRefresh() {
 async function refreshHome() {
   if (state.homeLoading) return;
   state.homeLoading = true;
-  const [roomsRes, meRes] = await Promise.allSettled([api.listRooms(), api.me()]);
+  const [roomsRes, meRes, lbRes] = await Promise.allSettled([api.listRooms(), api.me(), api.leaderboard()]);
   state.homeLoading = false;
   if (state.screen !== 'home' && !state.room) { /* still fill data if user arrives shortly */ }
   if (roomsRes.status === 'fulfilled') { state.rooms = roomsRes.value.rooms || []; renderRoomList(); }
@@ -265,6 +276,13 @@ async function refreshHome() {
     $('stat-escapes').textContent = String(s.escapes || 0);
     $('stat-best').textContent = String(s.best_score || 0);
     $('stat-kills').textContent = String(s.kills || 0);
+  }
+  if (lbRes.status === 'fulfilled') {
+    state.records = lbRes.value || null;
+    renderRecords();
+  } else if (!state.records) {
+    const root = $('records-top');
+    if (root) root.replaceChildren(el('div', 'record-empty', 'Records load after your next match.'));
   }
 }
 
@@ -284,7 +302,7 @@ function renderRoomList(errorMsg = '') {
     const left = el('div', 'room-card-main');
     const code = el('span', 'room-card-code', r.code);
     const info = el('div', 'room-card-info');
-    const title = el('div', 'room-card-title'); title.append(el('b', '', r.name), el('span', `chip chip-${r.mode}`, mode.name), el('span', `chip chip-status chip-${r.status}`, r.status === 'playing' ? 'IN MISSION' : 'LOBBY'));
+    const title = el('div', 'room-card-title'); title.append(el('b', '', r.name), el('span', `chip chip-${r.mode}`, mode.name), el('span', 'chip chip-status', mapName(r.map)), el('span', `chip chip-status chip-${r.status}`, r.status === 'playing' ? 'IN MISSION' : 'LOBBY'));
     const meta = el('div', 'room-card-meta', `${diff.name} · ${r.members}/${r.maxPlayers} pilots · host ${r.host}`);
     info.append(title, meta); left.append(code, info);
     const btn = el('button', 'btn btn-secondary btn-sm', r.mine ? 'REJOIN' : 'JOIN');
@@ -292,6 +310,63 @@ function renderRoomList(errorMsg = '') {
     btn.addEventListener('click', () => joinRoom(r.code));
     card.append(left, btn); root.append(card);
   }
+}
+
+function recordRow(rank, name, val, sub = '') {
+  const row = el('div', 'record-row');
+  row.append(el('span', 'r-rank', String(rank)), el('span', 'r-name', name));
+  if (sub) row.append(el('span', 'r-sub', sub));
+  row.append(el('span', 'r-val', val));
+  return row;
+}
+
+function awardChip(a) {
+  const chip = el('span', 'award-chip');
+  chip.append(el('b', '', String(a.label || 'AWARD').toUpperCase()), el('span', 'aw-name', a.name || ''), el('span', 'aw-val', a.value || ''));
+  return chip;
+}
+
+function renderRecords() {
+  const data = state.records;
+  if (!data) return;
+  const top = $('records-top'), fast = $('records-fastest'), runs = $('records-runs'), awards = $('records-awards');
+  if (top) {
+    top.replaceChildren();
+    const list = Array.isArray(data.top) ? data.top : [];
+    if (!list.length) top.append(el('div', 'record-empty', 'No ranked pilots yet. Finish a run to claim the board.'));
+    list.slice(0, 5).forEach((u, i) => top.append(recordRow(i + 1, u.name || 'Pilot', String(u.best_score ?? 0), `${u.escapes ?? 0} esc`)));
+  }
+  if (fast) {
+    fast.replaceChildren();
+    const list = Array.isArray(data.fastest) ? data.fastest : [];
+    if (!list.length) fast.append(el('div', 'record-empty', 'No completed escapes logged yet.'));
+    list.forEach((f, i) => fast.append(recordRow(i + 1, (f.players || []).join(', ') || 'Squad', fmtTime(f.duration), mapName(f.mapId))));
+  }
+  if (runs) {
+    runs.replaceChildren();
+    const list = Array.isArray(data.runs) ? data.runs : [];
+    if (!list.length) runs.append(el('div', 'record-empty', 'No missions logged yet. Launch a room to start the log.'));
+    list.slice(0, 5).forEach((r) => {
+      const m = MODES[r.mode] || MODES.coop;
+      let result = '—';
+      if (r.outcome === 'complete') result = 'ESCAPED';
+      else if (r.outcome === 'failed') result = 'MELTDOWN';
+      else if (r.mode === 'team') result = (TEAM_SHORT[r.winnerTeam === 1 ? 1 : 0] || 'TEAM') + ' WIN';
+      else {
+        const win = (r.players || []).find((p) => p.pid && p.pid === r.winner)?.callsign || '';
+        result = win ? `${win.toUpperCase()} WINS` : 'ANARCHY';
+      }
+      runs.append(recordRow(m.name, mapName(r.mapId), r.score ?? 0, `${result} · ${fmtTime(r.duration)}`));
+    });
+  }
+  if (awards) {
+    awards.replaceChildren();
+    const list = Array.isArray(data.awards) ? data.awards : [];
+    if (!list.length) awards.append(el('div', 'record-empty', 'Awards unlock when pilots log kills, escapes and high scores.'));
+    list.forEach((a) => awards.append(awardChip(a)));
+  }
+  const stamp = $('records-updated');
+  if (stamp) stamp.textContent = 'LIVE';
 }
 
 function showHero() {
@@ -310,14 +385,19 @@ async function createRoom(ev) {
   if (callsign.length < 1) { showError('Enter a pilot callsign first.'); return; }
   setCallsign(callsign);
   const name = cleanRoomName($('create-name').value) || `${callsign}'s Run`;
-  const mode = $('create-mode').value === 'anarchy' ? 'anarchy' : 'coop';
+  const mode = MODES[$('create-mode').value] ? $('create-mode').value : 'coop';
   const difficulty = DIFFICULTIES[$('create-diff').value] ? $('create-diff').value : 'pilot';
   const maxPlayers = Math.max(1, Math.min(8, Math.floor(Number($('create-max').value) || 8)));
+  const map = getMapDef($('create-map')?.value) ? $('create-map').value : (mode === 'coop' ? 'abyss' : 'arena');
+  const killLimit = Math.floor(Number($('create-kill')?.value) || KILL_LIMIT);
+  const roundMinutes = Math.floor(Number($('create-round')?.value ?? 6));
+  const botCount = mode === 'coop' ? 0 : Math.floor(Number($('create-bots')?.value) || 0);
+  const isPrivate = !!$('create-private')?.checked;
   const btn = $('create-btn');
   state.busy = true; btn.disabled = true; btn.classList.add('loading');
   $('app-error')?.classList.add('hidden');
   try {
-    const res = await api.createRoom({ name, mode, difficulty, maxPlayers, callsign });
+    const res = await api.createRoom({ name, mode, difficulty, map, maxPlayers, killLimit, roundMinutes, botCount, isPrivate, callsign });
     state.room = res.room; state.results = null;
     history.replaceState(null, '', `/?room=${state.room.code}`);
     await enterRoom(false);
@@ -348,6 +428,7 @@ async function enterRoom(autoStart) {
   state.results = null; state.resultsOpen = false;
   const self = room.members.find((m) => m.self);
   state.joinOrder = self ? self.index : 0;
+  state.team = self ? (self.team === 1 ? 1 : 0) : 0;
   state.color = PLAYER_COLORS[state.joinOrder % PLAYER_COLORS.length];
   $('lobby-chat-log').replaceChildren(el('div', 'chat-empty', 'Crew comms are live. Say hello and plan your route.'));
   showScreen('room');
@@ -375,8 +456,9 @@ async function refreshRoomSilent(updateIdentity = false) {
     if (updateIdentity) {
       const self = state.room.members.find((m) => m.self);
       const j = self ? self.index : state.joinOrder;
-      if (j !== state.joinOrder || self) {
-        state.joinOrder = j; state.color = PLAYER_COLORS[j % PLAYER_COLORS.length];
+      const tm = self ? (self.team === 1 ? 1 : 0) : (state.team || 0);
+      if (j !== state.joinOrder || tm !== state.team || self) {
+        state.joinOrder = j; state.team = tm; state.color = PLAYER_COLORS[j % PLAYER_COLORS.length];
         game.updateSelfIdentity({ joinOrder: j, color: state.color, name: state.callsign });
       }
       sendPresence();
@@ -394,7 +476,9 @@ function handleServerRoomEvent(data) {
   if (data.type === 'started') {
     state.room.status = 'playing'; state.room.matchId = data.matchId; state.room.seed = data.seed;
     state.room.mode = data.mode || state.room.mode; state.room.difficulty = data.difficulty || state.room.difficulty;
-    startMatch({ matchId: data.matchId, seed: data.seed, mode: data.mode || state.room.mode, difficulty: data.difficulty || state.room.difficulty });
+    if (data.mapId) state.room.map = data.mapId;
+    if (data.rules) Object.assign(state.room, { killLimit: data.rules.killLimit, roundMinutes: data.rules.roundMinutes, botCount: data.rules.botCount, relays: data.rules.relays });
+    startMatch(data);
   } else if (data.type === 'finished') {
     state.room.status = 'finished';
     const summary = data.summary;
@@ -414,6 +498,15 @@ function handleServerRoomEvent(data) {
   } else if (data.type === 'deleted') {
     appToast('The room closed.', 'warn');
     cleanupLocal();
+  } else if (data.type === 'kicked') {
+    const me = state.room.members.find((m) => m.self);
+    const iWasKicked = data.index !== undefined && me ? data.index === me.index : (data.name && String(data.name).toLowerCase() === state.callsign.toLowerCase() && state.room.members.filter((m) => String(m.callsign).toLowerCase() === String(data.name).toLowerCase()).length === 1);
+    if (iWasKicked) {
+      appToast('The host removed you from the room.', 'warn');
+      cleanupLocal();
+    } else {
+      refreshRoomSilent(false).then(() => { if (state.screen === 'room') renderRoom(); });
+    }
   } else if (data.type === 'host' || data.type === 'member') {
     const activeGame = game.screenMode === 'match' && (game.matchActive || game.ended);
     refreshRoomSilent(!activeGame && state.screen === 'room').then(() => {
@@ -427,15 +520,20 @@ function handleServerRoomEvent(data) {
 // ---------------------------------------------------------------------------
 function startMatch(info) {
   if (!state.room) return;
+  // Ignore repeat start events for the same match (a finished match is never restarted in place).
+  if (state.screen === 'game' && game.screenMode === 'match' && game.matchId === info.matchId) return;
   hidePause(); closeResultsOverlay(); closeGameChat(false); state.inGameChat = false; state.results = null;
   state.finishSent.delete(info.matchId);
   const self = state.room.members.find((m) => m.self);
-  if (self) { state.joinOrder = self.index; state.color = PLAYER_COLORS[state.joinOrder % PLAYER_COLORS.length]; }
+  if (self) { state.joinOrder = self.index; state.team = self.team === 1 ? 1 : 0; state.color = PLAYER_COLORS[state.joinOrder % PLAYER_COLORS.length]; }
+  state.practice = false;
   state.room.status = 'playing'; state.room.matchId = info.matchId; state.room.seed = info.seed;
   state.room.mode = info.mode; state.room.difficulty = info.difficulty;
+  if (info.mapId) state.room.map = info.mapId;
+  const rules = info.rules || { killLimit: state.room.killLimit, roundMinutes: state.room.roundMinutes, botCount: state.room.botCount, relays: state.room.relays };
   sendPresence();
-  game.configureSession({ code: state.room.code, pid: state.pid, name: state.callsign, color: state.color, joinOrder: state.joinOrder, transport });
-  game.beginMatch(info);
+  game.configureSession({ code: state.room.code, pid: state.pid, name: state.callsign, color: state.color, joinOrder: state.joinOrder, team: state.team, transport });
+  game.beginMatch({ ...info, mapId: info.mapId || state.room.map, rules });
   setTimeout(tryAutoLock, 140);
 }
 
@@ -452,16 +550,24 @@ function startInProgress(room) {
   closeResultsOverlay(); hidePause(); state.inGameChat = false; state.results = null;
   const self = room.members.find((m) => m.self);
   state.joinOrder = self ? self.index : state.joinOrder;
+  state.team = self ? (self.team === 1 ? 1 : 0) : (state.team || 0);
+  state.practice = false;
   state.color = PLAYER_COLORS[state.joinOrder % PLAYER_COLORS.length];
-  game.configureSession({ code: room.code, pid: state.pid, name: state.callsign, color: state.color, joinOrder: state.joinOrder, transport });
-  game.joinInProgress({ matchId: room.matchId, seed: room.seed, mode: room.mode, difficulty: room.difficulty });
+  game.configureSession({ code: room.code, pid: state.pid, name: state.callsign, color: state.color, joinOrder: state.joinOrder, team: state.team, transport });
+  game.joinInProgress({
+    matchId: room.matchId, seed: room.seed, mode: room.mode, difficulty: room.difficulty,
+    mapId: room.map, rules: { killLimit: room.killLimit, roundMinutes: room.roundMinutes, botCount: room.botCount, relays: room.relays },
+  });
 }
 
 function openGameChat() {
   if (state.screen !== 'game' || game.ended || state.resultsOpen) return;
   hidePause(); state.inGameChat = true;
   game.setChatOpen(true);
-  const bar = $('chat-bar'), input = $('chat-input');
+  const bar = $('chat-bar'), input = $('chat-input'), label = $('chat-channel-label');
+  const teamMode = game.matchMode === 'team';
+  if (label) { label.textContent = teamMode ? `TEAM ${TEAM_SHORT[game.team] || 'COMMS'}` : 'CREW COMMS'; label.classList.toggle('team', teamMode); }
+  if (input) input.placeholder = teamMode ? 'Message your squad… (/all for everyone, Esc to cancel)' : 'Send to crew… (Enter to send, Esc to cancel)';
   if (bar) { bar.classList.remove('hidden'); input.value = ''; setTimeout(() => input.focus(), 20); }
 }
 
@@ -494,8 +600,12 @@ function showPause() {
   if (state.resultsOpen) return;
   state.pauseOpen = true; syncSettingsUI();
   $('pause-overlay')?.classList.remove('hidden');
-  $('pause-title').textContent = 'MOUSE RELEASED';
-  $('pause-sub').textContent = 'The mission continues while this menu is open. Re-engage to get back in the fight.';
+  $('pause-title').textContent = state.practice ? 'PRACTICE RANGE PAUSED' : 'MOUSE RELEASED';
+  $('pause-sub').textContent = state.practice
+    ? 'Solo drill on Foundry Ring. No crew, no rankings. Re-engage, or leave the range from the button below.'
+    : 'The mission continues while this menu is open. Re-engage to get back in the fight.';
+  const leaveBtn = $('pause-leave-btn');
+  if (leaveBtn) leaveBtn.textContent = state.practice ? 'Leave practice range' : 'Abort mission & leave room';
 }
 
 function hidePause() {
@@ -510,13 +620,16 @@ function resumeFromPause() {
 
 function syncSettingsUI() {
   const s = game.settings;
-  const sens = $('set-sens'), vol = $('set-vol'), inv = $('set-invert'), mute = $('set-mute');
+  const sens = $('set-sens'), vol = $('set-vol'), inv = $('set-invert'), mute = $('set-mute'), fov = $('set-fov'), assist = $('set-assist');
   if (sens) sens.value = String(s.sensitivity);
   if (vol) vol.value = String(s.volume);
   if (inv) inv.checked = !!s.invertY;
   if (mute) mute.checked = !!s.muted;
+  if (fov) fov.value = String(s.fov ?? 78);
+  if (assist) assist.checked = !!s.flightAssist;
   if ($('set-sens-val')) $('set-sens-val').textContent = Number(s.sensitivity).toFixed(2);
   if ($('set-vol-val')) $('set-vol-val').textContent = String(Math.round(s.volume * 100));
+  if ($('set-fov-val')) $('set-fov-val').textContent = String(Math.round(Number(s.fov) || 78));
   if ($('mute-btn')) $('mute-btn').textContent = s.muted ? 'SOUND OFF' : 'SOUND ON';
 }
 
@@ -525,7 +638,7 @@ function syncSettingsUI() {
 // ---------------------------------------------------------------------------
 function sortedPlayers(summary) {
   const players = Array.isArray(summary?.players) ? [...summary.players] : [];
-  if (summary?.mode === 'anarchy') players.sort((a, b) => (b.kills - a.kills) || (a.deaths - b.deaths) || (b.score - a.score));
+  if (summary?.mode === 'anarchy' || summary?.mode === 'team') players.sort((a, b) => (b.kills - a.kills) || (a.deaths - b.deaths) || (b.score - a.score));
   else players.sort((a, b) => (b.score - a.score) || (a.deaths - b.deaths) || String(a.callsign).localeCompare(String(b.callsign)));
   return players;
 }
@@ -533,10 +646,52 @@ function sortedPlayers(summary) {
 function outcomeText(summary) {
   const players = sortedPlayers(summary);
   const nameOfPid = (pid) => players.find((p) => p.pid === pid)?.callsign || 'A pilot';
-  const escaped = players.find((p) => p.escaped || (p.pid && (p.pid === summary.escapedPid || p.pid === summary.detail)));
-  if (summary.outcome === 'complete') return { title: 'MISSION COMPLETE', kicker: 'AFTER ACTION REPORT // ESCAPED', sub: `Reactor destroyed. ${escaped?.callsign || nameOfPid(summary.escapedPid || summary.detail)} cleared the exit pad before meltdown.`, cls: 'good' };
-  if (summary.outcome === 'failed') return { title: 'MISSION FAILED', kicker: 'AFTER ACTION REPORT // MELTDOWN', sub: 'The reactor went critical before anyone reached the Landing Bay. The mine is lost.', cls: 'bad' };
-  return { title: 'ANARCHY COMPLETE', kicker: 'AFTER ACTION REPORT // FREE-FOR-ALL', sub: `${nameOfPid(summary.winner)} takes the sector with ${KILL_LIMIT} kills.`, cls: 'gold' };
+  const escaped = players.filter((p) => p.escaped || (p.pid && (p.pid === summary.escapedPid || p.pid === summary.detail)));
+  const map = mapName(summary.mapId, summary.mapName || 'Abyss Mine');
+  if (summary.outcome === 'complete') {
+    const n = escaped.length || 1;
+    return { title: 'MISSION COMPLETE', kicker: 'AFTER ACTION REPORT // FULL EXTRACTION', sub: `Reactor destroyed in ${map}. ${n} pilot${n === 1 ? '' : 's'} cleared the exit before meltdown.`, cls: 'good' };
+  }
+  if (summary.outcome === 'failed') return { title: 'MISSION FAILED', kicker: 'AFTER ACTION REPORT // MELTDOWN', sub: `The reactor went critical before the whole squad reached the exit in ${map}. The mine is lost.`, cls: 'bad' };
+  if (summary.mode === 'team') {
+    const winner = String(summary.winner || summary.detail || '');
+    const tm = summary.winnerTeam === 0 || summary.winnerTeam === 1 ? summary.winnerTeam : (winner === 'team:1' ? 1 : 0);
+    const kills = players.filter((p) => (p.team || 0) === tm).reduce((s, p) => s + (p.kills || 0), 0);
+    return { title: 'TEAM ANARCHY COMPLETE', kicker: 'AFTER ACTION REPORT // SQUAD VICTORY', sub: `${TEAM_NAMES[tm] || 'Winning squad'} takes ${map} with ${kills} team kills.`, cls: 'gold' };
+  }
+  const winnerPid = summary.winner || summary.detail;
+  const winnerKills = players.find((p) => p.pid === winnerPid)?.kills ?? summary.killLimit ?? KILL_LIMIT;
+  return { title: 'ANARCHY COMPLETE', kicker: 'AFTER ACTION REPORT // FREE-FOR-ALL', sub: `${nameOfPid(winnerPid)} takes ${map} with ${winnerKills} kills.`, cls: 'gold' };
+}
+
+function summaryAwards(summary) {
+  const players = Array.isArray(summary?.players) ? summary.players : [];
+  if (!players.length) return [];
+  const awards = [];
+  const topKills = Math.max(...players.map((p) => p.kills || 0));
+  if (topKills > 0) {
+    const names = players.filter((p) => (p.kills || 0) === topKills).map((p) => p.callsign || 'Pilot');
+    awards.push({ label: 'TOP GUN', name: names.join(' & '), value: `${topKills} kills` });
+  }
+  const topScore = Math.max(...players.map((p) => p.score || 0));
+  if (topScore > 0) {
+    const names = players.filter((p) => (p.score || 0) === topScore).map((p) => p.callsign || 'Pilot');
+    awards.push({ label: 'TOP SCORE', name: names.join(' & '), value: `${topScore} pts` });
+  }
+  if (summary.outcome === 'complete') {
+    awards.push({ label: 'FULL SQUAD', name: `${players.filter((p) => p.escaped).length}/${players.length} extracted`, value: fmtTime(summary.duration) });
+  } else if (summary.mode === 'team' && summary.winnerTeam >= 0) {
+    awards.push({ label: 'WINNING SQUAD', name: TEAM_NAMES[summary.winnerTeam] || 'Squad', value: fmtTime(summary.duration) });
+  } else if (summary.outcome === 'anarchy') {
+    awards.push({ label: 'MATCH TIME', name: fmtTime(summary.duration), value: `${players.length} pilots` });
+  }
+  return awards;
+}
+
+function fillAwards(root, awards) {
+  if (!root) return;
+  root.replaceChildren();
+  for (const a of awards || []) root.append(awardChip(a));
 }
 
 function fillStandings(root, summary) {
@@ -545,18 +700,24 @@ function fillStandings(root, summary) {
   const head = el('div', 'standing-row standing-head');
   head.append(el('span', 'st-rank', '#'), el('span', 'st-name', 'PILOT'), el('span', 'st-num', 'SCORE'), el('span', 'st-num', 'KILLS'), el('span', 'st-num', 'DEATHS'), el('span', 'st-badge', 'RESULT'));
   root.append(head);
-  const isAnarchy = summary.mode === 'anarchy';
+  const isAnarchy = summary.mode === 'anarchy' || summary.mode === 'team';
+  const isTeam = summary.mode === 'team';
+  const winDetail = String(summary.winner || summary.detail || '');
+  const winTeam = summary.winnerTeam === 0 || summary.winnerTeam === 1 ? summary.winnerTeam : (winDetail === 'team:1' ? 1 : 0);
   sortedPlayers(summary).forEach((p, i) => {
     const isSelf = p.pid && p.pid === state.pid;
     const row = el('div', `standing-row${isSelf ? ' self' : ''}`);
     let badge = '—', badgeCls = 'st-badge';
     if (summary.outcome === 'complete' && p.escaped) { badge = 'ESCAPED'; badgeCls += ' badge-good'; }
-    else if (summary.outcome === 'complete') { badge = 'DEBRIEFED'; }
-    else if (isAnarchy && summary.winner && p.pid === summary.winner) { badge = 'WINNER'; badgeCls += ' badge-gold'; }
+    else if (summary.outcome === 'complete') { badge = 'LEFT BEHIND'; badgeCls += ' badge-bad'; }
+    else if (isTeam && isAnarchy && (p.team || 0) === winTeam) { badge = 'WINNER'; badgeCls += ' badge-gold'; }
+    else if (!isTeam && isAnarchy && summary.winner && p.pid === summary.winner) { badge = 'WINNER'; badgeCls += ' badge-gold'; }
     else if (summary.outcome === 'failed') { badge = 'MELTDOWN'; badgeCls += ' badge-bad'; }
+    const teamTag = isTeam ? `[${TEAM_SHORT[p.team === 1 ? 1 : 0] || 'T'}] ` : '';
+    const nmSpan = el('span', 'st-name', `${teamTag}${p.callsign || 'Pilot'}${isSelf ? ' (YOU)' : ''}`);
+    if (isTeam) nmSpan.style.color = TEAM_COLORS[p.team === 1 ? 1 : 0];
     row.append(
-      el('span', 'st-rank', String(i + 1)),
-      el('span', 'st-name', `${p.callsign || 'Pilot'}${isSelf ? ' (YOU)' : ''}`),
+      el('span', 'st-rank', String(i + 1)), nmSpan,
       el('span', 'st-num', String(p.score ?? 0)),
       el('span', 'st-num', String(p.kills ?? 0)),
       el('span', 'st-num', String(p.deaths ?? 0)),
@@ -576,8 +737,13 @@ function showResultsOverlay(summary) {
   $('results-title').className = t.cls;
   $('results-sub').textContent = t.sub;
   fillStandings($('results-table'), summary);
+  fillAwards($('results-awards'), summaryAwards(summary));
   const note = $('results-note');
-  if (note) note.textContent = `${summary.mode === 'anarchy' ? 'Anarchy' : 'Mine Run'} · ${fmtTime(summary.duration)} mission time · ${summary.players?.length || 0} pilots logged. The host can launch another sortie from the crew lobby.`;
+  if (note) note.textContent = `${modeName(summary.mode)} · ${mapName(summary.mapId, summary.mapName || 'Abyss Mine')} · ${fmtTime(summary.duration)} mission time · ${summary.players?.length || 0} pilots logged.${state.room ? ' The host can launch another sortie from the crew lobby.' : ' Practice range runs are not ranked.'}`;
+  const lobbyBtn = $('results-lobby-btn');
+  if (lobbyBtn) lobbyBtn.innerHTML = state.room ? '<span class="btn-ico">▸</span> Return to crew lobby' : '<span class="btn-ico">▸</span> Back to pilot terminal';
+  const leaveBtn = $('results-leave-btn');
+  if (leaveBtn) leaveBtn.classList.toggle('hidden', !state.room);
   $('results-overlay').classList.remove('hidden');
 }
 
@@ -587,7 +753,12 @@ function closeResultsOverlay() {
 }
 
 function handleMissionEnd(summary) {
-  if (!summary || !state.room) return;
+  if (!summary) return;
+  if (!state.room) {
+    state.results = summary; state.resultsOpen = true;
+    showResultsOverlay(summary);
+    return;
+  }
   state.room.status = 'finished';
   showResultsOverlay(summary);
   const matchId = summary.matchId;
@@ -604,7 +775,7 @@ function handleMissionEnd(summary) {
 
 function updateResults(summary) {
   if (!summary) return;
-  if (state.room?.status !== 'finished') state.room.status = 'finished';
+  if (state.room && state.room.status !== 'finished') state.room.status = 'finished';
   if (state.resultsOpen) {
     if (state.results && summary.matchId && state.results.matchId !== summary.matchId) return;
     showResultsOverlay(summary);
@@ -636,23 +807,176 @@ function crewIsOnline(member) {
   return !!member.online;
 }
 
+function syncModeFields(containerSel, mode) {
+  const root = document.querySelector(containerSel); if (!root) return;
+  const pvp = mode !== 'coop';
+  root.querySelectorAll('.pvp-field').forEach((n) => n.classList.toggle('hidden', !pvp));
+  root.querySelectorAll('.coop-field').forEach((n) => n.classList.toggle('hidden', pvp));
+}
+
+function syncCreateFields(modeChanged = false) {
+  const mode = $('create-mode')?.value || 'coop';
+  const m = MODES[mode] || MODES.coop;
+  if ($('create-mode-desc')) $('create-mode-desc').textContent = m.description + (mode === 'coop' ? ' Shield relays cut reactor damage to 35% until both are destroyed. Full-squad extraction required.' : '');
+  syncModeFields('#create-form', mode);
+  const mapSel = $('create-map');
+  if (modeChanged && mapSel) {
+    if (mode === 'coop') mapSel.value = 'abyss';
+    else if (mapSel.value === 'abyss') mapSel.value = 'arena';
+  }
+}
+
+function populateRoomSettings(room) {
+  const sp = $('room-settings-panel'); if (!sp) return;
+  sp.classList.toggle('hidden', !room.isHost);
+  if (!room.isHost) return;
+  const playing = room.status === 'playing';
+  const sig = JSON.stringify([room.code, room.mode, room.map, room.difficulty, room.maxPlayers, room.killLimit, room.roundMinutes, room.botCount, room.relays, room.isPrivate, room.autoStart, room.autoRematch, room.status]);
+  if (sp.dataset.sig !== sig && !sp.contains(document.activeElement)) {
+    sp.dataset.sig = sig;
+    const set = (id, v) => { const n = $(id); if (n) n.value = String(v); };
+    // Keep values the API allows but the preset list does not show (for example a 2 minute round).
+    const setChoice = (id, v, label) => {
+      const n = $(id); if (!n) return;
+      const sv = String(v);
+      n.querySelectorAll('option[data-custom]').forEach((o) => o.remove());
+      if (!Array.from(n.options).some((o) => o.value === sv)) {
+        const o = document.createElement('option'); o.value = sv; o.textContent = label; o.dataset.custom = '1'; n.append(o);
+      }
+      n.value = sv;
+    };
+    set('rs-mode', room.mode); set('rs-map', room.map || 'abyss'); set('rs-diff', room.difficulty);
+    setChoice('rs-max', room.maxPlayers, `${room.maxPlayers} pilots`);
+    const kill = room.killLimit || KILL_LIMIT, round = room.roundMinutes ?? 6, bots = room.botCount || 0;
+    setChoice('rs-kill', kill, `${kill} kills`);
+    setChoice('rs-round', round, round ? `${round} minute${round === 1 ? '' : 's'}` : 'No limit');
+    setChoice('rs-bots', bots, bots === 1 ? '1 bot' : `${bots} bots`);
+    set('rs-relays', room.relays === false ? '0' : '1');
+    if ($('rs-private')) $('rs-private').checked = !!room.isPrivate;
+    if ($('rs-autostart')) $('rs-autostart').checked = !!room.autoStart;
+    if ($('rs-rematch')) $('rs-rematch').checked = !!room.autoRematch;
+  }
+  const mode = $('rs-mode')?.value || room.mode;
+  syncModeFields('#room-settings-panel', mode);
+  sp.querySelectorAll('select, input').forEach((n) => { n.disabled = playing; });
+  const save = $('rs-save'); if (save) save.disabled = playing;
+  if ($('rs-status')) $('rs-status').textContent = playing ? 'LOCKED — MISSION RUNNING' : room.status === 'finished' ? 'EDITABLE — BETWEEN RUNS' : 'EDITABLE IN LOBBY';
+}
+
+function applyRoomState(room) {
+  if (!room) return;
+  state.room = room;
+  const self = room.members.find((m) => m.self);
+  if (self) { state.joinOrder = self.index; state.team = self.team === 1 ? 1 : 0; state.color = PLAYER_COLORS[state.joinOrder % PLAYER_COLORS.length]; }
+  if (state.screen === 'room') renderRoom();
+}
+
+function handleStartFromResponse(res) {
+  if (!res || !state.room) return;
+  if (res.room) applyRoomState({ ...state.room, ...res.room });
+  if (res.start) {
+    const info = res.start; const code = state.room?.code;
+    setTimeout(() => {
+      if (state.room?.code === code && state.room.matchId === info.matchId && state.screen === 'room' && state.room.status === 'playing') startMatch(info);
+    }, 700);
+  }
+}
+
+async function toggleReady() {
+  if (!state.room || state.busy) return;
+  state.busy = true;
+  try {
+    const res = await api.setReady(state.room.code);
+    if (res.room) state.room = res.room;
+    if (res.start) { handleStartFromResponse(res); return; }
+    const self = state.room.members.find((m) => m.self);
+    appToast(self?.ready ? 'You are ready.' : 'Ready cleared.', 'info');
+    if (state.screen === 'room') renderRoom();
+  } catch (err) { appToast(err.message || 'Could not update ready state.', 'error'); }
+  finally { state.busy = false; }
+}
+
+async function switchTeam(team) {
+  if (!state.room || state.busy) return;
+  state.busy = true;
+  try {
+    const res = await api.pickTeam(state.room.code, team === 1 ? 1 : 0);
+    if (res.room) { state.room = res.room; state.team = team === 1 ? 1 : 0; }
+    appToast(`You joined ${TEAM_NAMES[team === 1 ? 1 : 0]}.`, 'good');
+    if (state.screen === 'room') renderRoom();
+  } catch (err) { appToast(err.message || 'Could not switch teams.', 'error'); }
+  finally { state.busy = false; }
+}
+
+async function kickMember(callsign, index) {
+  if (!state.room || !state.room.isHost || state.busy) return;
+  state.busy = true;
+  try {
+    const res = await api.kickMember(state.room.code, callsign, index);
+    if (res.room) state.room = res.room;
+    appToast(`${callsign} was removed from the room.`, 'warn');
+    if (state.screen === 'room') renderRoom();
+  } catch (err) { showError(err.message || 'Could not remove that pilot.', 'room-error'); }
+  finally { state.busy = false; }
+}
+
+async function saveRoomSettings() {
+  if (!state.room || state.busy) return;
+  state.busy = true;
+  $('room-error')?.classList.add('hidden');
+  const payload = {
+    mode: $('rs-mode').value, map: $('rs-map').value, difficulty: $('rs-diff').value,
+    maxPlayers: Math.floor(Number($('rs-max').value) || state.room.maxPlayers || 8),
+    killLimit: Math.floor(Number($('rs-kill').value) || KILL_LIMIT),
+    roundMinutes: Math.floor(Number($('rs-round').value ?? 6)),
+    botCount: Math.floor(Number($('rs-bots').value) || 0),
+    relays: $('rs-relays').value === '1',
+    isPrivate: !!$('rs-private').checked,
+    autoStart: !!$('rs-autostart').checked,
+    autoRematch: !!$('rs-rematch').checked,
+  };
+  try {
+    const res = await api.updateSettings(state.room.code, payload);
+    const sp = $('room-settings-panel'); if (sp) delete sp.dataset.sig;
+    if (res.room) { state.room = res.room; renderRoom(); }
+    appToast('Room settings saved.', 'good');
+  } catch (err) { showError(err.message || 'Could not save room settings.', 'room-error'); }
+  finally { state.busy = false; }
+}
+
 function renderRoom() {
   const room = state.room; if (!room) return;
   const mode = MODES[room.mode] || MODES.coop; const diff = DIFFICULTIES[room.difficulty] || DIFFICULTIES.pilot;
+  const mapDef = getMapDef(room.map) || { name: 'Abyss Mine' };
+  const killLimit = room.killLimit || KILL_LIMIT;
   $('room-title').textContent = room.name.toUpperCase();
   $('room-mode-kicker').textContent = mode.name.toUpperCase();
   $('room-diff-kicker').textContent = diff.name.toUpperCase();
+  if ($('room-map-kicker')) $('room-map-kicker').textContent = mapDef.name.toUpperCase();
   $('room-code-big').textContent = room.code;
-  $('room-brief-objective').textContent = room.mode === 'anarchy' ? `First pilot to ${KILL_LIMIT} kills wins` : 'Destroy the reactor, escape the meltdown';
-  $('room-brief-mode').textContent = mode.name;
+  let objective = room.relays === false
+    ? 'Relay shields offline. Break the reactor, then extract the whole squad'
+    : 'Destroy the relay shields and the reactor, then extract the whole squad';
+  if (room.mode === 'team') objective = `${TEAM_NAMES[0]} vs ${TEAM_NAMES[1]} — first squad to ${killLimit} kills. No friendly fire.`;
+  else if (room.mode === 'anarchy') objective = `First pilot to ${killLimit} kills${room.roundMinutes ? ` · ${room.roundMinutes} min timer` : ' · no round timer'}${room.botCount ? ` · ${room.botCount} bots` : ''}`;
+  $('room-brief-objective').textContent = objective;
+  $('room-brief-mode').textContent = `${mode.name} · ${mapDef.name}`;
   $('room-brief-crew').textContent = `${room.members.length} / ${room.maxPlayers} pilots`;
 
   const clickable = room.status === 'lobby' || room.status === 'finished';
+  const self = room.members.find((m) => m.self);
   const launchBtn = $('launch-btn');
   if (launchBtn) {
     const canLaunch = room.isHost && clickable && room.status !== 'playing';
     launchBtn.classList.toggle('hidden', !canLaunch);
     if (canLaunch) $('launch-btn-label').textContent = room.status === 'finished' ? 'Launch next sortie' : 'Launch mission';
+  }
+  const readyBtn = $('ready-btn');
+  if (readyBtn) {
+    readyBtn.classList.toggle('hidden', !clickable || !self);
+    const meReady = !!self?.ready;
+    readyBtn.textContent = meReady ? 'READY ✓' : 'READY';
+    readyBtn.classList.toggle('ready-on', meReady);
   }
   const title = $('room-status-title'), text = $('room-status-text');
   if (room.status === 'playing') {
@@ -660,19 +984,26 @@ function renderRoom() {
     text.textContent = 'Your crew is inside the mine. Drop-in is enabled — linking you with the active host.';
   } else if (room.status === 'finished') {
     title.textContent = 'DEBRIEF COMPLETE';
-    text.textContent = room.isHost ? 'The run is logged. Review the standings, then launch another sortie when the crew is ready.' : 'The run is logged. Waiting for the host to launch another sortie.';
+    text.textContent = room.isHost ? 'The run is logged. Review the standings, then launch another sortie or ready up for auto-rematch.' : 'The run is logged. Mark yourself ready and wait for the host to launch another sortie.';
   } else {
     title.textContent = 'STANDING BY';
-    text.textContent = room.isHost ? 'Crew assembled. Share the room code, then launch when everyone is linked.' : 'Waiting for the host to launch the mission. Use crew comms to plan your route.';
+    text.textContent = room.isHost ? 'Crew assembled. Share the room code, tune the settings, then launch when everyone is linked.' : 'Waiting for the host to launch the mission. Mark yourself ready and use crew comms to plan your route.';
   }
   const hint = $('room-host-hint');
-  if (hint) hint.textContent = room.isHost ? 'You have launch authority. At least one pilot can fly solo to scout the mine.' : 'Only the room host can launch. If the host leaves, command passes to the next pilot.';
+  if (hint) {
+    if (room.status === 'playing') hint.textContent = 'Settings and roster changes unlock when the mission ends.';
+    else {
+      const autoNote = (room.status === 'lobby' && room.autoStart) ? ' Auto-start is ON: when every pilot is ready, the mission launches.' : (room.status === 'finished' && room.autoRematch) ? ' Auto-rematch is ON: when every pilot is ready, the next sortie starts.' : '';
+      hint.textContent = (room.isHost ? 'You have launch authority.' : 'Only the host can launch.') + autoNote;
+    }
+  }
 
   // crew list
   const list = $('crew-list'); list.replaceChildren();
   $('crew-count').textContent = `${room.members.length} / ${room.maxPlayers}`;
   for (const m of room.members) {
-    const color = PLAYER_COLORS[m.index % PLAYER_COLORS.length];
+    const tm = m.team === 1 ? 1 : 0;
+    const color = room.mode === 'team' ? TEAM_COLORS[tm] : PLAYER_COLORS[m.index % PLAYER_COLORS.length];
     const online = crewIsOnline(m);
     const row = el('div', `crew-row${m.self ? ' self' : ''}${online ? '' : ' offline'}`);
     row.dataset.name = m.callsign; row.dataset.self = m.self ? '1' : '0';
@@ -680,15 +1011,29 @@ function renderRoom() {
     const dot = el('span', 'crew-dot');
     const identity = el('div', 'crew-identity');
     const nm = el('b', '', m.callsign + (m.self ? ' (YOU)' : ''));
-    const sub = el('span', '', `PILOT ${pad2(m.index + 1)}${m.host ? ' · ROOM HOST' : ''}`);
+    const subText = `PILOT ${pad2(m.index + 1)}${m.host ? ' · ROOM HOST' : ''}${room.mode === 'team' ? ' · ' + (TEAM_NAMES[tm] || '') : ''}`;
+    const sub = el('span', '', subText);
     identity.append(nm, sub);
     const badges = el('div', 'crew-badges');
     if (m.host) badges.append(el('span', 'chip chip-host', 'HOST'));
     if (m.self) badges.append(el('span', 'chip chip-you', 'YOU'));
+    if (room.mode === 'team') {
+      if (m.self && clickable) {
+        const tb = el('button', `crew-team-btn crew-team${tm}`, `${TEAM_SHORT[tm] || 'TEAM'} — SWITCH`);
+        tb.type = 'button'; tb.title = 'Switch squad'; tb.addEventListener('click', () => switchTeam(1 - tm));
+        badges.append(tb);
+      } else badges.append(el('span', `crew-team-btn crew-team${tm}`, TEAM_SHORT[tm] || 'TEAM'));
+    }
+    if (m.ready) badges.append(el('span', 'chip chip-ready', 'READY'));
+    if (room.isHost && !m.self && clickable) {
+      const kb = el('button', 'crew-kick-btn', 'KICK'); kb.type = 'button'; kb.title = `Remove ${m.callsign}`;
+      kb.addEventListener('click', () => kickMember(m.callsign, m.index)); badges.append(kb);
+    }
     badges.append(el('span', 'crew-state', online ? 'LINKED' : 'AWAY'));
     row.append(dot, identity, badges); list.append(row);
   }
   $('room-brief-crew').textContent = `${room.members.length} / ${room.maxPlayers} pilots`;
+  populateRoomSettings(room);
   renderRoomResults();
 }
 
@@ -707,7 +1052,7 @@ async function leaveRoom(silent = false) {
 }
 
 function closeResultsToRoom() {
-  if (!state.room) return;
+  if (!state.room) { cleanupLocal(); return; }
   closeResultsOverlay(); hidePause();
   state.resultsOpen = false;
   game.leaveSession();
@@ -722,6 +1067,7 @@ function cleanupLocal() {
   state.connectionId = null; state.socketStatus = 'idle'; state.presenceMembers = [];
   closeResultsOverlay(); hidePause(); closeGameChat(false);
   state.room = null; state.results = null; state.resultsOpen = false; state.inGameChat = false;
+  state.practice = false; state.team = 0;
   game.leaveSession();
   try { history.replaceState(null, '', location.pathname); } catch { /* ignore */ }
   showScreen('home');
@@ -730,10 +1076,30 @@ function cleanupLocal() {
 }
 
 // ---------------------------------------------------------------------------
-// UI event wiring
+// Practice range, UI event wiring
 // ---------------------------------------------------------------------------
+function startPractice() {
+  if (!state.user) return;
+  closeResultsOverlay(); hidePause(); closeGameChat(false); state.inGameChat = false; state.results = null;
+  stopPing();
+  if (state.socket) { try { state.socket.close(); } catch { /* ignore */ } state.socket = null; }
+  state.socketStatus = 'idle'; state.presenceMembers = [];
+  state.room = null; state.practice = true; state.team = 0; state.joinOrder = 0;
+  state.color = PLAYER_COLORS[0];
+  const callsign = currentCallsign(); setCallsign(callsign);
+  showScreen('game');
+  game.configureSession({ code: '', pid: state.pid, name: callsign, color: state.color, joinOrder: 0, team: 0, transport: null });
+  game.startPractice({ pid: state.pid, name: callsign, color: state.color });
+  try { history.replaceState(null, '', location.pathname); } catch { /* ignore */ }
+  setTimeout(tryAutoLock, 140);
+}
+
 $('callsign-input')?.addEventListener('input', (e) => { const v = cleanCallsign(e.target.value); state.callsign = v; saveCallsign(v); const un = $('user-name'); if (un && state.user) un.textContent = (v || 'PILOT').toUpperCase(); });
-$('create-mode')?.addEventListener('change', (e) => { const m = MODES[e.target.value] || MODES.coop; $('create-mode-desc').textContent = m.description; });
+$('create-mode')?.addEventListener('change', () => syncCreateFields(true));
+$('practice-btn')?.addEventListener('click', startPractice);
+$('ready-btn')?.addEventListener('click', toggleReady);
+$('rs-mode')?.addEventListener('change', (e) => syncModeFields('#room-settings-panel', e.target.value));
+$('rs-save')?.addEventListener('click', saveRoomSettings);
 $('create-form')?.addEventListener('submit', createRoom);
 $('join-form')?.addEventListener('submit', (e) => { e.preventDefault(); joinRoom($('join-code').value); });
 $('join-code')?.addEventListener('input', (e) => { e.target.value = e.target.value.toUpperCase().replace(/[^A-Z0-9]/g, '').slice(0, 4); });
@@ -752,13 +1118,7 @@ $('launch-btn')?.addEventListener('click', async () => {
   $('room-error')?.classList.add('hidden');
   try {
     const res = await api.startRoom(state.room.code);
-    if (res.room) state.room = { ...state.room, ...res.room };
-    if (res.start) {
-      const info = res.start; const code = state.room.code;
-      setTimeout(() => {
-        if (state.room?.code === code && state.room.matchId === info.matchId && state.screen === 'room' && state.room.status === 'playing') startMatch(info);
-      }, 900);
-    }
+    handleStartFromResponse(res);
   } catch (err) { showError(err.message || 'Could not launch the mission.', 'room-error'); }
   finally { state.busy = false; btn.disabled = false; if (state.screen === 'room') renderRoom(); }
 });
@@ -773,8 +1133,12 @@ $('lobby-chat-form')?.addEventListener('submit', (e) => {
 $('chat-input')?.addEventListener('keydown', (e) => {
   if (e.code === 'Enter') {
     e.preventDefault(); e.stopPropagation();
-    const input = e.target; const text = String(input.value || '').trim();
-    if (text) game.sendChat(text);
+    const input = e.target; let text = String(input.value || '').trim(); let channel = 'all';
+    if (game.matchMode === 'team' && text) {
+      if (/^\/all\s+/i.test(text)) { text = text.replace(/^\/all\s+/i, ''); channel = 'all'; }
+      else { text = text.replace(/^\/t(eam)?\s+/i, ''); channel = 'team'; }
+    }
+    if (text) game.sendChat(text, channel);
     input.value = ''; closeGameChat(true);
   } else if (e.code === 'Escape') {
     e.preventDefault(); e.stopPropagation(); closeGameChat(true);
@@ -790,6 +1154,8 @@ $('set-sens')?.addEventListener('input', (e) => { game.updateSettings({ sensitiv
 $('set-vol')?.addEventListener('input', (e) => { game.updateSettings({ volume: Number(e.target.value) }); syncSettingsUI(); });
 $('set-invert')?.addEventListener('change', (e) => { game.updateSettings({ invertY: e.target.checked }); syncSettingsUI(); });
 $('set-mute')?.addEventListener('change', (e) => { game.updateSettings({ muted: e.target.checked }); syncSettingsUI(); });
+$('set-fov')?.addEventListener('input', (e) => { game.updateSettings({ fov: Number(e.target.value) }); syncSettingsUI(); });
+$('set-assist')?.addEventListener('change', (e) => { game.updateSettings({ flightAssist: e.target.checked }); syncSettingsUI(); });
 
 window.addEventListener('keydown', (e) => {
   const t = e.target; const tag = (t?.tagName || '').toLowerCase();

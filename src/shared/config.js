@@ -11,11 +11,30 @@ export const MODES = {
   anarchy: {
     id: 'anarchy',
     name: 'Anarchy',
-    tagline: 'No allies. No reactor. First pilot to 15 kills wins.',
-    description: 'Free-for-all deathmatch in the mine. All weapons hot. First pilot to 15 kills takes the sector.',
+    tagline: 'No allies. No reactor. First pilot to the kill target wins.',
+    description: 'Free-for-all deathmatch in the mine. All weapons hot. Set the kill target, round timer and optional bots.',
     maxKills: 15,
   },
+  team: {
+    id: 'team',
+    name: 'Team Anarchy',
+    tagline: 'Two squads. No friendly fire. Team kills win the sector.',
+    description: 'Cyan Squad fights Orange Squad. Pick a team in the lobby. Team kills add to the squad score. No friendly fire.',
+  },
 };
+
+export const TEAM_COLORS = ['#42f5e6', '#ff7a59'];
+export const TEAM_NAMES = ['CYAN SQUAD', 'ORANGE SQUAD'];
+export const TEAM_SHORT = ['CYAN', 'ORANGE'];
+export const POWERUP_TYPES = {
+  quad: { id: 'quad', name: 'Overdrive', short: 'DMG x1.75', css: '#ff4fa3', hex: 0xff4fa3, duration: 14000 },
+  haste: { id: 'haste', name: 'Afterburner', short: 'SPEED BOOST', css: '#7dff7a', hex: 0x7dff7a, duration: 14000 },
+  repair: { id: 'repair', name: 'Repair Kit', short: 'FULL RESTORE', css: '#8fd3ff', hex: 0x8fd3ff, duration: 0 },
+};
+export const MAX_BOTS = 6;
+export const DEFAULT_ROUND_MINUTES = 6;
+export const KILL_LIMIT_MIN = 3;
+export const KILL_LIMIT_MAX = 30;
 
 export const DIFFICULTIES = {
   cadet: { id: 'cadet', name: 'Cadet', hp: 0.78, dmg: 0.7, speed: 0.9, reactor: 420 },
