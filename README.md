@@ -13,6 +13,13 @@ Deep Descent is a browser-based 3D 6DOF mine shooter inspired by classic Descent
 - **Team Anarchy:** Cyan Squad fights Orange Squad with no friendly fire. Teams auto-balance on join, pilots can switch squads in the lobby, team kills add to the squad score, and ships, nameplates and HUD use squad colors.
 - **Practice range:** A solo drill on Foundry Ring. No crew, no rankings.
 
+### Audio
+
+- All sound is synthesized at runtime with Web Audio. The game ships with no audio files.
+- An original retro synth soundtrack loops through the menu, lobby and matches, with bass, arpeggio, lead, pads and drums.
+- Master volume and mute control all sound. A separate Music volume slider in the pause menu controls only the soundtrack. Set it to 0 to turn the music off.
+- Music starts after the first click or tap, as browser autoplay rules require.
+
 ### Mine layouts
 
 | Layout | Rooms | Notes |
@@ -74,7 +81,7 @@ Every layout works with every mode. Each match builds its mine from a shared see
 | `Enter` | Open crew chat |
 | `Esc` | Release the mouse / pause menu and settings |
 
-The pause menu has mouse sensitivity, field of view (60–110), master volume, invert Y, flight assist and mute. A connected gamepad works too: left stick aims, right stick thrusts, bumpers roll, triggers fire, `A` boosts, `B` fires a flare, and `X` / `Y` cycle weapons.
+The pause menu has mouse sensitivity, field of view (60–110), master volume, music volume, invert Y, flight assist and mute. A connected gamepad works too: left stick aims, right stick thrusts, bumpers roll, triggers fire, `A` boosts, `B` fires a flare, and `X` / `Y` cycle weapons.
 
 ## Getting started
 
@@ -119,7 +126,7 @@ src/game/level.js          Mine layouts, spawn points, pickups and collision hel
 src/game/models.js         Procedural Three.js ships, robots, reactor, exit pad and pickups
 src/game/hud.js            Radar, tactical map and HUD drawing helpers
 src/game/effects.js        Explosions, sparks, engine glows and visual effects
-src/game/audio.js          Procedural Web Audio sound effects
+src/game/audio.js          Procedural Web Audio sound effects and the looping retro soundtrack
 src/game/net.js            HTTP API client and realtime room socket wrapper
 src/worker.js              Worker API: auth, rooms, realtime tickets, results, D1 schema
 public assets              index.html and anything copied into dist/public

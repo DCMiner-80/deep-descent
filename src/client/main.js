@@ -620,15 +620,17 @@ function resumeFromPause() {
 
 function syncSettingsUI() {
   const s = game.settings;
-  const sens = $('set-sens'), vol = $('set-vol'), inv = $('set-invert'), mute = $('set-mute'), fov = $('set-fov'), assist = $('set-assist');
+  const sens = $('set-sens'), vol = $('set-vol'), music = $('set-music'), inv = $('set-invert'), mute = $('set-mute'), fov = $('set-fov'), assist = $('set-assist');
   if (sens) sens.value = String(s.sensitivity);
   if (vol) vol.value = String(s.volume);
+  if (music) music.value = String(s.musicVolume ?? 0.5);
   if (inv) inv.checked = !!s.invertY;
   if (mute) mute.checked = !!s.muted;
   if (fov) fov.value = String(s.fov ?? 78);
   if (assist) assist.checked = !!s.flightAssist;
   if ($('set-sens-val')) $('set-sens-val').textContent = Number(s.sensitivity).toFixed(2);
   if ($('set-vol-val')) $('set-vol-val').textContent = String(Math.round(s.volume * 100));
+  if ($('set-music-val')) $('set-music-val').textContent = String(Math.round((s.musicVolume ?? 0.5) * 100));
   if ($('set-fov-val')) $('set-fov-val').textContent = String(Math.round(Number(s.fov) || 78));
   if ($('mute-btn')) $('mute-btn').textContent = s.muted ? 'SOUND OFF' : 'SOUND ON';
 }
@@ -1152,6 +1154,7 @@ $('results-leave-btn')?.addEventListener('click', () => leaveRoom());
 $('mute-btn')?.addEventListener('click', () => { game.updateSettings({ muted: !game.settings.muted }); syncSettingsUI(); });
 $('set-sens')?.addEventListener('input', (e) => { game.updateSettings({ sensitivity: Number(e.target.value) }); syncSettingsUI(); });
 $('set-vol')?.addEventListener('input', (e) => { game.updateSettings({ volume: Number(e.target.value) }); syncSettingsUI(); });
+$('set-music')?.addEventListener('input', (e) => { game.updateSettings({ musicVolume: Number(e.target.value) }); syncSettingsUI(); });
 $('set-invert')?.addEventListener('change', (e) => { game.updateSettings({ invertY: e.target.checked }); syncSettingsUI(); });
 $('set-mute')?.addEventListener('change', (e) => { game.updateSettings({ muted: e.target.checked }); syncSettingsUI(); });
 $('set-fov')?.addEventListener('input', (e) => { game.updateSettings({ fov: Number(e.target.value) }); syncSettingsUI(); });

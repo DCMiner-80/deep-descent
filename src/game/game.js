@@ -45,13 +45,14 @@ const REVIVE_RANGE = 17;
 const REVIVE_CHECK_RANGE = 26; // latency allowance for the reviver's last known position
 
 function loadSettings() {
-  const defaults = { sensitivity: 1, invertY: false, volume: 0.65, muted: false, fov: 78, flightAssist: false };
+  const defaults = { sensitivity: 1, invertY: false, volume: 0.65, musicVolume: 0.5, muted: false, fov: 78, flightAssist: false };
   try {
     const raw = JSON.parse(localStorage.getItem('dd_settings') || '{}');
     return {
       sensitivity: clamp(Number(raw.sensitivity) || 1, 0.3, 2.5),
       invertY: !!raw.invertY,
       volume: clamp(Number.isFinite(Number(raw.volume)) ? Number(raw.volume) : 0.65, 0, 1),
+      musicVolume: clamp(Number.isFinite(Number(raw.musicVolume)) ? Number(raw.musicVolume) : 0.5, 0, 1),
       muted: !!raw.muted,
       fov: clamp(Number.isFinite(Number(raw.fov)) ? Number(raw.fov) : 78, 60, 110),
       flightAssist: !!raw.flightAssist,
@@ -88,6 +89,7 @@ export class Game {
     this.settings = loadSettings();
     this.audio = new GameAudio();
     this.audio.setVolume(this.settings.volume);
+    this.audio.setMusicVolume(this.settings.musicVolume);
     this.audio.setMuted(this.settings.muted);
 
     this.time = 0;
@@ -2452,8 +2454,11 @@ export class Game {
     this.settings = { ...this.settings, ...next };
     this.settings.sensitivity = clamp(Number(this.settings.sensitivity) || 1, 0.3, 2.5);
     this.settings.volume = clamp(Number(this.settings.volume) || 0, 0, 1);
+    const music = Number(this.settings.musicVolume);
+    this.settings.musicVolume = clamp(Number.isFinite(music) ? music : 0.5, 0, 1);
     try { localStorage.setItem('dd_settings', JSON.stringify(this.settings)); } catch { /* ignore */ }
     this.audio.setVolume(this.settings.volume);
+    this.audio.setMusicVolume(this.settings.musicVolume);
     this.audio.setMuted(this.settings.muted);
   }
 
