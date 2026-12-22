@@ -1,0 +1,115 @@
+// Shared rules and tuning values for the client and the Worker.
+
+export const MODES = {
+  coop: {
+    id: 'coop',
+    name: 'Mine Run',
+    tagline: 'Crew up, break the reactor, escape before the mine blows.',
+    description: 'Co-op vs. the machine. Destroy the reactor core, then race back to the Landing Bay before the 90 second meltdown.',
+    maxKills: 0,
+  },
+  anarchy: {
+    id: 'anarchy',
+    name: 'Anarchy',
+    tagline: 'No allies. No reactor. First pilot to 15 kills wins.',
+    description: 'Free-for-all deathmatch in the mine. All weapons hot. First pilot to 15 kills takes the sector.',
+    maxKills: 15,
+  },
+};
+
+export const DIFFICULTIES = {
+  cadet: { id: 'cadet', name: 'Cadet', hp: 0.78, dmg: 0.7, speed: 0.9, reactor: 420 },
+  pilot: { id: 'pilot', name: 'Pilot', hp: 1.0, dmg: 1.0, speed: 1.0, reactor: 560 },
+  ace: { id: 'ace', name: 'Ace', hp: 1.28, dmg: 1.22, speed: 1.12, reactor: 760 },
+};
+
+export const KILL_LIMIT = 15;
+export const ESCAPE_SECONDS = 90;
+export const MAX_PLAYERS = 8;
+export const MIN_PLAYERS = 1;
+export const PLAYER_COLORS = ['#42f5e6', '#ffb84d', '#b388ff', '#7cf06a', '#ff6b9d', '#61a8ff', '#ffe066', '#ff7a59'];
+export const SHIP_MAX_SHIELD = 100;
+export const SHIP_MAX_ENERGY = 100;
+export const SHIP_MAX_BOOST = 100;
+
+// w = network weapon index: 0..2 primary, 3..4 secondary.
+export const WEAPONS = [
+  {
+    id: 'pulse', slot: 'primary', name: 'Pulse Laser', short: 'PLS', w: 0,
+    rate: 7.5, cost: 3.1, dmg: 8, speed: 155, life: 1.05, radius: 0.38,
+    color: 0xffe066, css: '#ffe066', shots: 1, spread: 0, splash: 0,
+  },
+  {
+    id: 'spread', slot: 'primary', name: 'Spreadfire', short: 'SPR', w: 1,
+    rate: 3.4, cost: 6.2, dmg: 6.5, speed: 122, life: 0.82, radius: 0.34,
+    color: 0xff843d, css: '#ff843d', shots: 3, spread: 0.11, splash: 0,
+  },
+  {
+    id: 'plasma', slot: 'primary', name: 'Plasma Cannon', short: 'PLA', w: 2,
+    rate: 2.25, cost: 10.5, dmg: 31, speed: 94, life: 1.5, radius: 0.9,
+    color: 0x63ff72, css: '#63ff72', shots: 1, spread: 0, splash: 4.8,
+  },
+  {
+    id: 'concussion', slot: 'secondary', name: 'Concussion', short: 'CONC', w: 3,
+    rate: 1.15, dmg: 62, speed: 74, life: 2.2, radius: 0.65,
+    color: 0xffb347, css: '#ffb347', shots: 1, spread: 0, splash: 6.8,
+  },
+  {
+    id: 'seeker', slot: 'secondary', name: 'Seeker', short: 'SEEK', w: 4,
+    rate: 0.72, dmg: 50, speed: 58, life: 4.4, radius: 0.6,
+    color: 0xff5fa2, css: '#ff5fa2', shots: 1, spread: 0, splash: 5.4,
+  },
+];
+
+export const FLARE = { speed: 68, life: 9, cooldown: 1.6, max: 4, recharge: 4.5 };
+
+export const BOT_TYPES = {
+  drone: {
+    id: 'drone', name: 'Spider Drone', hp: 36, speed: 13, radius: 2.0, score: 100,
+    color: 0xff6a3a, accent: 0xffd36b, range: 48, fireRate: 1.25, dmg: 7, shotSpeed: 58,
+    spread: 1, preferred: 25, strafe: 0.7, scale: 1, optional: false,
+  },
+  wasp: {
+    id: 'wasp', name: 'Wasp Interceptor', hp: 26, speed: 20, radius: 1.7, score: 130,
+    color: 0xffd23f, accent: 0xfff2a8, range: 42, fireRate: 0.62, dmg: 3.6, shotSpeed: 88,
+    spread: 1, preferred: 22, strafe: 1.15, scale: 0.86, optional: false,
+  },
+  driller: {
+    id: 'driller', name: 'Driller', hp: 84, speed: 8.2, radius: 2.8, score: 190,
+    color: 0x9b7bff, accent: 0xd7c8ff, range: 46, fireRate: 1.8, dmg: 9, shotSpeed: 52,
+    spread: 3, preferred: 28, strafe: 0.35, scale: 1.15, optional: false,
+  },
+  sentry: {
+    id: 'sentry', name: 'Sentry Turret', hp: 105, speed: 0, radius: 2.6, score: 160,
+    color: 0xff3b5c, accent: 0xffb3bf, range: 72, fireRate: 1.3, dmg: 10, shotSpeed: 66,
+    spread: 2, preferred: 0, strafe: 0, scale: 1.1, optional: false,
+  },
+  bomber: {
+    id: 'bomber', name: 'War Monger', hp: 180, speed: 7, radius: 3.3, score: 320,
+    color: 0xff4d2e, accent: 0xffd08a, range: 55, fireRate: 2.0, dmg: 14, shotSpeed: 46,
+    spread: 3, preferred: 32, strafe: 0.25, scale: 1.35, optional: true,
+  },
+  warden: {
+    id: 'warden', name: 'Core Warden', hp: 155, speed: 9.5, radius: 2.8, score: 260,
+    color: 0xff2f8f, accent: 0xffb6dc, range: 54, fireRate: 1.45, dmg: 11, shotSpeed: 60,
+    spread: 3, preferred: 26, strafe: 0.8, scale: 1.2, optional: true,
+  },
+};
+
+export function weaponByIndex(w) {
+  return WEAPONS[w] || WEAPONS[0];
+}
+
+export function cleanCallsign(value) {
+  return String(value || '')
+    .replace(/[\u0000-\u001f\u007f<>]/g, '')
+    .trim()
+    .slice(0, 16);
+}
+
+export function cleanRoomName(value) {
+  return String(value || '')
+    .replace(/[\u0000-\u001f\u007f<>]/g, '')
+    .trim()
+    .slice(0, 28);
+}

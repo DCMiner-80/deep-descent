@@ -1,0 +1,420 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Deep Descent — 6DOF Mine Combat</title>
+  <meta name="description" content="A six-degree-of-freedom mine shooter for up to eight pilots. Crew up for a co-op reactor run or fight free-for-all Anarchy over the internet." />
+  <meta name="theme-color" content="#050a12" />
+  <link rel="icon" href="data:image/svg+xml;base64,PHN2ZyB4bWxucz0naHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmcnIHZpZXdCb3g9JzAgMCA2NCA2NCc+PHJlY3Qgd2lkdGg9JzY0JyBoZWlnaHQ9JzY0JyByeD0nMTAnIGZpbGw9JyMwNTBhMTInLz48ZyB0cmFuc2Zvcm09J3RyYW5zbGF0ZSgxNiAxNCkgc2tld1goLTE2KSc+PHJlY3QgeD0nMCcgeT0nMTInIHdpZHRoPSc4JyBoZWlnaHQ9JzI2JyBmaWxsPScjNDJmNWU2Jy8+PHJlY3QgeD0nMTMnIHk9JzQnIHdpZHRoPSc4JyBoZWlnaHQ9JzM0JyBmaWxsPScjZmZkMTY2Jy8+PHJlY3QgeD0nMjYnIHk9JzE2JyB3aWR0aD0nOCcgaGVpZ2h0PScyMicgZmlsbD0nIzQyZjVlNicgZmlsbC1vcGFjaXR5PScuNzUnLz48L2c+PC9zdmc+" type="image/svg+xml" />
+  <link rel="stylesheet" href="./app.css" />
+</head>
+<body>
+  <canvas id="gl" aria-label="Deep Descent game view"></canvas>
+  <div id="fx-scan" aria-hidden="true"></div>
+  <div id="fx-vignette" aria-hidden="true"></div>
+
+  <!-- ================================================================ -->
+  <!-- LANDING (signed out)                                             -->
+  <!-- ================================================================ -->
+  <section id="hero-overlay" class="screen hidden">
+    <header class="topbar">
+      <div class="brand">
+        <span class="brand-mark" aria-hidden="true"><i></i><i></i><i></i></span>
+        <span class="brand-name">DEEP DESCENT</span>
+        <span class="brand-tag">MINE COMBAT NET</span>
+      </div>
+      <div class="topbar-right">
+        <span class="net-pill"><span class="net-dot"></span> LIVE SERVERS</span>
+      </div>
+    </header>
+
+    <main class="hero-main">
+      <div class="hero-copy">
+        <div class="eyebrow"><span></span> SIX-AXIS COMBAT SIMULATION // BUILD 2.6</div>
+        <h1>DESCEND<br /><em>DEEPER.</em></h1>
+        <p class="lede">Pilot a six-degree-of-freedom attack ship through a live, hostile mine. Break the reactor core with your crew, fight through the meltdown, or go free-for-all in Anarchy.</p>
+        <div class="hero-actions">
+          <a id="signin-btn" class="btn btn-primary btn-lg" href="/auth/freebuff/signin?returnTo=%2F"><span class="btn-ico">▸</span> Sign in with Freebuff</a>
+          <a href="#manual-card" class="btn btn-ghost btn-lg">Flight manual</a>
+        </div>
+        <div class="feature-row">
+          <div class="feature"><b>8</b><span>pilots per mine</span></div>
+          <div class="feature"><b>6DOF</b><span>full 3D flight</span></div>
+          <div class="feature"><b>28</b><span>hostile robots</span></div>
+          <div class="feature"><b>2</b><span>online modes</span></div>
+        </div>
+        <p class="signin-note">Sign-in is free with your Freebuff account. No download. Your friends join with a 4-letter room code.</p>
+      </div>
+
+      <aside class="manual-card" id="manual-card">
+        <div class="manual-head"><span>FLIGHT MANUAL</span><span class="mono dim">v2.6 / QUICK REFERENCE</span></div>
+        <div class="manual-grid">
+          <div><kbd>W</kbd><kbd>A</kbd><kbd>S</kbd><kbd>D</kbd><span>Thrust · Strafe</span></div>
+          <div><kbd>Space</kbd><kbd>C</kbd><span>Ascend · Descend</span></div>
+          <div><kbd>Q</kbd><kbd>E</kbd><span>Roll left · right</span></div>
+          <div><kbd>Mouse</kbd><span>Pitch &amp; yaw (click to lock)</span></div>
+          <div><kbd>Shift</kbd><span>Afterburner</span></div>
+          <div><kbd>LMB</kbd><kbd>RMB</kbd><span>Primary · Missile</span></div>
+          <div><kbd>1</kbd><kbd>2</kbd><kbd>3</kbd><kbd>X</kbd><span>Select weapons</span></div>
+          <div><kbd>F</kbd><span>Deploy flare</span></div>
+          <div><kbd>Tab</kbd><kbd>M</kbd><span>Tactical map</span></div>
+          <div><kbd>Enter</kbd><span>Crew chat</span></div>
+        </div>
+        <div class="manual-foot">No gravity. No brakes. Six ways to move, and a reactor that wants you dead.</div>
+      </aside>
+    </main>
+
+    <footer class="hero-foot">
+      <span>CO-OP MINE RUN</span><i></i><span>ANARCHY DEATHMATCH</span><i></i><span>REALTIME OVER THE INTERNET</span><i></i><span>NO DOWNLOAD</span>
+    </footer>
+  </section>
+
+  <!-- ================================================================ -->
+  <!-- HOME (signed in)                                                 -->
+  <!-- ================================================================ -->
+  <section id="home-overlay" class="screen hidden">
+    <header class="topbar">
+      <div class="brand">
+        <span class="brand-mark" aria-hidden="true"><i></i><i></i><i></i></span>
+        <span class="brand-name">DEEP DESCENT</span>
+        <span class="brand-tag">MINE COMBAT NET</span>
+      </div>
+      <div class="topbar-right">
+        <button id="mute-btn" class="icon-btn" type="button" title="Toggle sound">SOUND ON</button>
+        <div class="user-chip"><span class="user-dot"></span><span id="user-name">PILOT</span></div>
+        <form method="post" action="/auth/freebuff/signout" class="signout-form">
+          <input type="hidden" name="returnTo" value="/" />
+          <button type="submit" class="link-btn">Sign out</button>
+        </form>
+      </div>
+    </header>
+
+    <main class="home-main">
+      <div class="home-head">
+        <div>
+          <div class="eyebrow"><span></span> PILOT TERMINAL // ONLINE</div>
+          <h2 class="page-title">READY FOR <em>DESCENT?</em></h2>
+        </div>
+        <div class="stat-strip">
+          <div><span>MISSIONS</span><b id="stat-missions">0</b></div>
+          <div><span>ESCAPES</span><b id="stat-escapes">0</b></div>
+          <div><span>BEST SCORE</span><b id="stat-best">0</b></div>
+          <div><span>KILLS</span><b id="stat-kills">0</b></div>
+        </div>
+      </div>
+
+      <div class="home-grid">
+        <div class="home-col home-col-left">
+          <div class="panel callsign-panel">
+            <div class="panel-head"><span class="panel-kicker">01</span><h3>PILOT CALLSIGN</h3></div>
+            <div class="callsign-row">
+              <input id="callsign-input" type="text" maxlength="16" autocomplete="off" spellcheck="false" placeholder="Pilot callsign" aria-label="Callsign" />
+              <span class="hint">Shown in the crew roster and on the HUD. 2–16 characters.</span>
+            </div>
+          </div>
+
+          <form id="create-form" class="panel create-panel" autocomplete="off">
+            <div class="panel-head"><span class="panel-kicker">02</span><h3>OPEN A NEW MINE</h3></div>
+            <div class="form-grid">
+              <label class="field field-wide">
+                <span>Room name</span>
+                <input id="create-name" type="text" maxlength="28" placeholder="e.g. Night Shift" />
+              </label>
+              <label class="field">
+                <span>Mode</span>
+                <select id="create-mode">
+                  <option value="coop">Mine Run — Co-op</option>
+                  <option value="anarchy">Anarchy — Free-for-all</option>
+                </select>
+              </label>
+              <label class="field">
+                <span>Robots</span>
+                <select id="create-diff">
+                  <option value="cadet">Cadet — lighter resistance</option>
+                  <option value="pilot" selected>Pilot — standard</option>
+                  <option value="ace">Ace — vicious</option>
+                </select>
+              </label>
+              <label class="field field-small">
+                <span>Max pilots</span>
+                <select id="create-max">
+                  <option value="2">2</option><option value="3">3</option><option value="4">4</option>
+                  <option value="5">5</option><option value="6">6</option><option value="7">7</option>
+                  <option value="8" selected>8</option>
+                </select>
+              </label>
+              <div class="mode-note field-wide" id="create-mode-desc">Co-op vs. the machine. Destroy the reactor core, then race back to the Landing Bay before the 90 second meltdown.</div>
+            </div>
+            <button type="submit" class="btn btn-primary btn-block" id="create-btn"><span class="btn-ico">▸</span> Create room &amp; get code</button>
+          </form>
+
+          <form id="join-form" class="panel join-panel" autocomplete="off">
+            <div class="panel-head"><span class="panel-kicker">03</span><h3>JOIN A CREW BY CODE</h3></div>
+            <div class="join-row">
+              <input id="join-code" type="text" maxlength="4" inputmode="text" autocapitalize="characters" spellcheck="false" placeholder="CODE" aria-label="Room code" />
+              <button type="submit" class="btn btn-secondary" id="join-btn">Join room</button>
+            </div>
+            <span class="hint">Have a link? Open it directly and you will join after sign-in. Codes are 4 letters or numbers.</span>
+          </form>
+        </div>
+
+        <div class="home-col home-col-right">
+          <div class="panel rooms-panel">
+            <div class="panel-head panel-head-row">
+              <div><span class="panel-kicker">LIVE</span><h3>OPEN MINES</h3></div>
+              <button id="refresh-rooms" class="icon-btn" type="button">REFRESH</button>
+            </div>
+            <div id="room-list" class="room-list"><div class="empty-state">Scanning for open mines…</div></div>
+          </div>
+          <div class="panel tips-panel">
+            <div class="panel-head"><span class="panel-kicker">FIELD NOTES</span><h3>BEFORE YOU LAUNCH</h3></div>
+            <ul class="tips-list">
+              <li><b>Click the view</b> to capture your mouse. Arrow keys also look around if you need a moment.</li>
+              <li><b>You are always moving.</b> Drag slows you, walls do not forgive. Use strafe and vertical thrust to dodge.</li>
+              <li><b>Watch the guide arrow.</b> It points to the reactor, then to the exit once the meltdown starts.</li>
+              <li><b>Grab supply pods</b> for shields, energy and missiles. They respawn after 35 seconds.</li>
+            </ul>
+          </div>
+        </div>
+      </div>
+    </main>
+    <div id="app-error" class="app-error hidden"></div>
+  </section>
+
+  <!-- ================================================================ -->
+  <!-- ROOM LOBBY                                                       -->
+  <!-- ================================================================ -->
+  <section id="room-overlay" class="screen hidden">
+    <header class="topbar">
+      <div class="brand">
+        <span class="brand-mark" aria-hidden="true"><i></i><i></i><i></i></span>
+        <span class="brand-name">DEEP DESCENT</span>
+        <span class="brand-tag">CREW LOBBY</span>
+      </div>
+      <div class="topbar-right">
+        <span id="room-link-pill" class="net-pill"><span class="net-dot"></span> <span id="room-socket-text">LINKING</span></span>
+        <button id="leave-room-btn" class="btn btn-ghost btn-sm" type="button">Leave room</button>
+      </div>
+    </header>
+
+    <main class="room-main">
+      <div class="room-head">
+        <div>
+          <div class="eyebrow"><span></span> <span id="room-mode-kicker">CO-OP MINE RUN</span> // <span id="room-diff-kicker">PILOT</span></div>
+          <h2 class="page-title" id="room-title">NIGHT SHIFT</h2>
+        </div>
+        <div class="code-block">
+          <span>ROOM CODE</span>
+          <strong id="room-code-big">----</strong>
+          <button id="copy-code-btn" class="btn btn-secondary btn-sm" type="button">Copy invite link</button>
+        </div>
+      </div>
+
+      <div class="room-grid">
+        <div class="room-col">
+          <div class="panel launch-panel">
+            <div class="panel-head"><span class="panel-kicker">LAUNCH CONTROL</span><h3 id="room-status-title">STANDING BY</h3></div>
+            <p class="launch-text" id="room-status-text">Waiting for the host to launch the mission. Use crew comms to plan your route.</p>
+            <div class="launch-actions">
+              <button id="launch-btn" class="btn btn-primary btn-lg hidden" type="button"><span class="btn-ico">▸</span> <span id="launch-btn-label">Launch mission</span></button>
+              <span class="launch-hint" id="room-host-hint">Only the host can launch.</span>
+            </div>
+            <div class="briefing-grid">
+              <div><span>OBJECTIVE</span><b id="room-brief-objective">Destroy the reactor, escape the meltdown</b></div>
+              <div><span>CREW</span><b id="room-brief-crew">0 / 8 pilots</b></div>
+              <div><span>MODE</span><b id="room-brief-mode">Co-op</b></div>
+            </div>
+          </div>
+
+          <div class="panel room-results hidden" id="room-results">
+            <div class="panel-head panel-head-row"><div><span class="panel-kicker">LAST RUN</span><h3 id="room-results-title">MISSION COMPLETE</h3></div><span class="mono dim" id="room-results-meta"></span></div>
+            <div id="room-results-table" class="standings"></div>
+          </div>
+
+          <div class="panel crew-panel">
+            <div class="panel-head panel-head-row"><div><span class="panel-kicker">ROSTER</span><h3>CREW MANIFEST</h3></div><span class="mono dim" id="crew-count">0 / 8</span></div>
+            <div id="crew-list" class="crew-list"></div>
+          </div>
+        </div>
+
+        <div class="room-col">
+          <div class="panel comms-panel">
+            <div class="panel-head panel-head-row"><div><span class="panel-kicker">COMMS</span><h3>CREW CHANNEL</h3></div><span class="mono dim">LIVE</span></div>
+            <div id="lobby-chat-log" class="chat-log" aria-live="polite"></div>
+            <form id="lobby-chat-form" class="chat-form" autocomplete="off">
+              <input id="lobby-chat-input" type="text" maxlength="140" placeholder="Send a message to the crew…" aria-label="Crew message" />
+              <button type="submit" class="btn btn-secondary btn-sm">Send</button>
+            </form>
+          </div>
+
+          <div class="panel flight-card">
+            <div class="panel-head"><span class="panel-kicker">CHEAT SHEET</span><h3>FLIGHT CONTROLS</h3></div>
+            <div class="mini-controls">
+              <div><kbd>W</kbd><kbd>A</kbd><kbd>S</kbd><kbd>D</kbd><span>Thrust / strafe</span></div>
+              <div><kbd>Space</kbd><kbd>C</kbd><span>Up / down</span></div>
+              <div><kbd>Q</kbd><kbd>E</kbd><span>Roll</span></div>
+              <div><kbd>Shift</kbd><span>Afterburner</span></div>
+              <div><kbd>LMB</kbd><kbd>RMB</kbd><span>Primary / missile</span></div>
+              <div><kbd>1</kbd><kbd>2</kbd><kbd>3</kbd><kbd>X</kbd><span>Cycle weapons</span></div>
+              <div><kbd>F</kbd><span>Flare</span></div>
+              <div><kbd>Tab</kbd><span>Map</span></div>
+              <div><kbd>Enter</kbd><span>Chat</span></div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </main>
+    <div id="room-error" class="app-error hidden"></div>
+  </section>
+
+  <!-- ================================================================ -->
+  <!-- IN-GAME HUD                                                      -->
+  <!-- ================================================================ -->
+  <section id="hud" class="hidden" aria-label="Flight HUD">
+    <div id="damage-vignette" class="hud-vignette"></div>
+    <div id="alarm-vignette" class="hud-vignette"></div>
+    <div class="hud-frame" aria-hidden="true"></div>
+    <div id="nameplates"></div>
+
+    <!-- top left: objective, guide arrow, radar -->
+    <div class="hud-tl">
+      <div class="hud-panel objective-panel">
+        <div class="hud-kicker" id="hud-objective-title">PRIMARY OBJECTIVE</div>
+        <div class="hud-objective" id="hud-objective-text">Destroy the reactor core</div>
+        <div class="reactor-line" id="reactor-panel">
+          <span class="reactor-label">REACTOR</span>
+          <div class="hud-bar reactor-bar"><div class="hud-fill reactor-fill" id="reactor-fill"></div></div>
+          <span class="mono reactor-value" id="reactor-value">100%</span>
+        </div>
+        <div class="escape-line hidden" id="escape-timer">
+          <span class="escape-label">MELTDOWN</span>
+          <strong id="timer-value">1:30</strong>
+        </div>
+      </div>
+      <div class="radar-row">
+        <div class="radar-shell"><canvas id="radar" width="300" height="300"></canvas><span class="radar-tag">3D SCAN</span></div>
+        <div class="guide-box" id="objective-arrow-wrap">
+          <div class="guide-arrow" id="objective-arrow">▲</div>
+          <div class="guide-meta"><span id="objective-label">REACTOR</span><b id="objective-dist">0m</b></div>
+        </div>
+      </div>
+    </div>
+
+    <!-- top right: scoreboard, feed -->
+    <div class="hud-tr">
+      <div class="hud-panel board-panel">
+        <div class="hud-kicker" id="hud-board-title">CREW SCORE</div>
+        <div id="hud-pilots" class="pilot-list"></div>
+      </div>
+      <div id="game-feed" class="game-feed" aria-live="polite"></div>
+    </div>
+
+    <!-- top center: room and clock -->
+    <div class="hud-tc">
+      <div class="room-chip"><span class="room-chip-dot"></span><span id="hud-room-name">LANDING BAY</span><span class="room-chip-sep">/</span><span id="hud-clock">00:00</span></div>
+    </div>
+
+    <!-- bottom left: ship status -->
+    <div class="hud-bl">
+      <div class="hud-panel status-panel">
+        <div class="ship-tag"><span>SHIELD</span><b id="shield-value">100</b></div>
+        <div class="hud-bar shield-bar"><div class="hud-fill shield-fill" id="shield-fill"></div></div>
+        <div class="ship-tag"><span>ENERGY</span><b id="energy-value">100</b></div>
+        <div class="hud-bar energy-bar"><div class="hud-fill energy-fill" id="energy-fill"></div></div>
+        <div class="ship-tag"><span>AFTERBURNER</span><b id="boost-value">100</b></div>
+        <div class="hud-bar boost-bar"><div class="hud-fill boost-fill" id="boost-fill"></div></div>
+        <div class="telemetry"><span id="hud-speed">000 KPH</span><span>6DOF // ONLINE</span></div>
+      </div>
+    </div>
+
+    <!-- bottom right: weapons -->
+    <div class="hud-br">
+      <div class="hud-panel weapon-panel">
+        <div class="weapon-row">
+          <div class="weapon-slots" id="primary-slots">
+            <span data-w="0" class="wslot active" title="Pulse Laser (1)"></span>
+            <span data-w="1" class="wslot" title="Spreadfire (2)"></span>
+            <span data-w="2" class="wslot" title="Plasma Cannon (3)"></span>
+          </div>
+          <div class="weapon-meta"><span class="weapon-tag">PRIMARY</span><b id="primary-name">Pulse Laser</b></div>
+        </div>
+        <div class="weapon-sep"></div>
+        <div class="weapon-row">
+          <div class="weapon-main">
+            <span class="weapon-tag">SECONDARY</span>
+            <b id="secondary-name">Concussion</b>
+            <div class="weapon-sep-dots" id="secondary-slots"><span data-w="0" class="wslot active"></span><span data-w="1" class="wslot"></span></div>
+          </div>
+          <div class="ammo-block"><span id="ammo-label">CONC</span><strong id="ammo-value">8</strong></div>
+        </div>
+        <div class="weapon-sep"></div>
+        <div class="weapon-foot"><span>FLARES <b>[F]</b></span><strong id="flare-value">4</strong><span class="dim">1-3 / X / F / TAB</span></div>
+      </div>
+    </div>
+
+    <!-- crosshair and centre alerts -->
+    <div id="crosshair" class="crosshair"><i></i><i></i><i></i><i></i><b></b></div>
+    <div id="hitmarker" class="hitmarker"><i></i><i></i><i></i><i></i></div>
+    <div id="game-toasts" class="game-toasts"></div>
+    <div id="game-chat-log" class="game-chat-log"></div>
+    <div id="big-banner" class="big-banner hidden"><div class="banner-line"></div><h2 id="banner-title">MINE RUN</h2><p id="banner-sub">DESTROY THE REACTOR CORE</p></div>
+
+    <div id="lock-prompt" class="lock-prompt hidden"><span class="mouse-ico">◉</span><b>CLICK TO CAPTURE MOUSE</b><span>Keyboard flight is already active. Press Enter to chat.</span></div>
+    <div id="respawn-overlay" class="respawn-overlay hidden"><span>SHIP DESTROYED</span><strong id="respawn-count">4</strong><em id="respawn-by">REBUILDING AT THE LANDING BAY</em></div>
+    <div id="waiting-overlay" class="waiting-overlay hidden"><div class="spinner"></div><h2>LINKING WITH CREW</h2><p id="waiting-text">LINKING WITH CREW…</p></div>
+
+    <div id="chat-bar" class="chat-bar hidden"><span>CREW COMMS</span><input id="chat-input" type="text" maxlength="140" autocomplete="off" placeholder="Send to crew… (Enter to send, Esc to cancel)" aria-label="In-game chat" /></div>
+
+    <div id="map-overlay" class="map-overlay hidden">
+      <canvas id="map-canvas" width="1520" height="1040"></canvas>
+    </div>
+  </section>
+
+  <!-- ================================================================ -->
+  <!-- PAUSE / SETTINGS                                                 -->
+  <!-- ================================================================ -->
+  <div id="pause-overlay" class="modal-layer hidden">
+    <div class="modal-card pause-card">
+      <div class="modal-kicker">FLIGHT CONTROL</div>
+      <h2 id="pause-title">MOUSE RELEASED</h2>
+      <p class="modal-sub" id="pause-sub">The mission continues while this menu is open. Re-engage to get back in the fight.</p>
+      <div class="pause-actions">
+        <button id="resume-btn" class="btn btn-primary btn-lg"><span class="btn-ico">▸</span> Re-engage mouse</button>
+        <button id="pause-leave-btn" class="btn btn-ghost" type="button">Abort mission &amp; leave room</button>
+      </div>
+      <div class="settings-grid">
+        <label class="setting-row"><span>Mouse sensitivity</span><input id="set-sens" type="range" min="0.4" max="2.2" step="0.05" value="1" /><b id="set-sens-val">1.00</b></label>
+        <label class="setting-row"><span>Master volume</span><input id="set-vol" type="range" min="0" max="1" step="0.05" value="0.65" /><b id="set-vol-val">65</b></label>
+        <label class="setting-check"><input id="set-invert" type="checkbox" /><span>Invert vertical look</span></label>
+        <label class="setting-check"><input id="set-mute" type="checkbox" /><span>Mute all sound</span></label>
+      </div>
+      <div class="pause-keys"><span><kbd>WASD</kbd> thrust / strafe</span><span><kbd>Space</kbd><kbd>C</kbd> up / down</span><span><kbd>Q</kbd><kbd>E</kbd> roll</span><span><kbd>Shift</kbd> boost</span><span><kbd>LMB</kbd><kbd>RMB</kbd> fire</span><span><kbd>Tab</kbd> map</span></div>
+    </div>
+  </div>
+
+  <!-- ================================================================ -->
+  <!-- RESULTS                                                          -->
+  <!-- ================================================================ -->
+  <div id="results-overlay" class="modal-layer hidden">
+    <div class="modal-card results-card">
+      <div class="modal-kicker" id="results-kicker">AFTER ACTION REPORT</div>
+      <h2 id="results-title">MISSION COMPLETE</h2>
+      <p class="modal-sub" id="results-sub"></p>
+      <div id="results-table" class="standings results-standings"></div>
+      <div class="results-actions">
+        <button id="results-lobby-btn" class="btn btn-primary btn-lg"><span class="btn-ico">▸</span> Return to crew lobby</button>
+        <button id="results-leave-btn" class="btn btn-ghost" type="button">Leave room</button>
+      </div>
+      <p class="results-note" id="results-note">Scores are saved to the crew log. The host can launch another run from the lobby.</p>
+    </div>
+  </div>
+
+  <!-- app-level toast + loading + fatal -->
+  <div id="app-toasts" class="app-toasts" aria-live="polite"></div>
+  <div id="loading-overlay" class="loading-overlay"><div class="load-mark"><span></span><span></span><span></span></div><p>PRESSURIZING MINE…</p></div>
+  <div id="fatal-overlay" class="modal-layer hidden"><div class="modal-card"><div class="modal-kicker">SYSTEM FAULT</div><h2>RENDERER OFFLINE</h2><p class="modal-sub" id="fatal-text">WebGL could not start in this browser. Enable hardware acceleration or try a current desktop browser.</p></div></div>
+
+  <script type="module" src="./app.js"></script>
+</body>
+</html>

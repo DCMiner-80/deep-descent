@@ -1,0 +1,337 @@
+// Host-authoritative robot simulation. One peer (the lowest join order in the
+// room) runs this and broadcasts compact snapshots. If that peer drops, the
+// next peer adopts the latest snapshot and continues the same simulation.
+import * as THREE from 'three';
+import { BOT_TYPES } from '../shared/config.js';
+import {
+  BOT_MARGIN, makeCollisionBoxes, insideBoxes, cellAtPoint, findCellPath,
+  cellPathToWaypoints, segmentInsideCells, makeRng, REACTOR_POS,
+} from './level.js';
+
+const TAU = Math.PI * 2;
+const SHOT_STYLE = { drone: 0, wasp: 1, driller: 2, sentry: 0, bomber: 3, warden: 4 };
+const _eye = new THREE.Vector3(), _tar = new THREE.Vector3(), _up = new THREE.Vector3(), _mat = new THREE.Matrix4(), _quat = new THREE.Quaternion();
+
+const r2 = (v) => Math.round(v * 100) / 100;
+const r3 = (v) => Math.round(v * 1000) / 1000;
+export const dist3 = (a, b) => Math.hypot(a[0] - b[0], a[1] - b[1], a[2] - b[2]);
+
+function quatLookAt(from, to, out) {
+  _eye.set(from[0], from[1], from[2]);
+  _tar.set(to[0], to[1], to[2]);
+  const dx = _tar.x - _eye.x, dy = _tar.y - _eye.y, dz = _tar.z - _eye.z;
+  if (Math.abs(dx) + Math.abs(dy) + Math.abs(dz) < 1e-5) return out;
+  // If the look vector is nearly straight up/down, roll the up vector.
+  if (Math.abs(dx) < 0.01 && Math.abs(dz) < 0.01) _up.set(0, 0, 1); else _up.set(0, 1, 0);
+  // Matrix4.lookAt(eye,target,up) points local -Z at the target.
+  _mat.lookAt(_eye, _tar, _up);
+  _quat.setFromRotationMatrix(_mat);
+  out[0] = _quat.x; out[1] = _quat.y; out[2] = _quat.z; out[3] = _quat.w;
+  return out;
+}
+
+export class HostSim {
+  constructor(world) {
+    this.world = world;
+    this.cells = world.cells;
+    this.nav = world.nav;
+    this.rng = makeRng((world.seed ^ 0x51f1583d) >>> 0);
+    this.boxes = makeCollisionBoxes(this.cells, BOT_MARGIN);
+    this.diff = world.diff;
+    this.reactorMax = world.reactorHp;
+    this.reactorHp = world.reactorHp;
+    this.escapeRemaining = -1;
+    this.escapeActive = false;
+    this.timedOut = false;
+    this.time = 0;
+    this.players = new Map();
+    this.newEnemyShots = [];
+    this.pendingEvents = [];
+    this.bots = world.bots.map((def) => this.makeBot(def));
+    this.aliveCount = this.bots.length;
+  }
+
+  makeBot(def) {
+    const bt = BOT_TYPES[def.kind];
+    return {
+      id: def.id, def, kind: def.kind, home: [...def.home], pos: [...def.home],
+      quat: [0, 0, 0, 1], hp: def.maxHp, maxHp: def.maxHp, alive: true,
+      radius: bt.radius, speed: bt.speed * this.diff.speed, target: null,
+      path: [], pathIdx: 0, think: this.rng() * 0.7, fireCd: 1.0 + this.rng() * 2.4,
+      strafeSign: this.rng() < 0.5 ? -1 : 1, strafeTimer: 1.5 + this.rng() * 2.8,
+      phase: this.rng() * TAU, respawnAt: 0, flash: 0, los: false, dist: 999, aggroUntil: 0,
+    };
+  }
+
+  meta() {
+    return [Math.round(this.reactorHp), this.escapeActive ? Math.max(0, Math.ceil(this.escapeRemaining)) : -1];
+  }
+
+  botSnapshot(onlyAlive = true) {
+    const out = [];
+    for (const b of this.bots) {
+      if (onlyAlive && !b.alive) continue;
+      out.push([
+        b.id, r2(b.pos[0]), r2(b.pos[1]), r2(b.pos[2]),
+        r3(b.quat[0]), r3(b.quat[1]), r3(b.quat[2]), r3(b.quat[3]),
+        r2(b.hp),
+      ]);
+    }
+    return out;
+  }
+
+  fullSnapshot() {
+    // Include dead bots (hp 0) so a late joiner can reconstruct every slot.
+    return this.bots.map((b) => [
+      b.id, r2(b.pos[0]), r2(b.pos[1]), r2(b.pos[2]),
+      r3(b.quat[0]), r3(b.quat[1]), r3(b.quat[2]), r3(b.quat[3]),
+      b.alive ? r2(b.hp) : 0,
+    ]);
+  }
+
+  // Apply snapshots from another (or new) host. Called on all non-host peers.
+  applySnapshots(snaps, full = false) {
+    if (!Array.isArray(snaps)) return;
+    const seen = full ? new Set() : null;
+    for (const s of snaps) {
+      const b = this.bots[s[0]];
+      if (!b) continue;
+      if (seen) seen.add(s[0]);
+      const hp = s[8];
+      if (!(hp > 0)) { b.alive = false; b.hp = 0; continue; }
+      b.alive = true; b.hp = hp;
+      b.pos[0] = s[1]; b.pos[1] = s[2]; b.pos[2] = s[3];
+      b.quat[0] = s[4]; b.quat[1] = s[5]; b.quat[2] = s[6]; b.quat[3] = s[7];
+      b.think = 999; // remote copies do not run AI
+    }
+    if (seen) {
+      for (const b of this.bots) if (!seen.has(b.id)) { b.alive = false; b.hp = 0; }
+    }
+    this.aliveCount = this.bots.filter((b) => b.alive).length;
+  }
+
+  applyMeta(meta) {
+    if (!Array.isArray(meta)) return;
+    this.reactorHp = meta[0];
+    if (meta[1] >= 0) { this.escapeActive = true; this.escapeRemaining = meta[1]; }
+    else if (!this.escapeActive) this.escapeRemaining = -1;
+  }
+
+  applyHit(botId, dmg, byPid, now) {
+    const b = this.bots[botId];
+    if (!b || !b.alive) return [];
+    const amount = Math.max(0, Math.min(200, Number(dmg) || 0));
+    if (!amount) return [];
+    b.hp = Math.max(0, b.hp - amount);
+    b.flash = 1;
+    if (byPid) b.aggroUntil = now + 22000;
+    this.pendingEvents.push(['r_hit', botId, r2(b.hp), byPid, Math.round(amount)]);
+    if (b.hp <= 0) {
+      b.alive = false;
+      this.aliveCount = Math.max(0, this.aliveCount - 1);
+      const delay = 26 + this.rng() * 16;
+      b.respawnAt = now + delay * 1000;
+      const bt = BOT_TYPES[b.kind];
+      this.pendingEvents.push(['r_kill', botId, byPid, b.kind, bt.score, Math.round(b.pos[0]), Math.round(b.pos[1]), Math.round(b.pos[2])]);
+    }
+    return this.pendingEvents.splice(0);
+  }
+
+  applyReactorHit(dmg, now) {
+    if (this.reactorHp <= 0) return [];
+    const amount = Math.max(0, Math.min(300, Number(dmg) || 0));
+    this.reactorHp = Math.max(0, this.reactorHp - amount);
+    if (this.reactorHp <= 0) {
+      this.escapeActive = true;
+      this.escapeRemaining = this.world.escapeSeconds;
+      this.timedOut = false;
+      this.pendingEvents.push(['reactor_down']);
+    }
+    return this.pendingEvents.splice(0);
+  }
+
+  drainEvents() { return this.pendingEvents.splice(0); }
+  drainEnemyShots() { const s = this.newEnemyShots; this.newEnemyShots = []; return s; }
+
+  update(dt, players, now) {
+    this.players = players;
+    this.time += dt;
+    if (this.escapeActive && this.escapeRemaining > 0) {
+      this.escapeRemaining -= dt;
+      if (this.escapeRemaining <= 0) { this.escapeRemaining = 0; this.timedOut = true; }
+    }
+    let alive = this.aliveCount;
+    for (const b of this.bots) {
+      if (!b.alive) {
+        if (b.respawnAt && now >= b.respawnAt) {
+          // Do not respawn in a pilot's face.
+          let nearest = Infinity;
+          for (const pl of players.values()) {
+            if (!pl.alive) continue;
+            nearest = Math.min(nearest, dist3(pl.p, b.home));
+          }
+          const alivePlayers = [...players.values()].some((pl) => pl.alive);
+          if (nearest > 26 || !alivePlayers) {
+            b.alive = true; b.hp = b.maxHp; b.pos = [...b.home]; b.quat = [0, 0, 0, 1];
+            b.path = []; b.pathIdx = 0; b.think = 0; b.fireCd = 1.4 + this.rng() * 1.2;
+            b.respawnAt = 0; b.target = null; b.flash = 0; alive++;
+            this.pendingEvents.push(['r_spawn', b.id]);
+          }
+        }
+        continue;
+      }
+      b.flash = Math.max(0, b.flash - dt * 4);
+      this.updateBot(b, dt, now);
+    }
+    this.aliveCount = alive;
+    return this.pendingEvents.splice(0);
+  }
+
+  chooseTarget(b, now) {
+    let best = null, bestD = Infinity;
+    const aggro = b.aggroUntil && now < b.aggroUntil;
+    // Robots guard their own sector until a pilot comes near or shoots them.
+    const maxD = aggro ? 120 : 64;
+    for (const [pid, pl] of this.players) {
+      if (!pl.alive) continue;
+      // The Landing Bay is a safe zone: robots never target pilots inside it.
+      if (cellAtPoint(pl.p, this.cells).id === 'bay') continue;
+      const d = dist3(b.pos, pl.p);
+      if (d > maxD) continue;
+      if (d < bestD) { bestD = d; best = pid; }
+    }
+    if (best && b.target && this.players.has(b.target)) {
+      const cur = this.players.get(b.target);
+      if (cur && cur.alive) {
+        const cd = dist3(b.pos, cur.p);
+        if (cd < bestD * 1.35 + 4) return b.target;
+      }
+    }
+    return best;
+  }
+
+  updateBot(b, dt, now) {
+    const bt = BOT_TYPES[b.kind];
+    const targetPid = this.chooseTarget(b, now);
+    b.target = targetPid;
+    if (!targetPid) { b.los = false; return; }
+    const tgt = this.players.get(targetPid);
+    if (!tgt) return;
+    const tp = tgt.p;
+    const dx = tp[0] - b.pos[0], dy = tp[1] - b.pos[1], dz = tp[2] - b.pos[2];
+    const dist = Math.hypot(dx, dy, dz) || 0.001;
+    b.dist = dist;
+    const los = dist < 105 && segmentInsideCells(b.pos, tp, this.cells, 0.28);
+    b.los = los;
+    let face = null;
+    if (los || dist < 22) face = tp;
+
+    if (b.speed > 0) {
+      b.think -= dt;
+      b.strafeTimer -= dt;
+      if (b.strafeTimer <= 0) { b.strafeSign *= -1; b.strafeTimer = 1.5 + this.rng() * 2.6; }
+      const engage = los && dist < bt.range * 1.25;
+      let mx = 0, my = 0, mz = 0;
+      if (engage) {
+        const inv = 1 / dist;
+        const ux = dx * inv, uy = dy * inv, uz = dz * inv;
+        let rx = uz, rz = -ux; const rl = Math.hypot(rx, rz) || 1; rx /= rl; rz /= rl;
+        const radial = Math.max(-0.8, Math.min(1, (dist - bt.preferred) / 11));
+        const strafeAmp = bt.strafe * (0.72 + 0.28 * Math.sin(this.time * 0.7 + b.phase));
+        const sy = Math.sin(this.time * 1.15 + b.phase) * 0.3 * Math.min(1, bt.strafe * 1.4);
+        mx = ux * radial + rx * b.strafeSign * strafeAmp;
+        my = uy * radial + sy;
+        mz = uz * radial + rz * b.strafeSign * strafeAmp;
+        if (dist < b.radius + 4.5) { mx -= ux * 1.8; my -= uy * 1.8; mz -= uz * 1.8; }
+        b.path = []; b.pathIdx = 0; b.think = Math.max(b.think, 0.2);
+      } else {
+        if (b.think <= 0 || b.pathIdx >= b.path.length) {
+          b.think = 0.7 + this.rng() * 0.55;
+          const fromId = cellAtPoint(b.pos, this.cells).id;
+          const toId = cellAtPoint(tp, this.cells).id;
+          const cp = findCellPath(this.nav, fromId, toId);
+          b.path = cellPathToWaypoints(this.nav, cp, tp).slice(0, 9);
+          b.pathIdx = 0;
+        }
+        let moved = false;
+        while (b.pathIdx < b.path.length) {
+          const wp = b.path[b.pathIdx];
+          const wx = wp[0] - b.pos[0], wy = wp[1] - b.pos[1], wz = wp[2] - b.pos[2];
+          const wd = Math.hypot(wx, wy, wz);
+          if (wd < 2.7) { b.pathIdx++; continue; }
+          mx = wx / wd; my = wy / wd; mz = wz / wd; moved = true; break;
+        }
+        if (!moved) { mx = dx / dist; my = dy / dist; mz = dz / dist; }
+      }
+      const ml = Math.hypot(mx, my, mz);
+      if (ml > 0.001) {
+        mx /= ml; my /= ml; mz /= ml;
+        const step = b.speed * (engage ? 0.9 : 1.06) * dt;
+        this.moveBot(b, mx * step, my * step, mz * step);
+        if (!face) face = [b.pos[0] + mx * 5, b.pos[1] + my * 5, b.pos[2] + mz * 5];
+      }
+    }
+
+    // Keep a respectful distance from the reactor housing.
+    if (this.world.mode === 'coop') {
+      const rx = b.pos[0] - REACTOR_POS[0], ry = b.pos[1] - REACTOR_POS[1], rz = b.pos[2] - REACTOR_POS[2];
+      const rd = Math.hypot(rx, ry, rz);
+      const keep = 9.8 + b.radius;
+      if (rd < keep && rd > 0.01) {
+        const s = keep / rd;
+        const np = [REACTOR_POS[0] + rx * s, REACTOR_POS[1] + ry * s, REACTOR_POS[2] + rz * s];
+        if (insideBoxes(this.boxes, np[0], np[1], np[2])) b.pos = np;
+      }
+    }
+
+    if (face) quatLookAt(b.pos, face, b.quat);
+
+    // Fire control
+    b.fireCd -= dt;
+    if (tgt.alive && los && dist < bt.range && b.fireCd <= 0) {
+      b.fireCd = bt.fireRate * (0.82 + this.rng() * 0.36);
+      this.fireBot(b, bt, tp, dist);
+    }
+  }
+
+  moveBot(b, sx, sy, sz) {
+    const p = b.pos;
+    if (insideBoxes(this.boxes, p[0] + sx, p[1], p[2])) p[0] += sx;
+    else if (b.path.length) b.think = 0;
+    if (insideBoxes(this.boxes, p[0], p[1] + sy, p[2])) p[1] += sy;
+    if (insideBoxes(this.boxes, p[0], p[1], p[2] + sz)) p[2] += sz;
+  }
+
+  fireBot(b, bt, tp, dist) {
+    const ox = b.pos[0], oy = b.pos[1], oz = b.pos[2];
+    let dx = tp[0] - ox, dy = tp[1] - oy, dz = tp[2] - oz;
+    const inv = 1 / (Math.hypot(dx, dy, dz) || 1);
+    dx *= inv; dy *= inv; dz *= inv;
+    // right and up vectors relative to aim direction
+    let rx = dz, rz = -dx; const rl = Math.hypot(rx, rz);
+    if (rl > 1e-4) { rx /= rl; rz /= rl; } else { rx = 1; rz = 0; }
+    const ux = -dy * rx * 0 + 0; // horizontal right; pitch offsets below
+    const spread = bt.spread;
+    const offsets = spread === 3 ? [-1, 0, 1] : spread === 2 ? [-1, 1] : [0];
+    const speed = bt.shotSpeed;
+    const dmg = Math.round(bt.dmg * this.diff.dmg * 10) / 10;
+    const style = SHOT_STYLE[b.kind] ?? 0;
+    for (const off of offsets) {
+      const ang = off * 0.075;
+      const ca = Math.cos(ang), sa = Math.sin(ang);
+      let sx = dx * ca + rx * sa, sz = dz * ca + rz * sa;
+      let sy = dy + off * 0.018;
+      const l = Math.hypot(sx, sy, sz) || 1; sx /= l; sy /= l; sz /= l;
+      const mz = b.radius * 0.75;
+      this.newEnemyShots.push([
+        r2(ox + dx * mz + rx * off * 0.5), r2(oy + dy * mz), r2(oz + dz * mz + rz * off * 0.5),
+        r3(sx), r3(sy), r3(sz), dmg, speed, style,
+      ]);
+    }
+    if (this.newEnemyShots.length > 120) this.newEnemyShots.splice(0, this.newEnemyShots.length - 120);
+  }
+}
+
+export function spawnDistanceCheck(world, point) {
+  return insideBoxes(makeCollisionBoxes(world.cells, 1.8), point[0], point[1], point[2]);
+}

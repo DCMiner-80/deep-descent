@@ -1,0 +1,6 @@
+node_modules/
+dist/
+.wrangler/
+tmp-shots/
+.dev.vars
+*.log

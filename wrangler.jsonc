@@ -1,0 +1,33 @@
+// Local development only. Sites injects DB, ASSETS, REALTIME and auth vars on deploy.
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "deep-descent-local",
+  "main": "dist/worker.js",
+  "compatibility_date": "2026-10-01",
+  "assets": {
+    "directory": "./dist/public",
+    "binding": "ASSETS",
+    "run_worker_first": true
+  },
+  "d1_databases": [
+    {
+      "binding": "DB",
+      "database_name": "deep-descent-local",
+      "database_id": "00000000-0000-0000-0000-000000000000"
+    }
+  ],
+  "durable_objects": {
+    "bindings": [
+      {
+        "name": "REALTIME",
+        "class_name": "FreebuffRealtime",
+        "script_name": "freebuff-sites-realtime-local"
+      }
+    ]
+  },
+  "vars": {
+    "FREEBUFF_CLIENT_ID": "5d11c6a3-f9bf-490b-94ec-06c5cc9f3902",
+    "APP_ORIGIN": "http://localhost:8787",
+    "DEV_GUEST_AUTH": "true"
+  }
+}
