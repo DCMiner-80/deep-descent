@@ -154,6 +154,35 @@ export class GameAudio {
     this.tone({ type: 'sawtooth', freq: 130, endFreq: 55, dur: 0.5, gain: 0.06 });
   }
 
+  // Railgun: sharp noisy crack with a fast falling sweep.
+  rail() {
+    this.noise({ dur: 0.16, gain: 0.16, freq: 5200, endFreq: 320, type: 'bandpass', q: 1.6 });
+    this.tone({ type: 'sawtooth', freq: 2400, endFreq: 180, dur: 0.22, gain: 0.085 });
+    this.tone({ type: 'square', freq: 880, endFreq: 110, dur: 0.14, gain: 0.04, delay: 0.02 });
+  }
+
+  // Incoming missile warning beep.
+  lockBeep() { this.tone({ type: 'square', freq: 1200, dur: 0.07, gain: 0.03 }); }
+
+  // Field upgrade cards: a card offer and the pick confirmation.
+  upgradeReady() {
+    this.tone({ type: 'triangle', freq: 660, dur: 0.12, gain: 0.055 });
+    this.tone({ type: 'triangle', freq: 990, dur: 0.14, gain: 0.055, delay: 0.1 });
+    this.tone({ type: 'sine', freq: 1320, dur: 0.2, gain: 0.05, delay: 0.2 });
+  }
+
+  upgradeTake() {
+    this.tone({ type: 'sine', freq: 520, endFreq: 1040, dur: 0.16, gain: 0.07 });
+    this.tone({ type: 'triangle', freq: 1560, dur: 0.22, gain: 0.055, delay: 0.12 });
+    this.noise({ dur: 0.16, gain: 0.03, freq: 3200, endFreq: 1600, type: 'bandpass', q: 1.1, delay: 0.02 });
+  }
+
+  // Weapon level up.
+  levelUp() {
+    this.tone({ type: 'square', freq: 880, endFreq: 1320, dur: 0.09, gain: 0.04 });
+    this.tone({ type: 'square', freq: 1320, endFreq: 1760, dur: 0.12, gain: 0.04, delay: 0.08 });
+  }
+
   explosion(size = 1, dist = 0) {
     const k = Math.max(0, 1 - dist / 130) * (0.55 + Math.min(1.2, size) * 0.55);
     if (k <= 0.02) return;

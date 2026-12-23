@@ -11,6 +11,7 @@ Deep Descent is a browser-based 3D 6DOF mine shooter inspired by classic Descent
 - **Mine Run (Co-op, up to 8 pilots):** Shield relays cut reactor damage to 35% until both relays are destroyed, then the reactor core can be finished off. When the reactor falls, the 90 second meltdown starts and every living pilot must reach the unlocked exit pad to extract. The host can also turn the relay shields off. Downed pilots can be revived by an ally holding `R` within 17 m, or they rebuild automatically after 18 seconds.
 - **Anarchy (free-for-all):** Set a kill target, an optional round timer, and up to 6 robots. The first pilot to the kill target wins, or the pilot with the most kills when time runs out.
 - **Team Anarchy:** Cyan Squad fights Orange Squad with no friendly fire. Teams auto-balance on join, pilots can switch squads in the lobby, team kills add to the squad score, and ships, nameplates and HUD use squad colors.
+- **Survival:** A co-op or solo defense mode on any mine layout. Ten robot waves assault the reactor. Kill robots before they reach the core, because every robot close to the reactor drains its health. Clearing wave 10 wins the run; reactor health at 0 ends it. Pilots pick an upgrade card every third wave. Survival rooms and offline sorties share the same wingman picker and hazard rules.
 - **Practice range:** A solo drill on Foundry Ring. No crew, no rankings.
 - **Offline solo (no account needed):** Play Mine Run, Anarchy or Team Anarchy against bots from the landing screen or the home screen. Offline sorties save XP, unlocks, local challenges and recent runs in this browser only. After the first visit the game also starts with no connection, and a supported browser can install it as an app.
 - **Offline progress import:** When you sign in on a device that has offline sorties, the home screen offers a one-time import of offline XP to your account. The server recomputes the XP from the saved runs; local records stay on the device.
@@ -139,12 +140,16 @@ Every layout works with every mode, and the host can pick Cinder Spire in rooms 
 
 ### Combat and pickups
 
-- **Primary weapons:** Pulse Laser, Spreadfire, Plasma Cannon.
-- **Secondary weapons:** Concussion, Seeker.
+- **Primary weapons:** Pulse Laser, Spreadfire, Plasma Cannon and Railgun (slow, high damage, pierces up to two extra targets).
+- **Secondary weapons:** Concussion, Seeker, Proximity Mine (drifts to a stop and detonates near enemies) and Swarm Pod (three homing mini-missiles). Every loadout carries a different mix; loadouts list the new weapons.
+- **Weapon auto-upgrade:** Each weapon gains levels during a run from the damage it deals (levels 1-5). Each level adds +15% damage and +4% fire rate for that weapon. The HUD shows the level, and a level-up toast announces it.
+- **Upgrade cards:** After each shield relay falls in Mine Run, every third Survival wave, and every fourth PvP kill, a pilot picks one of three cards. Cards: High-Yield Rounds (+18% damage), Rapid Cyclers (+12% fire rate), Hull Plating (+25 max shield), Shield Regen, Thruster Tune (+10% speed), Capacitor Bank (-20% energy cost), Ordnance Rack (+1 secondary ammo) and Weapon Overclock (+1 level to every weapon). Press `1`, `2` or `3`, or click a card. Upgrades last for the run.
+- **Intel Core (bonus objective):** Each Mine Run and Survival match hides an optional intel core in a side room, marked on the radar. Picking it up awards 500 score.
+- **Damage and missile warnings:** A red arc points toward the source of recent damage. Enemy homing missiles trigger a pulsing arc, a beep and a MISSILE LOCK label.
 - **Flares:** Decoy incoming missiles.
 - **Pickups:** Shield, Energy and Ammo recharge.
 - **Power-ups:** Overdrive (damage x1.75), Afterburner (speed boost) and Repair Kit (full restore).
-- **Robot types:** Spider Drone, Wasp Interceptor, Driller, Sentry Turret, War Monger and Core Warden. Difficulty (Cadet, Pilot, Ace) scales health, damage and reactor strength.
+- **Robot types:** Spider Drone, Wasp Interceptor, Driller, Sentry Turret, War Monger and Core Warden, plus Stinger (fast kamikaze that explodes), Bulwark (frontal shield cuts front damage to 30%; flank it) and Seeder (lays slow drifting mines). Difficulty (Cadet, Pilot, Ace) scales health, damage and reactor strength.
 
 ### Records and awards
 
@@ -173,7 +178,7 @@ Every layout works with every mode, and the host can pick Cinder Spire in rooms 
 | Mouse | Pitch and yaw (click the view to lock the mouse) |
 | `Shift` | Afterburner |
 | Left mouse / Right mouse | Fire primary / secondary |
-| `1` `2` `3` / `X` | Select or cycle weapons |
+| `1` `2` `3` `4` / `X` | Select primary / cycle secondary weapons |
 | `F` | Deploy a flare |
 | `Tab` or `M` | Tactical map |
 | `R` (hold near a downed ally) | Revive in Mine Run |

@@ -1,7 +1,7 @@
 // Shareable after-action result card rendered to a PNG on a canvas.
 
 const MAP_NAMES = { abyss: 'Abyss Mine', arena: 'Foundry Ring', circuit: 'Crossfire', trench: 'Glass Trench', spire: 'Cinder Spire' };
-const MODE_NAMES = { coop: 'Mine Run', anarchy: 'Anarchy', team: 'Team Anarchy' };
+const MODE_NAMES = { coop: 'Mine Run', anarchy: 'Anarchy', team: 'Team Anarchy', survival: 'Survival' };
 const DIFF_NAMES = { cadet: 'Cadet', pilot: 'Pilot', ace: 'Ace' };
 
 export function resultCardTitle(summary = {}) {
@@ -59,6 +59,10 @@ function sortPlayers(summary) {
 }
 
 function badgeFor(summary, p) {
+  if (summary?.mode === 'survival') {
+    if (summary.outcome === 'complete') return { text: 'SURVIVED', color: '#8dff6a' };
+    if (summary.outcome === 'failed') return { text: 'REACTOR LOST', color: '#ff6a75' };
+  }
   if (summary?.outcome === 'complete' && p.escaped) return { text: 'ESCAPED', color: '#8dff6a' };
   if (summary?.outcome === 'complete') return { text: 'LEFT BEHIND', color: '#ff6a75' };
   if (summary?.outcome === 'failed') return { text: 'MELTDOWN', color: '#ff6a75' };

@@ -45,6 +45,7 @@ const state = {
 };
 
 const modeName = (mode) => (MODES[mode] || MODES.coop).name;
+const isPveMode = (mode) => mode === 'coop' || mode === 'survival';
 const mapName = (id, fallback = 'Abyss Mine') => getMapDef(id)?.name || fallback;
 const clampPct = (n) => Math.max(0, Math.min(100, Number(n) || 0));
 
@@ -1071,7 +1072,7 @@ function buildSharePayload(summary) {
   const top = scores.length ? Math.max(...scores) : Math.max(0, Math.round(Number(summary?.score) || 0));
   return {
     kind,
-    mode: ['coop', 'anarchy', 'team'].includes(summary?.mode) ? summary.mode : 'coop',
+    mode: ['coop', 'anarchy', 'team', 'survival'].includes(summary?.mode) ? summary.mode : 'coop',
     mapId: getMapDef(summary?.mapId || '') ? (summary.mapId || 'abyss') : 'abyss',
     difficulty: DIFFICULTIES[summary?.difficulty] ? summary.difficulty : (DIFFICULTIES[game.matchDifficulty] ? game.matchDifficulty : 'pilot'),
     modifier: MODIFIERS[summary?.modifier] ? summary.modifier : (MODIFIERS[game.matchModifier] ? game.matchModifier : 'none'),
@@ -1256,6 +1257,7 @@ function renderPilotRecord(data) {
     const m = MODES[r.mode] || MODES.coop;
     let result = '—';
     if (r.mode === 'coop') result = r.escaped ? 'ESCAPED' : (r.outcome === 'complete' ? 'LEFT BEHIND' : 'MELTDOWN');
+    else if (r.mode === 'survival') result = r.outcome === 'complete' ? 'SURVIVED' : 'FAILED';
     else result = r.won ? 'WIN' : 'LOSS';
     const when = r.at ? new Date(r.at).toISOString().slice(5, 10) : '—';
     recentRoot.append(recordRow(when, `${m.name} · ${mapName(r.mapId)}`, String(r.score ?? 0), `${result} · ${fmtTime(r.duration)}`));
@@ -1333,14 +1335,19 @@ function syncModifierSelect(select, mode) {
 
 function syncSoloFields() {
   const mode = $('solo-mode')?.value || 'coop';
-  const pvp = mode !== 'coop';
+  const pve = isPveMode(mode);
+  const coop = mode === 'coop';
+  const pvp = !pve;
   document.querySelectorAll('#solo-overlay .pvp-field').forEach((n) => n.classList.toggle('hidden', !pvp));
-  document.querySelectorAll('#solo-overlay .coop-field').forEach((n) => n.classList.toggle('hidden', pvp));
+  document.querySelectorAll('#solo-overlay .coop-field').forEach((n) => n.classList.toggle('hidden', !coop));
+  // Wingman pickers apply to both PvE modes (Mine Run and Survival).
+  const wingmenLabel = $('solo-wingmen')?.closest('label');
+  if (wingmenLabel) wingmenLabel.classList.toggle('hidden', !pve);
   syncModifierSelect($('solo-modifier'), mode);
   const mapSel = $('solo-map');
   if (mapSel) {
-    if (pvp && mapSel.value === 'abyss') mapSel.value = 'arena';
-    else if (!pvp && mapSel.value === 'arena') mapSel.value = 'abyss';
+    if (!coop && mapSel.value === 'abyss') mapSel.value = 'arena';
+    else if (coop && mapSel.value === 'arena') mapSel.value = 'abyss';
   }
 }
 
@@ -1373,7 +1380,7 @@ function renderSoloMenu() {
     if (!prof.runs.length) recRoot.append(el('div', 'record-empty', 'No offline sorties logged yet. Pick a mode and launch.'));
     prof.runs.slice(0, 8).forEach((r, i) => {
       const m = MODES[r.mode] || MODES.coop;
-      const tag = r.mode === 'coop' ? (r.outcome === 'complete' ? 'ESCAPED' : 'FAILED') : (r.won ? 'WIN' : 'LOSS');
+      const tag = r.mode === 'coop' ? (r.outcome === 'complete' ? 'ESCAPED' : 'FAILED') : r.mode === 'survival' ? (r.outcome === 'complete' ? 'SURVIVED' : 'FAILED') : (r.won ? 'WIN' : 'LOSS');
       recRoot.append(recordRow(i + 1, `${m.name} · ${mapName(r.mapId)}`, String(r.score ?? 0), `${tag} · ${fmtTime(r.duration)}${r.xpGained ? ` · +${r.xpGained} XP` : ''}`));
     });
   }
@@ -1390,14 +1397,16 @@ function openSoloMenu() {
 }
 
 function startOfflineGame() {
-  const mode = ['coop', 'anarchy', 'team'].includes($('solo-mode')?.value) ? $('solo-mode').value : 'coop';
+  const mode = MODES[$('solo-mode')?.value] ? $('solo-mode').value : 'coop';
+  const pve = isPveMode(mode);
+  const survival = mode === 'survival';
   const mapId = getMapDef($('solo-map')?.value) ? $('solo-map').value : (mode === 'coop' ? 'abyss' : 'arena');
   const difficulty = DIFFICULTIES[$('solo-diff')?.value] ? $('solo-diff').value : 'pilot';
-  const bots = Math.max(0, Math.min(6, Math.floor(Number($('solo-bots')?.value) || 0)));
-  const wingmen = mode === 'coop' ? Math.max(0, Math.min(MAX_WINGMEN, Math.floor(Number($('solo-wingmen')?.value) || 0))) : 0;
+  const bots = survival ? 0 : Math.max(0, Math.min(6, Math.floor(Number($('solo-bots')?.value) || 0)));
+  const wingmen = pve ? Math.max(0, Math.min(MAX_WINGMEN, Math.floor(Number($('solo-wingmen')?.value) || 0))) : 0;
   const modifier = MODIFIERS[$('solo-modifier')?.value] ? $('solo-modifier').value : 'none';
-  const objective = ['core', 'blackbox', 'drill'].includes($('solo-objective')?.value) ? $('solo-objective').value : 'core';
-  const boss = !!$('solo-boss')?.checked; const hazards = !!$('solo-hazards')?.checked;
+  const objective = mode === 'coop' && ['core', 'blackbox', 'drill'].includes($('solo-objective')?.value) ? $('solo-objective').value : 'core';
+  const boss = mode === 'coop' && !!$('solo-boss')?.checked; const hazards = !!$('solo-hazards')?.checked;
   const callsign = cleanCallsign($('solo-callsign')?.value || savedCallsign() || 'Pilot') || 'Pilot';
   setCallsign(callsign);
   const prof = offlineProfile(); prof.callsign = callsign;
@@ -1411,7 +1420,11 @@ function startOfflineGame() {
   syncIdentityToGame();
   showScreen('game');
   game.configureSession({ code: '', pid: state.pid, name: callsign, color: state.color, joinOrder: 0, team: 0, transport: null });
-  game.startOffline({ pid: state.pid, name: callsign, color: state.color, mode, mapId, difficulty, bots, wingmen, objective, boss, hazards, modifier, killLimit: KILL_LIMIT, roundMinutes: 6 });
+  game.startOffline({
+    pid: state.pid, name: callsign, color: state.color, mode, mapId, difficulty, bots, wingmen, objective, boss, hazards, modifier,
+    relays: mode === 'coop', killLimit: survival ? 0 : KILL_LIMIT, roundMinutes: survival ? 0 : 6,
+    ...(survival ? { bannerTitle: 'SURVIVAL', bannerSub: `${mapName(mapId).toUpperCase()} // DEFEND THE REACTOR // 10 WAVES` } : {}),
+  });
   api.metric('offline_launch').catch(() => {});
   applyTouchSetting();
   try { history.replaceState(null, '', location.pathname); } catch { /* ignore */ }
@@ -1495,7 +1508,8 @@ function renderRecords() {
     list.slice(0, 5).forEach((r) => {
       const m = MODES[r.mode] || MODES.coop;
       let result = '—';
-      if (r.outcome === 'complete') result = 'ESCAPED';
+      if (r.mode === 'survival') result = r.outcome === 'complete' ? 'SURVIVED' : 'REACTOR LOST';
+      else if (r.outcome === 'complete') result = 'ESCAPED';
       else if (r.outcome === 'failed') result = 'MELTDOWN';
       else if (r.mode === 'team') result = (TEAM_SHORT[r.winnerTeam === 1 ? 1 : 0] || 'TEAM') + ' WIN';
       else {
@@ -1644,7 +1658,7 @@ async function createRoom(ev) {
   const map = getMapDef($('create-map')?.value) ? $('create-map').value : (mode === 'coop' ? 'abyss' : 'arena');
   const killLimit = Math.floor(Number($('create-kill')?.value) || KILL_LIMIT);
   const roundMinutes = Math.floor(Number($('create-round')?.value ?? 6));
-  const botCount = mode === 'coop'
+  const botCount = isPveMode(mode)
     ? Math.max(0, Math.min(MAX_WINGMEN, Math.floor(Number($('create-wingmen')?.value) || 0)))
     : Math.floor(Number($('create-bots')?.value) || 0);
   const fillBots = !!$('create-fillbots')?.checked;
@@ -1748,7 +1762,8 @@ function handleServerRoomEvent(data) {
         if (state.resultsOpen) { updateResults(summary); }
         else if (!game.ended) {
           const actor = summary.outcome === 'anarchy' ? (summary.winner || '') : (summary.escapedPid || summary.detail || '');
-          game.endMatchLocal(summary.outcome, summary.detail || 'MELTDOWN', actor);
+          const detail = summary.mode === 'survival' ? (summary.outcome === 'complete' ? 'REACTOR HELD' : 'REACTOR LOST') : (summary.detail || 'MELTDOWN');
+          game.endMatchLocal(summary.outcome, detail, actor);
           updateResults(summary);
         } else updateResults(summary);
       } else {
@@ -1826,7 +1841,7 @@ function startInProgress(room) {
   syncIdentityToGame();
   game.configureSession({ code: room.code, pid: state.pid, name: state.callsign, color: state.color, joinOrder: state.joinOrder, team: state.team, transport });
   const joinCrew = Number(room.crew) > 0 ? Number(room.crew)
-    : (room.mode === 'coop' ? Math.min(8, (room.members?.length || 1) + (Number(room.botCount) || 0)) : 1);
+    : (isPveMode(room.mode) ? Math.min(8, (room.members?.length || 1) + (Number(room.botCount) || 0)) : 1);
   game.joinInProgress({
     matchId: room.matchId, seed: room.seed, mode: room.mode, difficulty: room.difficulty,
     mapId: room.map, rules: {
@@ -1951,10 +1966,14 @@ function outcomeText(summary) {
   const escaped = players.filter((p) => p.escaped || (p.pid && (p.pid === summary.escapedPid || p.pid === summary.detail)));
   const map = mapName(summary.mapId, summary.mapName || 'Abyss Mine');
   if (summary.outcome === 'complete') {
+    if (summary.mode === 'survival') return { title: 'MISSION COMPLETE', kicker: 'AFTER ACTION REPORT // REACTOR HELD', sub: `All robot waves broke on the reactor in ${map}. The mine holds.`, cls: 'good' };
     const n = escaped.length || 1;
     return { title: 'MISSION COMPLETE', kicker: 'AFTER ACTION REPORT // FULL EXTRACTION', sub: `Reactor destroyed in ${map}. ${n} pilot${n === 1 ? '' : 's'} cleared the exit before meltdown.`, cls: 'good' };
   }
-  if (summary.outcome === 'failed') return { title: 'MISSION FAILED', kicker: 'AFTER ACTION REPORT // MELTDOWN', sub: `The reactor went critical before the whole squad reached the exit in ${map}. The mine is lost.`, cls: 'bad' };
+  if (summary.outcome === 'failed') {
+    if (summary.mode === 'survival') return { title: 'MISSION FAILED', kicker: 'AFTER ACTION REPORT // REACTOR LOST', sub: `The reactor fell to the robot waves in ${map}. The mine is lost.`, cls: 'bad' };
+    return { title: 'MISSION FAILED', kicker: 'AFTER ACTION REPORT // MELTDOWN', sub: `The reactor went critical before the whole squad reached the exit in ${map}. The mine is lost.`, cls: 'bad' };
+  }
   if (summary.mode === 'team') {
     const winner = String(summary.winner || summary.detail || '');
     const tm = summary.winnerTeam === 0 || summary.winnerTeam === 1 ? summary.winnerTeam : (winner === 'team:1' ? 1 : 0);
@@ -1981,7 +2000,8 @@ function summaryAwards(summary) {
     awards.push({ label: 'TOP SCORE', name: names.join(' & '), value: `${topScore} pts` });
   }
   if (summary.outcome === 'complete') {
-    awards.push({ label: 'FULL SQUAD', name: `${players.filter((p) => p.escaped).length}/${players.length} extracted`, value: fmtTime(summary.duration) });
+    if (summary.mode === 'survival') awards.push({ label: 'REACTOR HELD', name: 'All waves cleared', value: fmtTime(summary.duration) });
+    else awards.push({ label: 'FULL SQUAD', name: `${players.filter((p) => p.escaped).length}/${players.length} extracted`, value: fmtTime(summary.duration) });
   } else if (summary.mode === 'team' && summary.winnerTeam >= 0) {
     awards.push({ label: 'WINNING SQUAD', name: TEAM_NAMES[summary.winnerTeam] || 'Squad', value: fmtTime(summary.duration) });
   } else if (summary.outcome === 'anarchy') {
@@ -2010,7 +2030,9 @@ function fillStandings(root, summary) {
     const isSelf = p.pid && p.pid === state.pid;
     const row = el('div', `standing-row${isSelf ? ' self' : ''}`);
     let badge = '—', badgeCls = 'st-badge';
-    if (summary.outcome === 'complete' && p.escaped) { badge = 'ESCAPED'; badgeCls += ' badge-good'; }
+    if (summary.mode === 'survival' && summary.outcome === 'complete') { badge = 'SURVIVED'; badgeCls += ' badge-good'; }
+    else if (summary.mode === 'survival' && summary.outcome === 'failed') { badge = 'REACTOR LOST'; badgeCls += ' badge-bad'; }
+    else if (summary.outcome === 'complete' && p.escaped) { badge = 'ESCAPED'; badgeCls += ' badge-good'; }
     else if (summary.outcome === 'complete') { badge = 'LEFT BEHIND'; badgeCls += ' badge-bad'; }
     else if (isTeam && isAnarchy && (p.team || 0) === winTeam) { badge = 'WINNER'; badgeCls += ' badge-gold'; }
     else if (!isTeam && isAnarchy && summary.winner && p.pid === summary.winner) { badge = 'WINNER'; badgeCls += ' badge-gold'; }
@@ -2077,7 +2099,8 @@ function handleOfflineEnd(summary) {
   const levelBefore = levelFromXp(prof.xp);
   const won = summary.mode === 'coop'
     ? summary.outcome === 'complete' && !!meRow.escaped
-    : summary.mode === 'team' ? summary.winnerTeam === (state.team === 1 ? 1 : 0) : summary.winner === state.pid;
+    : summary.mode === 'survival' ? summary.outcome === 'complete'
+      : summary.mode === 'team' ? summary.winnerTeam === (state.team === 1 ? 1 : 0) : summary.winner === state.pid;
   const xpGained = runXp({
     mode: summary.mode, difficulty: game.matchDifficulty || 'pilot', outcome: summary.outcome,
     score: meRow.score, kills: meRow.kills, escaped: meRow.escaped, won, duration: summary.duration,
@@ -2210,9 +2233,13 @@ function crewIsOnline(member) {
 
 function syncModeFields(containerSel, mode) {
   const root = document.querySelector(containerSel); if (!root) return;
-  const pvp = mode !== 'coop';
+  const pve = isPveMode(mode);
+  const coop = mode === 'coop';
+  const pvp = !pve;
   root.querySelectorAll('.pvp-field').forEach((n) => n.classList.toggle('hidden', !pvp));
-  root.querySelectorAll('.coop-field').forEach((n) => n.classList.toggle('hidden', pvp));
+  root.querySelectorAll('.coop-field').forEach((n) => n.classList.toggle('hidden', !coop));
+  // Wingman pickers apply to both PvE modes (Mine Run and Survival).
+  root.querySelectorAll('#create-wingmen-field, #rs-wingmen-field').forEach((n) => n.classList.toggle('hidden', !pve));
   syncModifierSelect(root.querySelector('.modifier-select'), mode);
 }
 
@@ -2254,7 +2281,7 @@ function populateRoomSettings(room) {
     setChoice('rs-kill', kill, `${kill} kills`);
     setChoice('rs-round', round, round ? `${round} minute${round === 1 ? '' : 's'}` : 'No limit');
     setChoice('rs-bots', bots, bots === 1 ? '1 bot' : `${bots} bots`);
-    const wingmen = room.mode === 'coop' ? bots : 0;
+    const wingmen = isPveMode(room.mode) ? bots : 0;
     setChoice('rs-wingmen', wingmen, wingmen === 1 ? '1 wingman' : `${wingmen} wingmen`);
     set('rs-modifier', MODIFIERS[room.modifier] ? room.modifier : 'none');
     set('rs-relays', room.relays === false ? '0' : '1');
@@ -2395,7 +2422,8 @@ async function saveRoomSettings() {
   state.busy = true;
   $('room-error')?.classList.add('hidden');
   const mode = MODES[$('rs-mode').value] ? $('rs-mode').value : state.room.mode;
-  const botRaw = mode === 'coop' ? $('rs-wingmen')?.value : $('rs-bots')?.value;
+  const survival = mode === 'survival';
+  const botRaw = isPveMode(mode) ? $('rs-wingmen')?.value : $('rs-bots')?.value;
   const payload = {
     mode, map: $('rs-map').value, difficulty: $('rs-diff').value,
     maxPlayers: Math.floor(Number($('rs-max').value) || state.room.maxPlayers || 8),
@@ -2404,9 +2432,9 @@ async function saveRoomSettings() {
     botCount: Math.max(0, Math.floor(Number(botRaw) || 0)),
     fillBots: !!$('rs-fillbots')?.checked,
     modifier: MODIFIERS[$('rs-modifier')?.value] ? $('rs-modifier').value : 'none',
-    relays: $('rs-relays').value === '1',
-    objective: $('rs-objective')?.value || 'core',
-    boss: !!$('rs-boss')?.checked,
+    relays: survival ? false : $('rs-relays').value === '1',
+    objective: survival ? 'core' : ($('rs-objective')?.value || 'core'),
+    boss: survival ? false : !!$('rs-boss')?.checked,
     hazards: !!$('rs-hazards')?.checked,
     isPrivate: !!$('rs-private').checked,
     autoStart: !!$('rs-autostart').checked,
@@ -2434,6 +2462,10 @@ function renderRoom() {
   let objective = room.relays === false
     ? 'Relay shields offline. Break the reactor, then extract the whole squad'
     : 'Destroy the relay shields and the reactor, then extract the whole squad';
+  if (room.mode === 'survival') {
+    const mates = room.fillBots ? ' Wingman bots fill empty slots at launch.' : room.botCount ? ` · ${room.botCount} wingman bot${room.botCount === 1 ? '' : 's'}` : '';
+    objective = `Defend the reactor through 10 robot waves. A new upgrade card arrives every third wave.${mates}${room.hazards !== false ? ' · Mine hazards active' : ''}`;
+  }
   if (room.mode === 'coop') {
     const objDef = OBJECTIVES[room.objective] || OBJECTIVES.core;
     if (objDef.id === 'blackbox') objective = room.relays === false

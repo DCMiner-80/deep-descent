@@ -286,6 +286,7 @@
                   <option value="coop" data-i18n="opt.coop">Mine Run — Co-op</option>
                   <option value="anarchy" data-i18n="opt.anarchy">Anarchy — Free-for-all</option>
                   <option value="team" data-i18n="opt.team">Team Anarchy — 2 squads</option>
+                  <option value="survival" data-i18n="opt.survival">Survival — Defend the reactor</option>
                 </select>
               </label>
               <label class="field">
@@ -340,7 +341,7 @@
                 </select>
               </label>
               <label class="field coop-field" id="create-wingmen-field">
-                <span data-i18n="create.wingmen">Wingman bots (Mine Run)</span>
+                <span data-i18n="create.wingmen">Wingman bots (Mine Run / Survival)</span>
                 <select id="create-wingmen">
                   <option value="0" selected>0 wingmen</option><option value="1">1 wingman</option>
                   <option value="2">2 wingmen</option><option value="3">3 wingmen</option><option value="4">4 wingmen</option>
@@ -428,7 +429,7 @@
             <p class="hint" id="records-season-note"></p>
             <div class="record-filters">
               <label class="field field-small"><span>Map</span><select id="rec-map"><option value="">All maps</option><option value="abyss">Abyss Mine</option><option value="arena">Foundry Ring</option><option value="circuit">Crossfire</option><option value="trench">Glass Trench</option><option value="spire">Cinder Spire</option></select></label>
-              <label class="field field-small"><span>Mode</span><select id="rec-mode"><option value="">All modes</option><option value="coop">Mine Run</option><option value="anarchy">Anarchy</option><option value="team">Team Anarchy</option></select></label>
+              <label class="field field-small"><span>Mode</span><select id="rec-mode"><option value="">All modes</option><option value="coop">Mine Run</option><option value="anarchy">Anarchy</option><option value="team">Team Anarchy</option><option value="survival">Survival</option></select></label>
               <label class="field field-small"><span>Season</span><select id="rec-season"><option value="">This season</option><option value="all">All time</option></select></label>
             </div>
             <div id="records-awards" class="awards-row"></div>
@@ -489,6 +490,7 @@
               <option value="coop">Mine Run — Co-op</option>
               <option value="anarchy">Anarchy — vs pilot bots</option>
               <option value="team">Team Anarchy — vs bots</option>
+              <option value="survival">Survival — Defend the reactor</option>
             </select>
           </label>
           <label class="field"><span>Mine layout</span>
@@ -513,7 +515,7 @@
           <label class="field pvp-field"><span>Pilot bots</span>
             <select id="solo-bots"><option value="1">1 bot</option><option value="2">2 bots</option><option value="3" selected>3 bots</option><option value="4">4 bots</option><option value="6">6 bots</option></select>
           </label>
-          <label class="field coop-field"><span>Wingman bots (Mine Run)</span>
+          <label class="field coop-field"><span>Wingman bots (Mine Run / Survival)</span>
             <select id="solo-wingmen"><option value="0" selected>0 wingmen</option><option value="1">1 wingman</option><option value="2">2 wingmen</option><option value="3">3 wingmen</option><option value="4">4 wingmen</option></select>
           </label>
           <label class="field"><span>Match modifier</span>
@@ -600,6 +602,7 @@
                   <option value="coop">Mine Run — Co-op</option>
                   <option value="anarchy">Anarchy — Free-for-all</option>
                   <option value="team">Team Anarchy — 2 squads</option>
+                  <option value="survival">Survival — Defend the reactor</option>
                 </select>
               </label>
               <label class="field"><span>Mine layout</span>
@@ -642,7 +645,7 @@
                   <option value="10">10 minutes</option><option value="15">15 minutes</option>
                 </select>
               </label>
-              <label class="field coop-field" id="rs-wingmen-field"><span>Wingman bots (Mine Run)</span>
+              <label class="field coop-field" id="rs-wingmen-field"><span>Wingman bots (Mine Run / Survival)</span>
                 <select id="rs-wingmen">
                   <option value="0">0 wingmen</option><option value="1">1 wingman</option><option value="2">2 wingmen</option>
                   <option value="3">3 wingmen</option><option value="4">4 wingmen</option>
@@ -706,7 +709,7 @@
               <div><kbd>Q</kbd><kbd>E</kbd><span>Roll</span></div>
               <div><kbd>Shift</kbd><span>Afterburner</span></div>
               <div><kbd>LMB</kbd><kbd>RMB</kbd><span>Primary / missile</span></div>
-              <div><kbd>1</kbd><kbd>2</kbd><kbd>3</kbd><kbd>X</kbd><span>Cycle weapons</span></div>
+              <div><kbd>1</kbd><kbd>2</kbd><kbd>3</kbd><kbd>4</kbd><kbd>X</kbd><span>Select primary / cycle secondary</span></div>
               <div><kbd>F</kbd><span>Flare</span></div>
               <div><kbd>Tab</kbd><span>Map</span></div>
               <div><kbd>Enter</kbd><span>Chat</span></div>
@@ -727,6 +730,7 @@
     <div class="hud-frame" aria-hidden="true"></div>
     <div id="nameplates"></div>
     <div id="ping-layer" class="ping-layer"></div>
+    <canvas id="threat-canvas" class="threat-canvas" aria-hidden="true"></canvas>
 
     <!-- top left: objective, guide arrow, radar -->
     <div class="hud-tl">
@@ -738,9 +742,17 @@
           <div class="hud-bar reactor-bar"><div class="hud-fill reactor-fill" id="reactor-fill"></div></div>
           <span class="mono reactor-value" id="reactor-value">100%</span>
         </div>
+        <div class="intel-line hidden" id="intel-line">
+          <span class="intel-label">INTEL CORE</span>
+          <b id="intel-status">NOT FOUND</b>
+        </div>
         <div class="escape-line hidden" id="escape-timer">
           <span class="escape-label">MELTDOWN</span>
           <strong id="timer-value">1:30</strong>
+        </div>
+        <div class="wave-line hidden" id="wave-line">
+          <span class="wave-label">WAVE</span>
+          <strong id="wave-value">1 / 10</strong>
         </div>
       </div>
       <div class="radar-row">
@@ -776,6 +788,7 @@
         <div class="ship-tag"><span>AFTERBURNER</span><b id="boost-value">100</b></div>
         <div class="hud-bar boost-bar"><div class="hud-fill boost-fill" id="boost-fill"></div></div>
         <div id="buff-line" class="buff-line hidden"></div>
+        <div id="upgrade-traits" class="upgrade-traits"></div>
         <div class="telemetry"><span id="hud-speed">000 KPH</span><span>6DOF // ONLINE</span></div>
       </div>
     </div>
@@ -788,20 +801,22 @@
             <span data-w="0" class="wslot active" title="Pulse Laser (1)"></span>
             <span data-w="1" class="wslot" title="Spreadfire (2)"></span>
             <span data-w="2" class="wslot" title="Plasma Cannon (3)"></span>
+            <span data-w="3" class="wslot" title="Railgun (4)"></span>
           </div>
-          <div class="weapon-meta"><span class="weapon-tag">PRIMARY</span><b id="primary-name">Pulse Laser</b></div>
+          <div class="weapon-meta"><span class="weapon-tag">PRIMARY</span><b id="primary-name">Pulse Laser</b><span class="wlevel" id="primary-level">LV 1</span></div>
         </div>
         <div class="weapon-sep"></div>
         <div class="weapon-row">
           <div class="weapon-main">
             <span class="weapon-tag">SECONDARY</span>
             <b id="secondary-name">Concussion</b>
-            <div class="weapon-sep-dots" id="secondary-slots"><span data-w="0" class="wslot active"></span><span data-w="1" class="wslot"></span></div>
+            <span class="wlevel" id="secondary-level">LV 1</span>
+            <div class="weapon-sep-dots" id="secondary-slots"><span data-w="0" class="wslot active"></span><span data-w="1" class="wslot"></span><span data-w="2" class="wslot"></span><span data-w="3" class="wslot"></span></div>
           </div>
           <div class="ammo-block"><span id="ammo-label">CONC</span><strong id="ammo-value">8</strong></div>
         </div>
         <div class="weapon-sep"></div>
-        <div class="weapon-foot"><span>FLARES <b>[F]</b></span><strong id="flare-value">4</strong><span class="dim">1-3 / X / F / TAB</span></div>
+        <div class="weapon-foot"><span>FLARES <b>[F]</b></span><strong id="flare-value">4</strong><span class="dim">1-4 / X / F / TAB</span></div>
       </div>
     </div>
 
@@ -825,6 +840,19 @@
       <canvas id="map-canvas" width="1520" height="1040"></canvas>
     </div>
   </section>
+
+  <!-- ================================================================ -->
+  <!-- FIELD UPGRADE (in-run card pick)                                 -->
+  <!-- ================================================================ -->
+  <div id="upgrade-overlay" class="modal-layer hidden">
+    <div class="modal-card upgrade-card">
+      <div class="modal-kicker">FIELD UPGRADE</div>
+      <h2 id="upgrade-title">CHOOSE AN UPGRADE</h2>
+      <p class="modal-sub" id="upgrade-sub">Pick one card. It lasts for this run.</p>
+      <div id="upgrade-cards" class="upgrade-cards"></div>
+      <p class="hint" id="upgrade-hint">Press 1, 2 or 3 to choose. The fight goes on while you pick.</p>
+    </div>
+  </div>
 
   <!-- ================================================================ -->
   <!-- PAUSE / SETTINGS                                                 -->
@@ -890,9 +918,9 @@
       <details class="settings-details">
         <summary>CONTROLS &amp; KEYBINDS</summary>
         <div id="keybind-list" class="keybind-grid"></div>
-        <p class="hint">Click a binding, then press a key to remap it. Esc cancels. Arrow keys look and digits 1-3 select primaries; mouse buttons and gamepad sticks keep their standard layout.</p>
+        <p class="hint">Click a binding, then press a key to remap it. Esc cancels. Arrow keys look and digits 1-4 select primaries; mouse buttons and gamepad sticks keep their standard layout.</p>
       </details>
-      <div class="pause-keys"><span><kbd>WASD</kbd> thrust / strafe</span><span><kbd>Space</kbd><kbd>C</kbd> up / down</span><span><kbd>Q</kbd><kbd>E</kbd> roll</span><span><kbd>Shift</kbd> boost</span><span><kbd>LMB</kbd><kbd>RMB</kbd> fire</span><span><kbd>R</kbd> revive ally</span><span><kbd>V</kbd> ping</span><span><kbd>Z</kbd><kbd>G</kbd><kbd>H</kbd><kbd>J</kbd> radio</span><span><kbd>Tab</kbd> map</span><span>Gamepad supported</span></div>
+      <div class="pause-keys"><span><kbd>WASD</kbd> thrust / strafe</span><span><kbd>Space</kbd><kbd>C</kbd> up / down</span><span><kbd>Q</kbd><kbd>E</kbd> roll</span><span><kbd>Shift</kbd> boost</span><span><kbd>LMB</kbd><kbd>RMB</kbd> fire</span><span><kbd>1</kbd>–<kbd>4</kbd> primaries</span><span><kbd>R</kbd> revive ally</span><span><kbd>V</kbd> ping</span><span><kbd>Z</kbd><kbd>G</kbd><kbd>H</kbd><kbd>J</kbd> radio</span><span><kbd>Tab</kbd> map</span><span>Gamepad supported</span></div>
     </div>
   </div>
 

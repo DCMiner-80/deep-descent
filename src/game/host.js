@@ -2,18 +2,19 @@
 // join order in the room) runs this and broadcasts compact snapshots. If that peer
 // drops, the next peer adopts the latest snapshot and continues the same simulation.
 import * as THREE from 'three';
-import { BOT_TYPES } from '../shared/config.js';
+import { BOT_TYPES, SURVIVAL } from '../shared/config.js';
 import { BOSS, DRILL_SECONDS } from '../shared/features.js';
 import {
   BOT_MARGIN, makeCollisionBoxes, insideBoxes, cellAtPoint, findCellPath,
-  cellPathToWaypoints, segmentInsideCells, makeRng,
+  cellPathToWaypoints, segmentInsideCells, makeRng, isPveMode,
 } from './level.js';
 
 const TAU = Math.PI * 2;
-const SHOT_STYLE = { drone: 0, wasp: 1, driller: 2, sentry: 0, bomber: 3, warden: 4 };
+const SHOT_STYLE = { drone: 0, wasp: 1, driller: 2, sentry: 0, bomber: 3, warden: 4, stinger: 1, bulwark: 2, seeder: 5 };
 const RELAY_SHIELD_SCALE = 0.35;
 const _eye = new THREE.Vector3(), _tar = new THREE.Vector3(), _up = new THREE.Vector3(), _mat = new THREE.Matrix4(), _quat = new THREE.Quaternion();
 
+const r1 = (v) => Math.round(v * 10) / 10;
 const r2 = (v) => Math.round(v * 100) / 100;
 const r3 = (v) => Math.round(v * 1000) / 1000;
 export const dist3 = (a, b) => Math.hypot(a[0] - b[0], a[1] - b[1], a[2] - b[2]);
@@ -28,6 +29,20 @@ function quatLookAt(from, to, out) {
   _quat.setFromRotationMatrix(_mat);
   out[0] = _quat.x; out[1] = _quat.y; out[2] = _quat.z; out[3] = _quat.w;
   return out;
+}
+
+// True when the attacker sits in the robot's forward cone (same -Z facing quatLookAt uses).
+export function isFrontalHit(bot, attackerPos) {
+  if (!bot || !attackerPos) return false;
+  const q = bot.quat || [0, 0, 0, 1];
+  const x = q[0], y = q[1], z = q[2], w = q[3];
+  const fx = -(2 * (x * z + w * y));
+  const fy = -(2 * (y * z - w * x));
+  const fz = -(1 - 2 * (x * x + y * y));
+  const dx = attackerPos[0] - bot.pos[0], dy = attackerPos[1] - bot.pos[1], dz = attackerPos[2] - bot.pos[2];
+  const len = Math.hypot(dx, dy, dz);
+  if (len < 1e-6) return false;
+  return (fx * dx + fy * dy + fz * dz) / len > 0.35;
 }
 
 export class HostSim {
@@ -59,21 +74,32 @@ export class HostSim {
     this.newEnemyShots = [];
     this.pendingEvents = [];
     this.bots = world.bots.map((def) => this.makeBot(def));
+    // Survival waves and the optional intel core. Non-host peers receive these through meta().
+    this.wave = 0;
+    this.survived = 0;
+    this.waveActive = false;
+    this.waveTimer = SURVIVAL.firstDelay;
+    this.waveCount = world.survival?.waves || SURVIVAL.waves;
+    this.survivalWon = false;
+    this.survivalLost = false;
+    this.intelCollected = !world.intel;
     // Only hostile robots count toward the live enemy total; wingmen are allies.
-    this.aliveCount = this.bots.filter((b) => !b.ally).length;
+    this.aliveCount = this.bots.filter((b) => !b.ally && b.alive).length;
   }
 
   makeBot(def) {
     const bt = BOT_TYPES[def.kind];
-    const modeScale = this.world.mode === 'coop' ? 1 : 0.88;
+    const modeScale = isPveMode(this.world.mode) ? 1 : 0.88;
     const boss = !!def.boss;
     const ally = !!def.ally;
+    const wave = !!def.wave;
+    const dormant = !!def.dormant;
     const bot = {
       id: def.id, def, kind: def.kind, home: [...def.home], pos: [...def.home],
-      quat: [0, 0, 0, 1], hp: def.maxHp, maxHp: def.maxHp, alive: true,
+      quat: [0, 0, 0, 1], hp: def.maxHp, maxHp: def.maxHp, alive: !dormant,
       radius: boss ? BOSS.radius : bt.radius,
       speed: ally ? 20 : bt.speed * this.diff.speed * modeScale * (boss ? BOSS.speedMult : 1),
-      boss, ally, bossPhase: 0, target: null,
+      boss, ally, wave, dormant, mineTick: 0, bossPhase: 0, target: null,
       path: [], pathIdx: 0, think: this.rng() * 0.7, fireCd: 0.6 + this.rng() * 1.2,
       strafeSign: this.rng() < 0.5 ? -1 : 1, strafeTimer: 1.5 + this.rng() * 2.8,
       phase: this.rng() * TAU, respawnAt: 0, flash: 0, los: false, dist: 999, aggroUntil: 0,
@@ -99,9 +125,14 @@ export class HostSim {
       this.escapeActive ? Math.max(0, Math.ceil(this.escapeRemaining)) : -1,
       [...this.escaped].join('|'),
       this.relays.map((r) => Math.round(r.hp)).join(','),
-      this.world.mode === 'coop' ? -1 : Math.max(0, Math.ceil(this.roundRemaining)),
+      isPveMode(this.world.mode) ? -1 : Math.max(0, Math.ceil(this.roundRemaining)),
       this.blackboxCollected ? 1 : 0,
       this.objective === 'drill' ? Math.round(this.drillProgress) : -1,
+      this.wave,
+      this.survived,
+      this.waveActive ? 1 : 0,
+      this.intelCollected ? 1 : 0,
+      Math.ceil(Math.max(0, this.waveTimer)),
     ];
   }
 
@@ -162,7 +193,7 @@ export class HostSim {
         r.hp = hp; r.alive = hp > 0;
       });
     }
-    if (meta.length > 4 && this.world.mode !== 'coop' && Number.isFinite(Number(meta[4]))) {
+    if (meta.length > 4 && !isPveMode(this.world.mode) && Number.isFinite(Number(meta[4]))) {
       this.roundRemaining = Math.max(0, Number(meta[4]));
       if (this.roundRemaining <= 0) this.roundExpired = true;
     }
@@ -174,13 +205,30 @@ export class HostSim {
       this.drillProgress = p;
       this.drillDone = p >= 100;
     }
+    if (meta.length > 10) {
+      this.wave = Math.max(0, Math.floor(Number(meta[7]) || 0));
+      this.survived = Math.max(0, Math.floor(Number(meta[8]) || 0));
+      this.waveActive = !!Number(meta[9]);
+      this.intelCollected = !!Number(meta[10]);
+      if (meta.length > 11 && Number.isFinite(Number(meta[11]))) this.waveTimer = Math.max(0, Number(meta[11]));
+      if (this.world.mode === 'survival') {
+        if (this.reactorHp <= 0) this.survivalLost = true;
+        this.survivalWon = this.survivalWon || (this.waveCount > 0 && this.survived >= this.waveCount && !this.waveActive);
+      }
+    }
   }
 
   applyHit(botId, dmg, byPid, now) {
     const b = this.bots[botId];
     if (!b || !b.alive || b.ally) return [];
-    const amount = Math.max(0, Math.min(200, Number(dmg) || 0));
+    const bt = BOT_TYPES[b.kind];
+    let amount = Math.max(0, Math.min(200, Number(dmg) || 0));
     if (!amount) return [];
+    // Bulwark: a frontal shield turns aside most damage from the front. Flank it.
+    if (bt?.frontalArmor && byPid && byPid !== 'ally') {
+      const attacker = this.players.get(byPid);
+      if (attacker && attacker.p && isFrontalHit(b, attacker.p)) amount *= bt.frontalArmor;
+    }
     b.hp = Math.max(0, b.hp - amount);
     b.flash = 1;
     if (byPid) b.aggroUntil = now + 22000;
@@ -194,18 +242,17 @@ export class HostSim {
     }
     if (b.hp <= 0) {
       b.alive = false;
-      this.aliveCount = Math.max(0, this.aliveCount - 1);
       if (b.boss) {
         b.respawnAt = 0;
         this.bossDefeated = true;
         this.pendingEvents.push(['boss_down', byPid || '', botId]);
-      } else if (this.world.mode === 'coop') {
+      } else if (isPveMode(this.world.mode) && !b.wave) {
         const delay = 26 + this.rng() * 16;
         b.respawnAt = now + delay * 1000;
       } else b.respawnAt = 0;
-      const bt = BOT_TYPES[b.kind];
       const score = b.boss ? BOSS.score : bt.score;
       this.pendingEvents.push(['r_kill', botId, byPid, b.kind, score, Math.round(b.pos[0]), Math.round(b.pos[1]), Math.round(b.pos[2])]);
+      this.recountAlive();
     }
     return this.pendingEvents.splice(0);
   }
@@ -217,7 +264,15 @@ export class HostSim {
     return this.pendingEvents.splice(0);
   }
 
+  applyIntelCollect(byPid) {
+    if (this.intelCollected || !this.world.intel) return [];
+    this.intelCollected = true;
+    this.pendingEvents.push(['intel', byPid || '']);
+    return this.pendingEvents.splice(0);
+  }
+
   applyReactorHit(dmg, now) {
+    if (this.world.mode === 'survival') return [];
     if (this.reactorHp <= 0) return [];
     if (this.reactorSealed()) {
       this.pendingEvents.push(['reactor_sealed', this.objective]);
@@ -262,7 +317,7 @@ export class HostSim {
   update(dt, players, now) {
     this.players = players;
     this.time += dt;
-    if (this.world.mode !== 'coop' && this.roundRemaining > 0 && !this.roundExpired) {
+    if (!isPveMode(this.world.mode) && this.roundRemaining > 0 && !this.roundExpired) {
       this.roundRemaining = Math.max(0, this.roundRemaining - dt);
       if (this.roundRemaining <= 0) this.roundExpired = true;
     }
@@ -286,10 +341,10 @@ export class HostSim {
         }
       }
     }
-    let alive = this.aliveCount;
+    if (this.world.mode === 'survival') this.updateSurvival(dt);
     for (const b of this.bots) {
       if (!b.alive) {
-        if (this.world.mode === 'coop' && !b.boss && b.respawnAt && now >= b.respawnAt) {
+        if (this.world.mode === 'coop' && !b.boss && !b.wave && b.respawnAt && now >= b.respawnAt) {
           let nearest = Infinity;
           for (const pl of players.values()) {
             if (!pl.alive) continue;
@@ -299,7 +354,7 @@ export class HostSim {
           if (nearest > 26 || !alivePlayers) {
             b.alive = true; b.hp = b.maxHp; b.pos = [...b.home]; b.quat = [0, 0, 0, 1];
             b.path = []; b.pathIdx = 0; b.think = 0; b.fireCd = 1.4 + this.rng() * 1.2;
-            b.respawnAt = 0; b.target = null; b.flash = 0; alive++;
+            b.respawnAt = 0; b.target = null; b.flash = 0;
             this.pendingEvents.push(['r_spawn', b.id]);
           }
         }
@@ -309,8 +364,72 @@ export class HostSim {
       if (b.ally) this.updateAlly(b, dt, now);
       else this.updateBot(b, dt, now);
     }
-    this.aliveCount = alive;
+    this.recountAlive();
     return this.pendingEvents.splice(0);
+  }
+
+  recountAlive() {
+    let n = 0;
+    for (const b of this.bots) if (b.alive && !b.ally) n++;
+    this.aliveCount = n;
+    return n;
+  }
+
+  damageReactor(amount) {
+    if (this.world.mode !== 'survival' || this.survivalLost || this.reactorHp <= 0) return;
+    this.reactorHp = Math.max(0, this.reactorHp - Math.max(0, Number(amount) || 0));
+    if (this.reactorHp <= 0) {
+      this.reactorHp = 0;
+      this.survivalLost = true;
+      this.pendingEvents.push(['reactor_down']);
+    }
+  }
+
+  // Survival waves: 3..8 robots per wave, a short pause between waves, win after the last wave.
+  updateSurvival(dt) {
+    if (this.survivalWon || this.survivalLost) return;
+    const waves = this.waveCount;
+    if (!this.waveActive) {
+      if (this.wave >= waves) return;
+      this.waveTimer -= dt;
+      if (this.waveTimer <= 0) {
+        this.wave += 1;
+        this.waveActive = true;
+        const size = Math.min(SURVIVAL.maxBots, SURVIVAL.baseBots + this.wave);
+        let started = 0;
+        for (const b of this.bots) {
+          if (!b.wave) continue;
+          if (started >= size) break;
+          b.alive = true; b.hp = b.maxHp; b.pos = [...b.home]; b.quat = [0, 0, 0, 1];
+          b.path = []; b.pathIdx = 0; b.think = 0; b.target = null; b.flash = 0; b.dist = 999; b.los = false;
+          b.fireCd = 0.8 + this.rng() * 1.4; b.mineTick = 0; b.aggroUntil = 0; b.respawnAt = 0;
+          started++;
+        }
+        this.recountAlive();
+        this.pendingEvents.push(['wave_start', this.wave]);
+      }
+    } else {
+      let alive = 0;
+      for (const b of this.bots) if (b.wave && b.alive) alive++;
+      if (alive === 0) {
+        this.waveActive = false;
+        this.survived = this.wave;
+        this.pendingEvents.push(['wave_clear', this.wave]);
+        if (this.wave >= waves) {
+          this.survivalWon = true;
+          this.pendingEvents.push(['survival_win']);
+        } else {
+          this.waveTimer = SURVIVAL.intermission;
+        }
+      }
+    }
+    // Robots that reach the reactor core drain its health.
+    let drain = 0;
+    for (const b of this.bots) {
+      if (!b.alive || b.ally) continue;
+      if (dist3(b.pos, this.world.reactorPos) <= SURVIVAL.reactorRange) drain += SURVIVAL.reactorDps * dt;
+    }
+    if (drain > 0) this.damageReactor(drain);
   }
 
   // Wingman drone: hunts the nearest hostile robot and supports the crew. It cannot be hurt.
@@ -425,7 +544,7 @@ export class HostSim {
   }
 
   keepAllyOffReactor(b) {
-    if (this.world.mode !== 'coop') return;
+    if (!isPveMode(this.world.mode)) return;
     const rp = this.world.reactorPos;
     const rx = b.pos[0] - rp[0], ry = b.pos[1] - rp[1], rz = b.pos[2] - rp[2];
     const rd = Math.hypot(rx, ry, rz);
@@ -464,7 +583,15 @@ export class HostSim {
     const phaseCfg = b.boss && b.bossPhase > 0 ? BOSS.phases[b.bossPhase - 1] : null;
     const targetPid = this.chooseTarget(b, now);
     b.target = targetPid;
-    if (!targetPid) { b.los = false; return; }
+    if (!targetPid) {
+      b.los = false;
+      // In Survival, robots with no pilot nearby head for the reactor core.
+      if (this.world.mode === 'survival') {
+        if (bt.kamikaze) this.updateStingerReactor(b, bt, dt, now);
+        else this.moveBotTowardReactor(b, dt);
+      }
+      return;
+    }
     const tgt = this.players.get(targetPid);
     if (!tgt) return;
     const tp = tgt.p;
@@ -475,6 +602,42 @@ export class HostSim {
     b.los = los;
     let face = null;
     if (los || dist < 22) face = tp;
+
+    // Stinger: fast kamikaze. It follows the tunnels to the pilot, then charges when in sight.
+    if (bt.kamikaze) {
+      let mx = 0, my = 0, mz = 0;
+      const close = los || dist < 22;
+      if (close) {
+        mx = dx / dist; my = dy / dist; mz = dz / dist;
+        b.path = []; b.pathIdx = 0; b.think = Math.max(b.think, 0.2);
+        quatLookAt(b.pos, tp, b.quat);
+      } else {
+        b.think -= dt;
+        if (b.think <= 0 || b.pathIdx >= b.path.length) {
+          b.think = 0.5 + this.rng() * 0.4;
+          const fromId = cellAtPoint(b.pos, this.cells).id;
+          const toId = cellAtPoint(tp, this.cells).id;
+          const cp = findCellPath(this.nav, fromId, toId);
+          b.path = cellPathToWaypoints(this.nav, cp, tp).slice(0, 9);
+          b.pathIdx = 0;
+        }
+        let moved = false;
+        while (b.pathIdx < b.path.length) {
+          const wp = b.path[b.pathIdx];
+          const wx = wp[0] - b.pos[0], wy = wp[1] - b.pos[1], wz = wp[2] - b.pos[2];
+          const wd = Math.hypot(wx, wy, wz);
+          if (wd < 2.7) { b.pathIdx++; continue; }
+          mx = wx / wd; my = wy / wd; mz = wz / wd; moved = true; break;
+        }
+        if (!moved) { mx = dx / dist; my = dy / dist; mz = dz / dist; }
+        quatLookAt(b.pos, [b.pos[0] + mx * 5, b.pos[1] + my * 5, b.pos[2] + mz * 5], b.quat);
+      }
+      const step = b.speed * dt;
+      if (dist > 0.01) this.moveBot(b, mx * step, my * step, mz * step);
+      // The pilot takes no kill credit for a ram: no pilot destroyed this robot.
+      if (dist <= b.radius + 3.4) this.detonateStinger(b, bt, '', now);
+      return;
+    }
 
     if (b.speed > 0) {
       b.think -= dt;
@@ -546,6 +709,71 @@ export class HostSim {
     }
   }
 
+  // Stinger with no pilot target in Survival: follow the tunnels to the reactor and detonate at the core.
+  updateStingerReactor(b, bt, dt, now) {
+    const rp = this.world.reactorPos;
+    const dist = dist3(b.pos, rp);
+    if (dist <= 12) { quatLookAt(b.pos, rp, b.quat); this.detonateStinger(b, bt, '', now); return; }
+    // moveBotTowardReactor paths through rooms and stops at 11 m, inside the 12 m fuse range.
+    this.moveBotTowardReactor(b, dt);
+  }
+
+  detonateStinger(b, bt, byPid, now) {
+    if (!b || !b.alive) return;
+    const pve = isPveMode(this.world.mode);
+    const crewDmg = pve ? (this.world.crewScale?.robotDmg || 1) : 1;
+    const modeDmg = pve ? 1 : 0.82;
+    const dmg = r1(bt.boomDmg * this.diff.dmg * modeDmg * crewDmg);
+    const x = Math.round(b.pos[0]), y = Math.round(b.pos[1]), z = Math.round(b.pos[2]);
+    b.alive = false; b.hp = 0;
+    if (this.world.mode === 'coop' && !b.wave) {
+      const delay = 26 + this.rng() * 16;
+      b.respawnAt = now + delay * 1000;
+    } else b.respawnAt = 0;
+    this.pendingEvents.push(['bot_boom', x, y, z, bt.boomRadius, dmg, b.id]);
+    this.pendingEvents.push(['r_kill', b.id, byPid || '', b.kind, bt.score, x, y, z]);
+    if (this.world.mode === 'survival' && !byPid) this.damageReactor(12);
+    this.recountAlive();
+  }
+
+  // Survival robots with no pilot nearby walk to the reactor core and stop in reach.
+  moveBotTowardReactor(b, dt) {
+    if (!(b.speed > 0)) return;
+    const rp = this.world.reactorPos;
+    const dx = rp[0] - b.pos[0], dy = rp[1] - b.pos[1], dz = rp[2] - b.pos[2];
+    const dist = Math.hypot(dx, dy, dz) || 0.001;
+    const stop = 11;
+    let mx = 0, my = 0, mz = 0;
+    b.think -= dt;
+    if (dist > stop + 2 && segmentInsideCells(b.pos, rp, this.cells, 0.28)) {
+      mx = dx / dist; my = dy / dist; mz = dz / dist;
+      b.path = []; b.pathIdx = 0; b.think = Math.max(b.think, 0.2);
+    } else {
+      if (b.think <= 0 || b.pathIdx >= b.path.length) {
+        b.think = 0.7 + this.rng() * 0.55;
+        const fromId = cellAtPoint(b.pos, this.cells).id;
+        const toId = cellAtPoint(rp, this.cells).id;
+        const cp = findCellPath(this.nav, fromId, toId);
+        b.path = cellPathToWaypoints(this.nav, cp, rp).slice(0, 9);
+        b.pathIdx = 0;
+      }
+      let moved = false;
+      while (b.pathIdx < b.path.length) {
+        const wp = b.path[b.pathIdx];
+        const wx = wp[0] - b.pos[0], wy = wp[1] - b.pos[1], wz = wp[2] - b.pos[2];
+        const wd = Math.hypot(wx, wy, wz);
+        if (wd < 2.7) { b.pathIdx++; continue; }
+        mx = wx / wd; my = wy / wd; mz = wz / wd; moved = true; break;
+      }
+      if (!moved) { mx = dx / dist; my = dy / dist; mz = dz / dist; }
+    }
+    if (dist > stop) {
+      const step = b.speed * dt * (dist > stop + 4 ? 1 : Math.max(0.25, (dist - stop) / 4));
+      this.moveBot(b, mx * step, my * step, mz * step);
+    }
+    quatLookAt(b.pos, rp, b.quat);
+  }
+
   moveBot(b, sx, sy, sz) {
     const p = b.pos;
     if (insideBoxes(this.boxes, p[0] + sx, p[1], p[2])) p[0] += sx;
@@ -566,8 +794,9 @@ export class HostSim {
       : spread === 4 ? [-1.5, -0.5, 0.5, 1.5]
         : spread === 3 ? [-1, 0, 1] : spread === 2 ? [-1, 1] : [0];
     const speed = bt.shotSpeed;
-    const modeDmg = this.world.mode === 'coop' ? 1 : 0.82;
-    const crewDmg = this.world.mode === 'coop' ? (this.world.crewScale?.robotDmg || 1) : 1;
+    const pve = isPveMode(this.world.mode);
+    const modeDmg = pve ? 1 : 0.82;
+    const crewDmg = pve ? (this.world.crewScale?.robotDmg || 1) : 1;
     const dmg = Math.round(bt.dmg * this.diff.dmg * modeDmg * crewDmg * 10) / 10;
     const style = SHOT_STYLE[b.kind] ?? 0;
     for (const off of offsets) {
@@ -581,6 +810,24 @@ export class HostSim {
         r2(ox + dx * mz + rx * off * 0.5), r2(oy + dy * mz), r2(oz + dz * mz + rz * off * 0.5),
         r3(sx), r3(sy), r3(sz), dmg, speed, style,
       ]);
+    }
+    // Seeder: every third shot also lays two slow drifting orbs (style 5) to either side.
+    if (bt.minelayer) {
+      b.mineTick = (b.mineTick || 0) + 1;
+      if (b.mineTick % 3 === 0) {
+        const mz = b.radius * 0.75;
+        const orbDmg = r1(dmg * 0.6);
+        for (const side of [-1, 1]) {
+          const ang = side * 0.6;
+          const ca = Math.cos(ang), sa = Math.sin(ang);
+          let mx = dx * ca + dz * sa, my = dy * 0.4, mzz = -dx * sa + dz * ca;
+          const ml = Math.hypot(mx, my, mzz) || 1; mx /= ml; my /= ml; mzz /= ml;
+          this.newEnemyShots.push([
+            r2(ox + dx * mz), r2(oy + dy * mz), r2(oz + dz * mz),
+            r3(mx), r3(my), r3(mzz), orbDmg, 10, 5,
+          ]);
+        }
+      }
     }
     if (this.newEnemyShots.length > 120) this.newEnemyShots.splice(0, this.newEnemyShots.length - 120);
   }

@@ -771,6 +771,84 @@ export function createBotVisual(kind) {
     }
     const eyeBar = new THREE.Mesh(new THREE.BoxGeometry(1.6, 0.34, 0.2), eye(0xffd08a)); eyeBar.position.set(0, 0.25, -2.15); group.add(eyeBar);
     const eyeS = makeGlowSprite('#ff7a45', 2.8, 0.85); eyeS.position.set(0, 0.25, -2.35); group.add(eyeS);
+  } else if (kind === 'stinger') {
+    // Stinger: slim kamikaze dart with a glowing nose spike (front = -Z).
+    radius = 1.8; eyeColor = 0xffa53d;
+    const body = new THREE.Mesh(new THREE.ConeGeometry(0.82, 3.0, 6), hull);
+    body.rotation.x = -Math.PI / 2; group.add(body);
+    const band = new THREE.Mesh(new THREE.TorusGeometry(0.88, 0.14, 6, 16), emissiveMat(0xffa53d, 1));
+    band.rotation.x = Math.PI / 2; band.position.z = 0.35; group.add(band);
+    const spike = new THREE.Mesh(new THREE.ConeGeometry(0.3, 1.7, 5), steel);
+    spike.rotation.x = -Math.PI / 2; spike.position.z = -2.35; group.add(spike);
+    const spikeTip = new THREE.Mesh(new THREE.ConeGeometry(0.14, 0.75, 5), emissiveMat(0xfff0c2, 1));
+    spikeTip.rotation.x = -Math.PI / 2; spikeTip.position.z = -3.35; group.add(spikeTip);
+    for (const s of [-1, 1]) {
+      const fin = new THREE.Mesh(new THREE.BoxGeometry(0.14, 1.35, 1.25), dark);
+      fin.position.set(s * 0.95, 0, 0.85); fin.rotation.z = s * 0.32; group.add(fin);
+      const edge = new THREE.Mesh(new THREE.BoxGeometry(0.12, 0.16, 1.1), emissiveMat(0xffa53d, 1));
+      edge.position.set(s * 1.06, 0.62, 0.85); edge.rotation.z = s * 0.32; group.add(edge);
+    }
+    for (let i = 0; i < 3; i++) {
+      const a = i * TAU / 3;
+      const petal = new THREE.Mesh(new THREE.ConeGeometry(0.22, 0.9, 4), dark);
+      petal.position.set(Math.cos(a) * 0.62, Math.sin(a) * 0.62, 1.65);
+      petal.rotation.z = -a; petal.rotation.x = 0.3; group.add(petal);
+    }
+    const engine = new THREE.Mesh(new THREE.CylinderGeometry(0.42, 0.5, 0.45, 8), emissiveMat(0xfff0c2, 1));
+    engine.rotation.x = Math.PI / 2; engine.position.z = 1.7; group.add(engine);
+    const glow = makeGlowSprite('#ffb347', 3.0, 0.8); glow.position.set(0, 0, 2.05); group.add(glow);
+    const eyeS = makeGlowSprite('#ffd88a', 1.5, 0.95); eyeS.position.set(0, 0.05, -1.9); group.add(eyeS);
+  } else if (kind === 'bulwark') {
+    // Bulwark: heavy blue hull behind a glowing frontal shield plate (front = -Z).
+    radius = 2.9; eyeColor = 0x59d6ff;
+    const heavyHull = sharedMat(0x33495e, { roughness: 0.4, metalness: 0.82 });
+    const body = new THREE.Mesh(new THREE.BoxGeometry(2.4, 1.7, 3.0), heavyHull); group.add(body);
+    const back = new THREE.Mesh(new THREE.BoxGeometry(1.7, 1.15, 1.2), dark); back.position.z = 1.85; group.add(back);
+    const shieldMat = new THREE.MeshBasicMaterial({
+      color: 0x59d6ff, transparent: true, opacity: 0.42, side: THREE.DoubleSide,
+      blending: THREE.AdditiveBlending, depthWrite: false, toneMapped: false,
+    });
+    shieldMat.userData.shared = false;
+    const shield = new THREE.Mesh(new THREE.CircleGeometry(2.35, 6), shieldMat);
+    shield.position.z = -2.1; group.add(shield);
+    const rim = new THREE.Mesh(new THREE.TorusGeometry(2.3, 0.14, 6, 6), emissiveMat(0x59d6ff, 1));
+    rim.position.z = -2.1; group.add(rim);
+    const plateGlow = makeGlowSprite('#59d6ff', 5.2, 0.55); plateGlow.position.set(0, 0, -2.25); group.add(plateGlow);
+    for (const s of [-1, 1]) {
+      const pod = new THREE.Mesh(new THREE.CylinderGeometry(0.5, 0.58, 2.2, 8), steel);
+      pod.rotation.x = Math.PI / 2; pod.position.set(s * 1.55, -0.1, 0); group.add(pod);
+      const vent = new THREE.Mesh(new THREE.BoxGeometry(0.24, 0.48, 1.5), emissiveMat(0x59d6ff, 1));
+      vent.position.set(s * 1.55, 0.42, 0.1); group.add(vent);
+      const gun = new THREE.Mesh(new THREE.CylinderGeometry(0.13, 0.16, 1.3, 6), dark);
+      gun.rotation.x = Math.PI / 2; gun.position.set(s * 1.55, -0.15, -1.55); group.add(gun);
+      const engine = new THREE.Mesh(new THREE.CylinderGeometry(0.42, 0.5, 0.5, 8), emissiveMat(0x59d6ff, 1));
+      engine.rotation.x = Math.PI / 2; engine.position.set(s * 0.85, 0, 2.55); group.add(engine);
+      const engineGlow = makeGlowSprite('#7fe3ff', 2.8, 0.7); engineGlow.position.set(s * 0.85, 0, 2.95); group.add(engineGlow);
+    }
+    const eyeS = makeGlowSprite('#b9f0ff', 2.2, 0.95); eyeS.position.set(0, 0.15, -1.75); group.add(eyeS);
+  } else if (kind === 'seeder') {
+    // Seeder: green mine-layer pod ringed with glowing globes.
+    radius = 2.6; eyeColor = 0x9dff6a;
+    const body = new THREE.Mesh(new THREE.CylinderGeometry(1.2, 1.4, 2.6, 8), hull);
+    body.rotation.x = Math.PI / 2; group.add(body);
+    const nose = new THREE.Mesh(new THREE.ConeGeometry(1.2, 1.2, 8), dark);
+    nose.rotation.x = -Math.PI / 2; nose.position.z = -1.8; group.add(nose);
+    const tail = new THREE.Mesh(new THREE.CylinderGeometry(0.95, 1.25, 0.9, 8), dark);
+    tail.rotation.x = Math.PI / 2; tail.position.z = 1.65; group.add(tail);
+    const band = new THREE.Mesh(new THREE.TorusGeometry(1.36, 0.16, 6, 20), emissiveMat(0x9dff6a, 1));
+    band.rotation.x = Math.PI / 2; group.add(band);
+    for (let i = 0; i < 4; i++) {
+      const a = i * TAU / 4 + Math.PI / 4;
+      const globe = new THREE.Mesh(new THREE.SphereGeometry(0.42, 10, 8), emissiveMat(0x9dff6a, 1, { transparent: true, opacity: 0.9 }));
+      globe.position.set(Math.cos(a) * 1.65, Math.sin(a) * 1.05, 0.5); group.add(globe);
+      const globeGlow = makeGlowSprite('#9dff6a', 2.0, 0.8); globeGlow.position.copy(globe.position); group.add(globeGlow);
+      const strut = new THREE.Mesh(new THREE.BoxGeometry(0.16, 0.16, 1.3), steel);
+      strut.position.set(Math.cos(a) * 1.35, Math.sin(a) * 0.85, 0.9); group.add(strut);
+    }
+    const dispenser = new THREE.Mesh(new THREE.CylinderGeometry(0.36, 0.46, 0.9, 8), steel);
+    dispenser.rotation.x = Math.PI / 2; dispenser.position.z = 2.2; group.add(dispenser);
+    const eyeS = makeGlowSprite('#d9ffb8', 1.7, 0.9); eyeS.position.set(0, 0.1, -2.15); group.add(eyeS);
+    const glow = makeGlowSprite('#9dff6a', 3.0, 0.5); glow.position.set(0, 0, 0.4); group.add(glow);
   } else {
     // warden
     radius = 2.8; eyeColor = 0xff2f8f;
@@ -986,6 +1064,38 @@ export function createPickupVisual(type) {
     ring.scale.setScalar(1.35);
     glow.scale.setScalar(1.25);
   }
+  return group;
+}
+
+// Optional bonus objective: a floating intel data core. Centered at the origin.
+export function createIntelVisual() {
+  const group = new THREE.Group();
+  const coreMat = new THREE.MeshBasicMaterial({ color: 0xffd36b, toneMapped: false });
+  coreMat.userData.shared = false;
+  const core = new THREE.Mesh(new THREE.OctahedronGeometry(0.95, 0), coreMat);
+  core.scale.set(0.85, 1.35, 0.85); group.add(core);
+  const shellMat = new THREE.MeshBasicMaterial({ color: 0x58f0d5, wireframe: true, transparent: true, opacity: 0.6, toneMapped: false });
+  shellMat.userData.shared = false;
+  const shell = new THREE.Mesh(new THREE.IcosahedronGeometry(1.3, 1), shellMat);
+  group.add(shell);
+  const ringMat = new THREE.MeshBasicMaterial({ color: 0x58f0d5, toneMapped: false });
+  ringMat.userData.shared = false;
+  const ring = new THREE.Mesh(new THREE.TorusGeometry(1.85, 0.11, 8, 36), ringMat);
+  ring.rotation.set(Math.PI / 2.4, 0.4, 0); group.add(ring);
+  const ring2 = new THREE.Mesh(new THREE.TorusGeometry(1.45, 0.07, 6, 28), ringMat);
+  ring2.rotation.set(-Math.PI / 3, 0, 0.6); group.add(ring2);
+  const glow = makeGlowSprite('#ffd36b', 6.8, 0.75); group.add(glow);
+  const halo = makeGlowSprite('#58f0d5', 4.2, 0.5); group.add(halo);
+  const beacons = [];
+  for (let i = 0; i < 3; i++) {
+    const a = i * TAU / 3;
+    const bitMat = new THREE.MeshBasicMaterial({ color: 0x58f0d5, toneMapped: false });
+    bitMat.userData.shared = false;
+    const bit = new THREE.Mesh(new THREE.OctahedronGeometry(0.18, 0), bitMat);
+    bit.position.set(Math.cos(a) * 2.15, Math.sin(a) * 0.5, Math.sin(a) * 2.15);
+    group.add(bit); beacons.push(bit);
+  }
+  group.userData = { core, coreMat, shell, ring, ring2, glow, halo, beacons, radius: 4.5, kind: 'intel' };
   return group;
 }
 

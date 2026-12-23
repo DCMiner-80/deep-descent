@@ -177,6 +177,44 @@ export class Effects {
   createPlayerShotVisual(w) {
     const { core, spec } = this.shotMaterial(w);
     const g = new THREE.Group();
+    if (w === 5) {
+      // Railgun: long bright cyan slug with a soft halo and hot tips.
+      const slug = new THREE.Mesh(this._getRailGeo(1), core);
+      slug.rotation.x = Math.PI / 2; g.add(slug);
+      const halo = new THREE.Mesh(this._getRailGeo(1.45), this._getRailHaloMat());
+      halo.rotation.x = Math.PI / 2; g.add(halo);
+      const trail = makeGlowSprite(cssColor(spec.color), 3.6, 0.9); trail.position.z = 0.9; g.add(trail);
+      const tip = makeGlowSprite('#e8fcff', 2.2, 0.95); tip.position.z = -1.2; g.add(tip);
+      return g;
+    }
+    if (w === 6) {
+      // Proximity mine: orange-red orb with rings and four fins.
+      const orb = new THREE.Mesh(this._getSphere(0.7), core);
+      g.add(orb);
+      const ringA = new THREE.Mesh(this._getMineRingGeo(), core);
+      ringA.rotation.x = Math.PI / 2; g.add(ringA);
+      const ringB = new THREE.Mesh(this._getMineRingGeo(), core);
+      ringB.rotation.y = Math.PI / 2; g.add(ringB);
+      for (let i = 0; i < 4; i++) {
+        const a = i * Math.PI / 2 + Math.PI / 4;
+        const fin = new THREE.Mesh(this._getMineFinGeo(), this._getMissileMat());
+        fin.position.set(Math.cos(a) * 0.92, Math.sin(a) * 0.92, 0);
+        fin.rotation.z = a; g.add(fin);
+      }
+      const glow = makeGlowSprite(cssColor(spec.color), 4.6, 0.85);
+      g.add(glow);
+      return g;
+    }
+    if (w === 7) {
+      // Swarm pod: compact pink homing micro-missile.
+      const tip = new THREE.Mesh(this._getSphere(0.2), core);
+      tip.position.z = -0.42; g.add(tip);
+      const bodyM = new THREE.Mesh(this._getMissileGeo(), this._getMissileMat());
+      bodyM.rotation.x = -Math.PI / 2; bodyM.position.z = 0.25; bodyM.scale.set(0.72, 0.72, 0.72); g.add(bodyM);
+      const glow = makeGlowSprite(cssColor(spec.color), 2.4, 0.9);
+      glow.position.z = 0.25; g.add(glow);
+      return g;
+    }
     const isMissile = w >= 3;
     const isPlasma = w === 2;
     const rad = isMissile ? 0.3 : isPlasma ? 0.5 : 0.22;
@@ -192,6 +230,32 @@ export class Effects {
     glow.position.z = 0.2;
     g.add(glow);
     return g;
+  }
+
+  _getMineRingGeo() {
+    if (!this._mineRingGeo) this._mineRingGeo = new THREE.TorusGeometry(0.95, 0.1, 6, 20);
+    return this._mineRingGeo;
+  }
+
+  _getMineFinGeo() {
+    if (!this._mineFinGeo) this._mineFinGeo = new THREE.BoxGeometry(0.5, 0.12, 0.36);
+    return this._mineFinGeo;
+  }
+
+  _getRailGeo(scale = 1) {
+    if (!this._railGeos) this._railGeos = new Map();
+    if (!this._railGeos.has(scale)) this._railGeos.set(scale, new THREE.CylinderGeometry(0.09 * scale, 0.05 * scale, 3.8, 6));
+    return this._railGeos.get(scale);
+  }
+
+  _getRailHaloMat() {
+    if (!this._railHaloMat) {
+      this._railHaloMat = new THREE.MeshBasicMaterial({
+        color: 0xdff9ff, transparent: true, opacity: 0.35, blending: THREE.AdditiveBlending, depthWrite: false, toneMapped: false,
+      });
+      this._railHaloMat.userData.shared = true;
+    }
+    return this._railHaloMat;
   }
 
   _getSphere(rad) {
@@ -221,6 +285,7 @@ export class Effects {
       { c: '#b58cff', size: 2.1, rad: 0.26 },
       { c: '#ff9a3d', size: 2.6, rad: 0.34 },
       { c: '#ff5fb2', size: 2.3, rad: 0.28 },
+      { c: '#9dff6a', size: 3.1, rad: 0.42 },
     ];
     const s = styles[style] || styles[0];
     const g = new THREE.Group();

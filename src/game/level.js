@@ -1,11 +1,14 @@
 // Hand-built mine layouts plus deterministic helpers used by every peer.
 import {
   BOT_TYPES, DIFFICULTIES, ESCAPE_SECONDS, SHIP_MAX_ENERGY, SHIP_MAX_SHIELD, WEAPONS,
-  KILL_LIMIT, KILL_LIMIT_MIN, KILL_LIMIT_MAX, MAX_BOTS, MAX_WINGMEN,
+  KILL_LIMIT, KILL_LIMIT_MIN, KILL_LIMIT_MAX, MAX_BOTS, MAX_WINGMEN, SURVIVAL,
 } from '../shared/config.js';
 import {
-  OBJECTIVE_IDS, BOSS, HAZARD_TYPES, DRILL_SECONDS, BLACKBOX_RADIUS, normalizeModifier, crewScale,
+  OBJECTIVE_IDS, BOSS, HAZARD_TYPES, DRILL_SECONDS, BLACKBOX_RADIUS, INTEL, normalizeModifier, crewScale,
 } from '../shared/features.js';
+
+// PvE modes share crew scaling, robot respawns and the optional intel objective.
+export function isPveMode(mode) { return mode === 'coop' || mode === 'survival'; }
 
 // ---------------------------------------------------------------------------
 // Abyss Mine (classic 17-room expedition)
@@ -155,6 +158,9 @@ const BOT_SPAWNS = [
   ['shaft', 'wasp', 0, 0, 0],
   ['machine', 'wasp', -12, 6, -10],
   ['machine', 'drone', 12, -5, -8],
+  ['machine', 'seeder', -11, 6, 12],
+  ['gallery', 'bulwark', 12, -5, -11],
+  ['pump', 'stinger', -12, 5, 9],
   ['pump', 'driller', 13, 2, 11],
   ['pump', 'wasp', -9, -7, -11],
   ['pump', 'sentry', 16, 7, 1],
@@ -218,6 +224,7 @@ const MAP_DEFS = {
       ['hub', 'drone', -12, 6, 10], ['hub', 'wasp', 10, -7, -12], ['vault', 'driller', 8, 4, 10],
       ['dock', 'wasp', -8, 5, -10], ['gallery', 'drone', 8, 4, 10], ['vault', 'warden', -10, -5, -9],
       ['hub', 'bomber', 12, 7, -6],
+      ['hub', 'stinger', 12, 6, 12], ['dock', 'bulwark', 8, 4, -10], ['dock', 'seeder', -8, -4, 10],
     ],
   },
   circuit: {
@@ -245,6 +252,7 @@ const MAP_DEFS = {
     botSpawns: [
       ['hub', 'drone', -10, 6, -10], ['hub', 'wasp', 10, -6, 10], ['north', 'sentry', 0, 3, -6],
       ['south', 'driller', 0, -4, 4], ['east', 'warden', -6, 4, 8], ['hub', 'bomber', 8, 6, 14],
+      ['north', 'stinger', 6, 5, 6], ['south', 'seeder', 6, 4, -8],
     ],
   },
   trench: {
@@ -278,9 +286,11 @@ const MAP_DEFS = {
     ],
     botSpawns: [
       ['hub', 'drone', -12, 6, 12], ['hub', 'wasp', 12, -6, -12], ['hub', 'driller', 6, 4, 2],
+      ['hub', 'stinger', -12, 5, -12],
       ['vault', 'wasp', -10, 4, 12], ['vault', 'sentry', 14, 8, -10], ['vault', 'warden', 4, -6, -10],
+      ['vault', 'bulwark', -12, 6, -12],
       ['works', 'drone', 10, -5, -8], ['works', 'bomber', -10, 4, 10],
-      ['glass', 'wasp', 8, 6, -8], ['glass', 'driller', -10, -4, 8],
+      ['glass', 'wasp', 8, 6, -8], ['glass', 'driller', -10, -4, 8], ['glass', 'seeder', 12, 6, 12],
       ['reactor', 'warden', 12, 6, 12], ['reactor', 'sentry', 12, 8, -12],
     ],
   },
@@ -320,9 +330,10 @@ const MAP_DEFS = {
     botSpawns: [
       ['run', 'wasp', 0, 1, -2],
       ['hall', 'drone', -12, 6, 12], ['hall', 'driller', 8, 5, -10], ['hall', 'wasp', -6, -9, 14],
-      ['vault', 'wasp', 10, -5, -10], ['vault', 'sentry', -10, 6, 12],
+      ['hall', 'bulwark', 12, -6, 10],
+      ['vault', 'wasp', 10, -5, -10], ['vault', 'sentry', -10, 6, 12], ['vault', 'stinger', 10, 6, 10],
       ['works', 'drone', 10, -6, 8], ['works', 'bomber', -10, 4, 10],
-      ['glass', 'wasp', 10, 6, -8], ['glass', 'driller', -10, -5, 8],
+      ['glass', 'wasp', 10, 6, -8], ['glass', 'driller', -10, -5, 8], ['glass', 'seeder', -12, 6, -12],
       ['ante', 'warden', -10, 6, 10],
       ['reactor', 'warden', 12, 6, 12], ['reactor', 'sentry', 12, 8, -12],
     ],
@@ -569,12 +580,13 @@ export function createWorld(seed, mode = 'coop', difficulty = 'pilot', options =
     });
   }
 
-  // Match modifier (one per run) and crew-size scaling for Mine Run.
+  // Match modifier (one per run) and crew-size scaling for PvE modes (Mine Run and Survival).
   const modifier = normalizeModifier(rules.modifier, mode);
-  const scale = mode === 'coop' ? crewScale(rules.crew || 1) : crewScale(1);
-  const crewMul = mode === 'coop' ? scale : { reactor: 1, robotHp: 1, robotDmg: 1 };
+  const pve = isPveMode(mode);
+  const scale = pve ? crewScale(rules.crew || 1) : crewScale(1);
+  const crewMul = pve ? scale : { reactor: 1, robotHp: 1, robotDmg: 1 };
   const botCount = Math.max(0, Math.min(MAX_BOTS, Math.floor(Number(rules.botCount) || 0)));
-  const wingmen = mode === 'coop' ? Math.max(0, Math.min(MAX_WINGMEN, Math.floor(Number(rules.botCount) || 0))) : 0;
+  const wingmen = pve ? Math.max(0, Math.min(MAX_WINGMEN, Math.floor(Number(rules.botCount) || 0))) : 0;
   let botDefs = [];
   if (mode === 'coop') {
     botDefs = map.botSpawns.map(([cellId, kind, ox, oy, oz]) => {
@@ -586,8 +598,34 @@ export function createWorld(seed, mode = 'coop', difficulty = 'pilot', options =
         maxHp: Math.round(def.hp * diff.hp * crewMul.robotHp), optional: def.optional,
       };
     }).filter((b) => !(difficulty === 'cadet' && b.optional));
+  } else if (mode === 'survival') {
+    // Wave robots stay dormant until the host starts their wave. The first wave uses 3 of them,
+    // the final wave uses all 8. Homes stay inside rooms and clear of the reactor housing.
+    const waveKinds = ['drone', 'wasp', 'drone', 'stinger', 'wasp', 'bulwark', 'driller', 'seeder'];
+    const safeBoxes = makeCollisionBoxes(cells, 2.2);
+    const homes = [];
+    for (const base of map.arenaSpawns) {
+      let home = [base[0] + jitter(1.2), base[1] + 2.5 + jitter(0.8), base[2] + jitter(1.2)];
+      const rx = home[0] - map.reactorPos[0], ry = home[1] - map.reactorPos[1], rz = home[2] - map.reactorPos[2];
+      const rd = Math.hypot(rx, ry, rz);
+      if (rd < 13) {
+        const shift = 14 / Math.max(1, rd);
+        home = [map.reactorPos[0] + rx * shift, map.reactorPos[1] + ry * shift, map.reactorPos[2] + rz * shift];
+      }
+      if (insideBoxes(safeBoxes, home[0], home[1], home[2])) homes.push(home);
+    }
+    if (!homes.length) for (const p of map.arenaSpawns) homes.push([...p]);
+    for (let i = 0; i < SURVIVAL.maxBots; i++) {
+      const kind = waveKinds[i % waveKinds.length];
+      const home = homes[(i * 3 + 1) % homes.length];
+      botDefs.push({
+        kind, cell: cellAtPoint(home, cells).id, home: [...home],
+        maxHp: Math.round(BOT_TYPES[kind].hp * diff.hp * crewMul.robotHp),
+        optional: false, wave: true, dormant: true,
+      });
+    }
   } else if (botCount > 0) {
-    const kinds = ['drone', 'wasp', 'driller', 'sentry', 'wasp', 'drone'];
+    const kinds = ['drone', 'wasp', 'driller', 'stinger', 'bulwark', 'seeder', 'wasp', 'drone'];
     for (let i = 0; i < botCount; i++) {
       const kind = kinds[i % kinds.length];
       const base = map.arenaSpawns[(i * 3 + 2) % map.arenaSpawns.length];
@@ -611,7 +649,7 @@ export function createWorld(seed, mode = 'coop', difficulty = 'pilot', options =
     const home = [rc.c[0] - rc.h[0] * 0.42, rc.c[1] + rc.h[1] * 0.3, rc.c[2] - rc.h[2] * 0.4];
     botDefs.push({ kind: BOSS.kind, boss: true, cell: rc.id, home, maxHp: Math.round(BOT_TYPES[BOSS.kind].hp * diff.hp * BOSS.hpMult * crewMul.robotHp), optional: false });
   }
-  // Wingman drones: allied escort bots for Mine Run, launched with the crew.
+  // Wingman drones: allied escort bots for PvE modes, launched with the crew.
   if (wingmen > 0) {
     const bay = cells.find((c) => c.kind === 'start') || cells[0];
     for (let i = 0; i < wingmen; i++) {
@@ -651,6 +689,22 @@ export function createWorld(seed, mode = 'coop', difficulty = 'pilot', options =
     return { cell: sc.id, pos: [sc.c[0] + sc.h[0] * 0.45, sc.c[1] - sc.h[1] * 0.3, sc.c[2] - sc.h[2] * 0.25], radius: 30, seconds: DRILL_SECONDS };
   })() : null;
 
+  // Optional bonus objective: a hidden intel core in a side room, away from the main objective.
+  let intel = null;
+  if (pve) {
+    const intelKinds = ['vault', 'storeroom', 'pump', 'gallery', 'armory', 'workshop'];
+    const candidates = cells.filter((c) => intelKinds.includes(c.kind) && c.id !== reactorCell.id && (!blackbox || c.id !== blackbox.cell));
+    if (candidates.length) {
+      const intelRng = makeRng((seed ^ 0x1a7e1) >>> 0);
+      const pick = candidates[Math.min(candidates.length - 1, Math.floor(intelRng() * candidates.length))];
+      intel = {
+        cell: pick.id,
+        pos: [pick.c[0] + pick.h[0] * 0.3, pick.c[1] + pick.h[1] * 0.15, pick.c[2] - pick.h[2] * 0.3],
+        radius: INTEL.radius,
+      };
+    }
+  }
+
   // Environmental hazards are deterministic per seed and cell layout.
   // Hazard surge doubles how many zones are placed.
   const hazards = [];
@@ -679,8 +733,8 @@ export function createWorld(seed, mode = 'coop', difficulty = 'pilot', options =
     cell: c.id, pos: [...c.c], color: LIGHT_COLORS[c.kind] || 0x88bbff,
   }));
 
-  const killLimit = mode === 'coop' ? 0 : Math.max(KILL_LIMIT_MIN, Math.min(KILL_LIMIT_MAX, Math.floor(Number(rules.killLimit) || KILL_LIMIT)));
-  const roundMinutes = mode === 'coop' ? 0 : Math.max(0, Math.min(30, Math.floor(rules.roundMinutes === undefined ? 6 : Number(rules.roundMinutes) || 0)));
+  const killLimit = pve ? 0 : Math.max(KILL_LIMIT_MIN, Math.min(KILL_LIMIT_MAX, Math.floor(Number(rules.killLimit) || KILL_LIMIT)));
+  const roundMinutes = pve ? 0 : Math.max(0, Math.min(30, Math.floor(rules.roundMinutes === undefined ? 6 : Number(rules.roundMinutes) || 0)));
 
   return {
     seed, mode, difficulty, mapId: map.id, mapName: map.name, cells, cellById, nav, pickups, bots: botDefs,
@@ -689,12 +743,15 @@ export function createWorld(seed, mode = 'coop', difficulty = 'pilot', options =
     reactorPos: [...map.reactorPos], reactorCellId: map.reactorCell,
     exitPos: [...map.exitPos], exitCellId: map.exitCell,
     relays, relaysEnabled,
-    objective, bossEnabled, hazardsEnabled, hazards, blackbox, drill,
+    objective, bossEnabled, hazardsEnabled, hazards, blackbox, drill, intel,
     modifier, maxShield: modifier === 'shield' ? 55 : SHIP_MAX_SHIELD,
     hazardDamageMult: modifier === 'hazard' ? 1.5 : 1,
     crewScale: scale, wingmen,
     escapeSeconds: modifier === 'meltdown' ? 45 : ESCAPE_SECONDS,
-    killLimit, roundSeconds: roundMinutes * 60, roundMinutes, botCount: mode === 'coop' ? 0 : botCount,
+    killLimit, roundSeconds: roundMinutes * 60, roundMinutes, botCount: pve ? 0 : botCount,
+    survival: mode === 'survival' ? {
+      waves: SURVIVAL.waves, baseBots: SURVIVAL.baseBots, intermission: SURVIVAL.intermission, firstDelay: SURVIVAL.firstDelay,
+    } : null,
     diff, startedAt: 0,
   };
 }

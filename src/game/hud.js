@@ -63,6 +63,11 @@ export function drawRadar(canvas, blips, t, pulse = 0) {
       g.lineWidth = 1.4;
       g.beginPath(); g.arc(px, py, 5, 0, Math.PI * 2); g.stroke();
       g.beginPath(); g.moveTo(px - 7, py); g.lineTo(px + 7, py); g.moveTo(px, py - 7); g.lineTo(px, py + 7); g.stroke();
+    } else if (b.kind === 'bonus') {
+      const s = 3.6 + pulse * 0.9;
+      g.lineWidth = 1.3;
+      g.beginPath(); g.moveTo(px, py - s); g.lineTo(px + s, py); g.lineTo(px, py + s); g.lineTo(px - s, py); g.closePath(); g.stroke();
+      g.globalAlpha = 0.35; g.beginPath(); g.arc(px, py, s + 2.2 + pulse * 1.6, 0, Math.PI * 2); g.stroke(); g.globalAlpha = 1;
     }
   }
   g.restore();
@@ -121,7 +126,7 @@ export function drawMap(canvas, data) {
   g.font = '700 15px Orbitron, sans-serif'; g.textAlign = 'left'; g.textBaseline = 'middle';
   g.fillText(String(data.mapName || 'MINE').toUpperCase(), 24, 30);
   g.fillStyle = 'rgba(140,200,225,0.55)'; g.font = '600 11px Rajdhani, sans-serif';
-  g.fillText('TACTICAL OVERVIEW // ' + (data.mode === 'coop' ? 'MINE RUN' : data.mode === 'team' ? 'TEAM ANARCHY' : 'ANARCHY'), 24, 46);
+  g.fillText('TACTICAL OVERVIEW // ' + (data.mode === 'coop' ? 'MINE RUN' : data.mode === 'survival' ? 'SURVIVAL' : data.mode === 'team' ? 'TEAM ANARCHY' : 'ANARCHY'), 24, 46);
   g.textAlign = 'right'; g.fillStyle = 'rgba(255,209,102,0.8)';
   g.fillText('TAB / M — CLOSE', 738, 34);
 
@@ -196,8 +201,8 @@ export function drawMap(canvas, data) {
       if (p.power) { g.beginPath(); g.arc(x, y, 3.6, 0, Math.PI * 2); g.fill(); }
       else g.fillRect(x - 1.7, y - 1.7, 3.4, 3.4);
     }
-    // reactor / exit / relays
-    if (data.mode === 'coop') {
+    // reactor / exit / relays / optional intel core
+    if (data.mode === 'coop' || data.mode === 'survival') {
       const rc = cellById[reactorCellId];
       if (rc && list.includes(rc)) {
         const [x, y] = P(reactorPos[0], reactorPos[2]);
@@ -206,6 +211,8 @@ export function drawMap(canvas, data) {
         g.fillStyle = data.reactorAlive ? '#ff5a65' : 'rgba(255,90,101,0.35)';
         g.beginPath(); g.arc(x, y, 3, 0, Math.PI * 2); g.fill();
       }
+    }
+    if (data.mode === 'coop') {
       if (data.relays) for (const r of data.relays) {
         const c = cellById[r.cell || reactorCellId];
         if (!c || !list.includes(c)) continue;
@@ -219,6 +226,16 @@ export function drawMap(canvas, data) {
         g.fillStyle = data.exitUnlocked ? '#9dff7a' : '#6a7a87';
         g.fillRect(x - 4, y - 4, 8, 8);
         g.strokeStyle = data.exitUnlocked ? '#9dff7a' : '#6a7a87'; g.lineWidth = 1.2; g.strokeRect(x - 6, y - 6, 12, 12);
+      }
+    }
+    if (data.intel) {
+      const ic = cellById[data.intel.cell];
+      if (ic && list.includes(ic)) {
+        const [x, y] = P(data.intel.pos[0], data.intel.pos[2]);
+        g.save();
+        g.strokeStyle = '#ffd24a'; g.fillStyle = 'rgba(255,210,74,0.35)'; g.lineWidth = 1.6;
+        g.beginPath(); g.moveTo(x, y - 7); g.lineTo(x + 7, y); g.lineTo(x, y + 7); g.lineTo(x - 7, y); g.closePath(); g.fill(); g.stroke();
+        g.restore();
       }
     }
     // bots
@@ -266,7 +283,7 @@ export function drawMap(canvas, data) {
         g.restore();
       }
     }
-    if (data.mode === 'coop' && data.target) {
+    if ((data.mode === 'coop' || data.mode === 'survival') && data.target) {
       const tc = cellById[data.target.cell];
       if (tc && list.includes(tc)) {
         const [x, y] = P(data.target.pos[0], data.target.pos[2]);
@@ -280,6 +297,8 @@ export function drawMap(canvas, data) {
   g.font = '600 10px Rajdhani, sans-serif'; g.textBaseline = 'middle'; g.textAlign = 'left';
   const items = [['#b9ff7d', 'YOU'], ['#42f5e6', 'CREW'], ['#ff4f5e', 'HOSTILES'], ['#ffe066', 'SUPPLY'], ['#ff4fa3', 'POWER-UP']];
   if (data.mode === 'coop') items.push(['#58e9ff', 'RELAY'], ['#ff5a65', 'REACTOR'], data.exitUnlocked ? ['#9dff7a', 'EXIT OPEN'] : ['#6a7a87', 'EXIT SEALED']);
+  if (data.mode === 'survival') items.push(['#ff5a65', 'REACTOR']);
+  if (data.intel) items.push(['#ffd24a', 'INTEL CORE']);
   let lx = 26;
   for (const [col, label] of items) {
     g.fillStyle = col; g.fillRect(lx, 497, 7, 7);
@@ -292,3 +311,65 @@ export function drawMap(canvas, data) {
 export function radarBlipsFor(data) {
   return data;
 }
+
+// Screen-edge threat overlay: red arcs show where damage came from, an orange arc and
+// label warn about an incoming homing missile. Angle 0 is up, positive is clockwise.
+export function drawThreats(canvas, state = {}) {
+  const g = canvas.getContext('2d');
+  if (!g) return;
+  const w = Math.max(1, Math.floor((typeof window !== 'undefined' && window.innerWidth) || canvas.clientWidth || 1280));
+  const h = Math.max(1, Math.floor((typeof window !== 'undefined' && window.innerHeight) || canvas.clientHeight || 720));
+  if (canvas.width !== w || canvas.height !== h) { canvas.width = w; canvas.height = h; }
+  g.clearRect(0, 0, w, h);
+  const dirs = Array.isArray(state.dirs) ? state.dirs : [];
+  const missile = state.missile || null;
+  if (!dirs.length && !missile) return;
+  const cx = w / 2, cy = h / 2;
+  const R = Math.min(w, h) * 0.36;
+  const half = 0.24;
+  for (const d of dirs) {
+    const life = clamp01(1 - (Number(d.age) || 0) / 1600);
+    if (life <= 0) continue;
+    const power = Math.max(0.4, Math.min(1.6, Number(d.power) || 1));
+    const mid = (Number(d.angle) || 0) - Math.PI / 2;
+    const a0 = mid - half, a1 = mid + half;
+    const alpha = clamp01((0.28 + 0.5 * life) * Math.min(1.25, power));
+    g.save();
+    g.lineCap = 'round';
+    g.strokeStyle = `rgba(255, 77, 90, ${alpha})`;
+    g.lineWidth = 8 + power * 5;
+    g.shadowColor = 'rgba(255, 60, 80, 0.8)';
+    g.shadowBlur = 14;
+    g.beginPath(); g.arc(cx, cy, R, a0, a1); g.stroke();
+    g.strokeStyle = `rgba(255, 190, 190, ${alpha * 0.6})`;
+    g.lineWidth = 2;
+    g.shadowBlur = 0;
+    g.beginPath(); g.arc(cx, cy, R + 9 + power * 3, a0 + 0.05, a1 - 0.05); g.stroke();
+    g.restore();
+  }
+  if (missile) {
+    const mid = (Number(missile.angle) || 0) - Math.PI / 2;
+    const pulse = clamp01(Number(missile.pulse) || 0.5);
+    const a0 = mid - 0.16, a1 = mid + 0.16;
+    g.save();
+    g.lineCap = 'round';
+    g.strokeStyle = `rgba(255, 165, 61, ${0.55 + 0.4 * pulse})`;
+    g.lineWidth = 7 + pulse * 4;
+    g.shadowColor = 'rgba(255, 140, 40, 0.9)';
+    g.shadowBlur = 16;
+    g.beginPath(); g.arc(cx, cy, R - 14, a0, a1); g.stroke();
+    g.shadowBlur = 0;
+    const lx = cx + Math.cos(mid) * (R + 30);
+    const ly = cy + Math.sin(mid) * (R + 30);
+    g.font = '700 15px Orbitron, sans-serif';
+    g.textAlign = 'center'; g.textBaseline = 'middle';
+    g.fillStyle = `rgba(255, 190, 90, ${0.75 + 0.25 * pulse})`;
+    g.fillText('MISSILE LOCK', lx, ly);
+    g.font = '600 11px Rajdhani, sans-serif';
+    g.fillStyle = 'rgba(255, 220, 160, 0.85)';
+    g.fillText(`${Math.max(0, Math.round(Number(missile.dist) || 0))}m — FLARE [F]`, lx, ly + 16);
+    g.restore();
+  }
+}
+
+function clamp01(v) { return Math.max(0, Math.min(1, v)); }

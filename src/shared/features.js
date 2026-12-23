@@ -23,24 +23,76 @@ export const SHIP_CLASSES = {
     speed: 0.86, accel: 0.88, turn: 0.86, shield: 1.35, damage: 1.12, scale: 1.12,
   },
 };
-// Primaries are weapon indexes 0..2 (pulse, spread, plasma); secondaries 3..4 (concussion, seeker).
+// Primaries are weapon indexes 0, 1, 2 and 5 (pulse, spread, plasma, railgun).
+// Secondaries are weapon indexes 3, 4, 6 and 7 (concussion, seeker, mine, swarm).
 export const LOADOUTS = {
   skirmisher: {
-    id: 'skirmisher', name: 'Skirmisher', tag: 'PULSE + SPREAD / CONCUSSION',
-    desc: 'Fast-firing pulse laser, spreadfire backup and concussion missiles.',
-    primaries: [0, 1], secondaries: [3],
+    id: 'skirmisher', name: 'Skirmisher', tag: 'PULSE + SPREAD + RAILGUN / CONCUSSION + MINE',
+    desc: 'Fast-firing pulse laser, spreadfire and a railgun, with concussion missiles and proximity mines.',
+    primaries: [0, 1, 5], secondaries: [3, 6],
   },
   breacher: {
-    id: 'breacher', name: 'Breacher', tag: 'SPREAD + PLASMA / ALL MISSILES',
-    desc: 'Heavy close-range firepower with both missile types. No pulse laser.',
-    primaries: [1, 2], secondaries: [3, 4],
+    id: 'breacher', name: 'Breacher', tag: 'SPREAD + PLASMA / CONCUSSION + SWARM',
+    desc: 'Heavy close-range firepower with concussion missiles and a swarm pod. No pulse laser.',
+    primaries: [1, 2], secondaries: [3, 7],
   },
   lancer: {
-    id: 'lancer', name: 'Lancer', tag: 'PULSE + PLASMA / SEEKER',
-    desc: 'Precise pulse and plasma cannons with homing seekers only.',
-    primaries: [0, 2], secondaries: [4],
+    id: 'lancer', name: 'Lancer', tag: 'PULSE + PLASMA + RAILGUN / SEEKER + SWARM',
+    desc: 'Precise pulse, plasma and railgun with homing seekers and a swarm pod.',
+    primaries: [0, 2, 5], secondaries: [4, 7],
   },
 };
+
+// ---------------------------------------------------------------------------
+// In-run upgrades, weapon levels and the optional intel objective
+// ---------------------------------------------------------------------------
+export const MAX_WEAPON_LEVEL = 5;
+// Cumulative weapon damage needed for level 2, 3, 4 and 5. Level 1 starts at 0.
+export const WEAPON_LEVEL_THRESHOLDS = [0, 140, 380, 760, 1300];
+export const WEAPON_LEVEL_DAMAGE_STEP = 0.15;
+export const WEAPON_LEVEL_RATE_STEP = 0.04;
+export function weaponLevelForXp(xp) {
+  const v = Math.max(0, Number(xp) || 0);
+  let level = 1;
+  for (let i = 1; i < WEAPON_LEVEL_THRESHOLDS.length; i++) if (v >= WEAPON_LEVEL_THRESHOLDS[i]) level = i + 1;
+  return Math.min(MAX_WEAPON_LEVEL, level);
+}
+export function weaponLevelMult(level) {
+  const l = Math.max(1, Math.min(MAX_WEAPON_LEVEL, Math.floor(Number(level) || 1)));
+  return 1 + WEAPON_LEVEL_DAMAGE_STEP * (l - 1);
+}
+export function weaponRateMult(level) {
+  const l = Math.max(1, Math.min(MAX_WEAPON_LEVEL, Math.floor(Number(level) || 1)));
+  return 1 + WEAPON_LEVEL_RATE_STEP * (l - 1);
+}
+
+// Upgrade cards: pick one of three after a shield relay falls, every third survival wave,
+// or every fourth PvP kill. Each card stacks up to its max.
+export const UPGRADES = {
+  damage: { id: 'damage', name: 'High-Yield Rounds', short: '+18% weapon damage', glyph: '✦', max: 4 },
+  firerate: { id: 'firerate', name: 'Rapid Cyclers', short: '+12% fire rate', glyph: '⚡', max: 3 },
+  shield: { id: 'shield', name: 'Hull Plating', short: '+25 max shield and restore 25', glyph: '⬢', max: 3 },
+  regen: { id: 'regen', name: 'Shield Regen', short: 'Repair 3 shield per second out of combat', glyph: '✚', max: 3 },
+  speed: { id: 'speed', name: 'Thruster Tune', short: '+10% flight speed', glyph: '▲', max: 3 },
+  energy: { id: 'energy', name: 'Capacitor Bank', short: '-20% weapon energy cost', glyph: '◉', max: 3 },
+  ammo: { id: 'ammo', name: 'Ordnance Rack', short: '+1 secondary ammo cap and refill', glyph: '▮', max: 3 },
+  overclock: { id: 'overclock', name: 'Weapon Overclock', short: '+1 level to every weapon', glyph: '★', max: 4 },
+};
+export const UPGRADE_IDS = Object.keys(UPGRADES);
+// Deterministic upgrade card offer: 3 distinct cards that are not maxed out yet.
+export function rollUpgrades(seed, excluded = [], count = 3) {
+  const skip = new Set(Array.isArray(excluded) ? excluded : []);
+  const pool = UPGRADE_IDS.filter((id) => !skip.has(id));
+  const rng = seededRandom(hashString(String(seed || 'upgrade')));
+  for (let i = pool.length - 1; i > 0; i--) {
+    const j = Math.floor(rng() * (i + 1));
+    [pool[i], pool[j]] = [pool[j], pool[i]];
+  }
+  return pool.slice(0, Math.max(0, Math.min(count, pool.length)));
+}
+
+// Optional bonus objective: a hidden intel core in a side room. Picking it up awards score.
+export const INTEL = { id: 'intel', name: 'Intel Core', score: 500, radius: 4.5 };
 // ---------------------------------------------------------------------------
 // Cosmetics and progression
 // ---------------------------------------------------------------------------
@@ -144,7 +196,7 @@ export function resolveSelection(selection = {}, level = MAX_LEVEL) {
 
 // XP for one logged run. Deliberately generous but bounded.
 export function runXp(run = {}) {
-  const mode = ['coop', 'anarchy', 'team'].includes(run.mode) ? run.mode : 'coop';
+  const mode = ['coop', 'anarchy', 'team', 'survival'].includes(run.mode) ? run.mode : 'coop';
   const diff = ['cadet', 'pilot', 'ace'].includes(run.difficulty) ? run.difficulty : 'pilot';
   const diffMult = { cadet: 0.85, pilot: 1, ace: 1.25 }[diff];
   const score = clampNum(Number(run.score) || 0, 0, 1e7);
@@ -153,6 +205,7 @@ export function runXp(run = {}) {
   const won = !!run.won;
   let xp = 40 + score / 25 + kills * 8 + (escaped ? 60 : 0) + (won ? 50 : 0);
   if (mode === 'coop') xp += run.outcome === 'complete' ? 80 : 20;
+  else if (mode === 'survival') xp += run.outcome === 'complete' ? 100 : 25;
   else if (won) xp += 40;
   if (Number(run.duration) > 0) xp += Math.min(40, Math.floor(Number(run.duration) / 15));
   xp = Math.round(xp * diffMult);
@@ -339,8 +392,8 @@ export function challengeProgress(challenge, runs = []) {
 export function validateRunResult(input = {}, context = {}) {
   const mode = String(input.mode || context.mode || '');
   const outcome = String(input.outcome || '');
-  if (!['coop', 'anarchy', 'team'].includes(mode)) return { ok: false, reason: 'bad_mode' };
-  const allowed = mode === 'coop' ? ['complete', 'failed'] : ['anarchy'];
+  if (!['coop', 'anarchy', 'team', 'survival'].includes(mode)) return { ok: false, reason: 'bad_mode' };
+  const allowed = mode === 'coop' || mode === 'survival' ? ['complete', 'failed'] : ['anarchy'];
   if (!allowed.includes(outcome)) return { ok: false, reason: 'bad_outcome' };
   const duration = Number(input.duration);
   if (!Number.isFinite(duration) || duration < 0 || duration > 7200) return { ok: false, reason: 'bad_duration' };
@@ -370,13 +423,18 @@ export function validateRunResult(input = {}, context = {}) {
   if (totalKills > Math.max(12, Math.ceil(duration * 1.5) + 8)) return { ok: false, reason: 'impossible_total_kills' };
   // PvP cross-check: every pilot kill comes from a pilot death in the same match.
   // Deaths can be higher (hazards, crashes), but kills can never be higher than deaths.
-  if (mode !== 'coop' && totalKills > totalDeaths) return { ok: false, reason: 'kills_exceed_deaths' };
+  if (mode !== 'coop' && mode !== 'survival' && totalKills > totalDeaths) return { ok: false, reason: 'kills_exceed_deaths' };
   if (mode === 'coop') {
     const escaped = players.filter((p) => p?.escaped).length;
     if (outcome === 'complete' && escaped < 1) return { ok: false, reason: 'complete_without_escape' };
     if (outcome === 'complete' && duration < 8) return { ok: false, reason: 'too_fast_to_escape' };
     if (outcome === 'failed' && escaped >= players.length && duration < 5) return { ok: false, reason: 'bad_outcome' };
     return { ok: true, escaped, totalKills };
+  }
+  // Survival: winning means clearing all waves. No pilot has to escape.
+  if (mode === 'survival') {
+    if (outcome === 'complete' && duration < 20) return { ok: false, reason: 'too_fast_to_escape' };
+    return { ok: true, escaped: 0, totalKills };
   }
   if (mode === 'anarchy') {
     const winner = String(input.winner || '');
@@ -490,10 +548,11 @@ export function pickOpenRoom(rooms) {
 // Build the offline progress import payload from local runs (max 30).
 // The server recomputes XP from these fields with runXp().
 export function offlineImportRuns(runs, pid = '') {
+  const modes = ['coop', 'anarchy', 'team', 'survival'];
   const out = [];
   for (const run of Array.isArray(runs) ? runs : []) {
     if (!run || typeof run !== 'object') continue;
-    const mode = ['coop', 'anarchy', 'team'].includes(run.mode) ? run.mode : '';
+    const mode = modes.includes(run.mode) ? run.mode : '';
     const src = run.importRun && typeof run.importRun === 'object' ? run.importRun : null;
     if (!mode && !src) continue;
     const me = Array.isArray(run.players) ? run.players.find((p) => p && p.pid && p.pid === pid) || {} : {};
@@ -502,18 +561,18 @@ export function offlineImportRuns(runs, pid = '') {
       score: me.score ?? run.score, kills: me.kills ?? 0, duration: run.duration,
       escaped: me.escaped, won: run.won,
     };
-    if (!['coop', 'anarchy', 'team'].includes(entry.mode)) continue;
-    const coop = entry.mode === 'coop';
+    if (!modes.includes(entry.mode)) continue;
+    const pve = entry.mode === 'coop' || entry.mode === 'survival';
     out.push({
       mode: entry.mode,
       mapId: String(entry.mapId || ''),
       difficulty: ['cadet', 'pilot', 'ace'].includes(entry.difficulty) ? entry.difficulty : 'pilot',
-      outcome: coop ? (entry.outcome === 'complete' ? 'complete' : 'failed') : 'anarchy',
+      outcome: pve ? (entry.outcome === 'complete' ? 'complete' : 'failed') : 'anarchy',
       score: clampNum(Math.floor(Number(entry.score) || 0), 0, 10000000),
       kills: clampNum(Math.floor(Number(entry.kills) || 0), 0, 999),
       duration: clampNum(Math.floor(Number(entry.duration) || 0), 0, 7200),
-      escaped: coop && !!entry.escaped,
-      won: !coop && !!entry.won,
+      escaped: entry.mode === 'coop' && !!entry.escaped,
+      won: !pve && !!entry.won,
     });
     if (out.length >= 30) break;
   }
@@ -674,7 +733,7 @@ export function validateReplayShape(replay) {
   if (!replay || typeof replay !== 'object' || Array.isArray(replay)) return { ok: false, reason: 'replay_invalid' };
   if (replay.v !== REPLAY_VERSION) return { ok: false, reason: 'replay_invalid' };
   if (!DAILY_MAPS.includes(replay.mapId)) return { ok: false, reason: 'replay_invalid' };
-  if (!['coop', 'anarchy', 'team'].includes(replay.mode)) return { ok: false, reason: 'replay_invalid' };
+  if (!['coop', 'anarchy', 'team', 'survival'].includes(replay.mode)) return { ok: false, reason: 'replay_invalid' };
   const dur = Number(replay.dur);
   if (!Number.isFinite(dur) || dur < 0 || dur > 7200) return { ok: false, reason: 'replay_invalid' };
   if (!Array.isArray(replay.players) || replay.players.length < 1 || replay.players.length > 8) return { ok: false, reason: 'replay_invalid' };

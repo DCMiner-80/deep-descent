@@ -22,6 +22,9 @@ const ROOM_KEEP_MS = 3 * 60 * 60 * 1000;
 const ONLINE_MS = 75 * 1000;
 const MAP_IDS = new Set(['abyss', 'arena', 'circuit', 'trench', 'spire']);
 
+// PvE modes (Mine Run and Survival) share wingman bots, crew scaling and complete/failed outcomes.
+function isPveMode(mode) { return mode === 'coop' || mode === 'survival'; }
+
 function cleanMap(value, mode) {
   const v = String(value || '');
   if (MAP_IDS.has(v)) return v;
@@ -62,14 +65,14 @@ function cleanFillBots(value, mode) {
   return cleanFlag(value, 0);
 }
 // Bots at launch: an explicit count, or every empty pilot slot when fill_bots is on.
-// Co-op bots are wingman drones (max 4); PvP bots are hostile robots (max 6).
+// Mine Run and Survival bots are wingman drones (max 4); PvP bots are hostile robots (max 6).
 function effectiveBotCount(room, memberCount = 0) {
-  const coop = room.mode === 'coop';
+  const pve = isPveMode(room.mode);
   if (room.fill_bots) {
     const free = Math.max(0, Math.floor(Number(room.max_players) || 0) - Math.max(0, Math.floor(Number(memberCount) || 0)));
-    return Math.min(coop ? MAX_WINGMEN : MAX_BOTS, free);
+    return Math.min(pve ? MAX_WINGMEN : MAX_BOTS, free);
   }
-  return coop ? cleanCoopBots(room.bot_count) : cleanBots(room.bot_count);
+  return pve ? cleanCoopBots(room.bot_count) : cleanBots(room.bot_count);
 }
 
 // Per-user write limits. Room creation and reports count rows that persist;
@@ -113,7 +116,7 @@ async function throttle(env, key, kind, now) {
 // Bot count clients must build the world with: the launched count while a fill-bots match is live.
 function roomBotCount(room) {
   if (!room) return 0;
-  const clamp = room.mode === 'coop' ? cleanCoopBots : cleanBots;
+  const clamp = isPveMode(room.mode) ? cleanCoopBots : cleanBots;
   if (room.status === 'playing' && room.fill_bots) return clamp(room.launch_bots);
   return clamp(room.bot_count);
 }
@@ -136,13 +139,16 @@ function offlineImportXp(runs) {
     if (!DIFFICULTIES[difficulty]) continue;
     const outcome = String(raw.outcome || '');
     if (!IMPORT_OUTCOMES.includes(outcome)) continue;
-    if (mode === 'coop' ? outcome === 'anarchy' : outcome !== 'anarchy') continue;
+    const pve = isPveMode(mode);
+    if (pve ? outcome === 'anarchy' : outcome !== 'anarchy') continue;
     const score = Math.max(0, Math.min(10000000, Math.floor(Number(raw.score) || 0)));
     const kills = Math.max(0, Math.min(999, Math.floor(Number(raw.kills) || 0)));
     const duration = Math.max(0, Math.min(7200, Math.floor(Number(raw.duration) || 0)));
-    if (mode === 'coop') {
-      const full = outcome === 'complete' && importFlag(raw.escaped);
-      total += runXp({ mode, difficulty, outcome, score, kills, escaped: full, won: full, duration });
+    if (pve) {
+      // Survival clears do not need an escape flag; Mine Run needs a complete run with an escape.
+      const escaped = mode === 'coop' && outcome === 'complete' && importFlag(raw.escaped);
+      const won = mode === 'survival' ? outcome === 'complete' : escaped;
+      total += runXp({ mode, difficulty, outcome, score, kills, escaped, won, duration });
     } else {
       total += runXp({ mode, difficulty, outcome, score, kills, escaped: false, won: importFlag(raw.won), duration });
     }
@@ -224,6 +230,7 @@ function clampAwardStats(room, player, outcome, winnerRaw, winnerTeam, confirm) 
   }
   let won = 0;
   if (room.mode === 'coop') won = outcome === 'complete' && row.escaped ? 1 : 0;
+  else if (room.mode === 'survival') won = outcome === 'complete' ? 1 : 0;
   else if (room.mode === 'team') won = winnerTeam >= 0 && row.team === winnerTeam ? 1 : 0;
   else won = row.pid && row.pid === winnerRaw ? 1 : 0;
   return { ...row, won };
@@ -393,8 +400,8 @@ function matchRules(room) {
   return {
     killLimit: cleanKillLimit(room.kill_limit),
     roundMinutes: cleanRoundMinutes(room.round_minutes),
-    botCount: mode === 'coop' ? cleanCoopBots(room.bot_count) : cleanBots(room.bot_count),
-    relays: !!room.relays,
+    botCount: isPveMode(mode) ? cleanCoopBots(room.bot_count) : cleanBots(room.bot_count),
+    relays: mode !== 'survival' && !!room.relays,
     objective: cleanObjective(room.objective, mode),
     boss: !!room.boss && mode === 'coop',
     hazards: !!room.hazards,
@@ -408,7 +415,7 @@ function startInfo(room, matchId, seed, startedAt, memberCount = 0) {
     mapId: cleanMap(room.map, room.mode),
     rules: {
       ...matchRules(room), botCount: bots,
-      crew: room.mode === 'coop' ? Math.min(8, Math.max(1, Math.floor(Number(memberCount) || 0)) + bots) : 1,
+      crew: isPveMode(room.mode) ? Math.min(8, Math.max(1, Math.floor(Number(memberCount) || 0)) + bots) : 1,
     },
     startedAt, serverNow: Date.now(),
   };
@@ -1063,11 +1070,11 @@ async function roomView(env, code, user) {
   }));
   const mode = room.mode;
   const activeCount = rows.filter((m) => now - (m.last_seen || 0) < MEMBER_STALE_MS).length;
-  const lobbyCrew = mode === 'coop' ? Math.min(8, Math.max(1, activeCount) + effectiveBotCount(room, activeCount)) : 1;
+  const lobbyCrew = isPveMode(mode) ? Math.min(8, Math.max(1, activeCount) + effectiveBotCount(room, activeCount)) : 1;
   const playingCrew = Number(room.launch_crew) > 0
     ? Number(room.launch_crew)
     : Math.max(1, activeCount) + roomBotCount(room);
-  const crew = mode !== 'coop' ? 1 : (room.status === 'playing' ? Math.min(8, playingCrew) : lobbyCrew);
+  const crew = !isPveMode(mode) ? 1 : (room.status === 'playing' ? Math.min(8, playingCrew) : lobbyCrew);
   return {
     code: room.code,
     name: room.name,
@@ -1085,7 +1092,7 @@ async function roomView(env, code, user) {
     crew,
     fillBots: !!room.fill_bots,
     modifier: cleanModifier(room.modifier, mode),
-    relays: !!room.relays,
+    relays: mode !== 'survival' && !!room.relays,
     autoStart: !!room.auto_start,
     autoRematch: !!room.auto_rematch,
     objective: cleanObjective(room.objective, mode),
@@ -1157,7 +1164,7 @@ async function launchRoom(env, code, room, now) {
   // Store the launched bot count so pilots who drop in mid-match build the same world.
   const launchBots = effectiveBotCount(room, crew?.c || 0);
   // Store the launch crew size too, so drop-in pilots scale the mine like the launchers.
-  const launchCrew = room.mode === 'coop' ? Math.min(8, Math.max(1, Math.floor(Number(crew?.c) || 0)) + launchBots) : 1;
+  const launchCrew = isPveMode(room.mode) ? Math.min(8, Math.max(1, Math.floor(Number(crew?.c) || 0)) + launchBots) : 1;
   const upd = await env.DB.prepare("UPDATE rooms SET status = 'playing', match_id = ?, seed = ?, updated_at = ?, started_at = ?, match_state = '', launch_bots = ?, launch_crew = ? WHERE code = ? AND status != 'playing'")
     .bind(matchId, seed, now, now, launchBots, launchCrew, code).run();
   // Another launch (for example a second ready click) won the race; do not publish a second start.
@@ -1870,7 +1877,7 @@ async function handleSharePage(request, env, url) {
   const kind = SHARE_KINDS.includes(row.kind) ? row.kind : 'offline';
   const who = p.name || 'A pilot';
   const mapName = MAP_NAMES[p.mapId] || 'Mine';
-  const modeLabel = p.mode === 'coop' ? 'Mine Run' : p.mode === 'team' ? 'Team Anarchy' : p.mode === 'anarchy' ? 'Anarchy' : '';
+  const modeLabel = p.mode === 'coop' ? 'Mine Run' : p.mode === 'survival' ? 'Survival' : p.mode === 'team' ? 'Team Anarchy' : p.mode === 'anarchy' ? 'Anarchy' : '';
   let heading, desc, rows = [], seedCode = '';
   if (kind === 'seed') {
     seedCode = String(p.code || '');
@@ -1973,7 +1980,7 @@ async function handleApi(request, env, user, ctx = null) {
     ).bind(user.sub).first()) || {};
     const mapRes = await env.DB.prepare(
       `SELECT map_id, COUNT(*) AS runs, COALESCE(MAX(score),0) AS best_score, COALESCE(SUM(escaped),0) AS escapes,
-         COALESCE(SUM(won),0) AS wins, MIN(CASE WHEN outcome = 'complete' THEN duration END) AS best_time
+         COALESCE(SUM(won),0) AS wins, MIN(CASE WHEN mode = 'coop' AND outcome = 'complete' THEN duration END) AS best_time
        FROM run_participants WHERE user_sub = ? GROUP BY map_id ORDER BY runs DESC, map_id ASC`,
     ).bind(user.sub).all();
     const modeRes = await env.DB.prepare(
@@ -2173,7 +2180,8 @@ async function handleApi(request, env, user, ctx = null) {
       return json({ room: await roomView(env, current.code, user), joined: true });
     }
     const openRooms = (await listRooms(env, user)).filter((r) => !r.mine);
-    const pick = pickOpenRoom(openRooms);
+    // Quick-play finds a Mine Run crew; do not drop a pilot into a Survival lobby.
+    const pick = pickOpenRoom(openRooms.filter((r) => r.mode !== 'survival'));
     if (pick) {
       const roomRow = await env.DB.prepare('SELECT * FROM rooms WHERE code = ?').bind(pick.code).first();
       if (roomRow) {
@@ -2690,7 +2698,7 @@ async function handleApi(request, env, user, ctx = null) {
     const kind = String(b.kind || '');
     if (!SHARE_KINDS.includes(kind)) return fail('bad_request', 400);
     if (await throttle(env, user.sub, 'share_create', now)) return fail('rate_limited', 429);
-    const mode = ['coop', 'anarchy', 'team'].includes(b.mode) ? b.mode : 'coop';
+    const mode = ['coop', 'anarchy', 'team', 'survival'].includes(b.mode) ? b.mode : 'coop';
     const payload = {
       kind, mode,
       mapId: MAP_IDS.has(b.mapId) ? b.mapId : 'abyss',
@@ -2811,12 +2819,14 @@ async function handleApi(request, env, user, ctx = null) {
     const isPrivate = b.isPrivate ? 1 : 0;
     const killLimit = cleanKillLimit(b.killLimit);
     const roundMinutes = cleanRoundMinutes(b.roundMinutes);
-    const botCount = mode === 'coop' ? cleanCoopBots(b.botCount) : cleanBots(b.botCount);
+    const botCount = isPveMode(mode) ? cleanCoopBots(b.botCount) : cleanBots(b.botCount);
     const fillBots = cleanFillBots(b.fillBots, mode);
     const objective = cleanObjective(b.objective, mode);
     const boss = mode === 'coop' ? cleanFlag(b.boss, 1) : 0;
     const hazards = cleanFlag(b.hazards, 1);
     const modifier = cleanModifier(b.modifier, mode);
+    // Survival has no shield relays; the reactor is the thing the crew defends.
+    const relays = mode === 'survival' ? 0 : 1;
     const callsign = defaultCallsign(user, b.callsign);
     const name = cleanRoomName(b.name) || `${callsign}'s Run`;
     await cleanOldRooms(env, now);
@@ -2831,7 +2841,7 @@ async function handleApi(request, env, user, ctx = null) {
     const seed = makeSeed();
     await env.DB.batch([
       env.DB.prepare('INSERT INTO rooms (code, name, mode, difficulty, max_players, host_sub, status, seed, match_id, map, is_private, kill_limit, round_minutes, bot_count, fill_bots, relays, auto_start, auto_rematch, objective, boss, hazards, modifier, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)')
-        .bind(code, name, mode, difficulty, maxPlayers, user.sub, 'lobby', seed, 0, map, isPrivate, killLimit, roundMinutes, botCount, fillBots, 1, 0, 0, objective, boss, hazards, modifier, now, now),
+        .bind(code, name, mode, difficulty, maxPlayers, user.sub, 'lobby', seed, 0, map, isPrivate, killLimit, roundMinutes, botCount, fillBots, relays, 0, 0, objective, boss, hazards, modifier, now, now),
       env.DB.prepare('INSERT INTO room_members (room_code, user_sub, callsign, joined_at, last_seen, team, ready) VALUES (?, ?, ?, ?, ?, ?, ?)')
         .bind(code, user.sub, callsign, now, now, 0, 0),
     ]);
@@ -2970,12 +2980,12 @@ async function handleApi(request, env, user, ctx = null) {
       const isPrivate = b.isPrivate ? 1 : 0;
       const killLimit = cleanKillLimit(b.killLimit !== undefined ? b.killLimit : room.kill_limit);
       const roundMinutes = cleanRoundMinutes(b.roundMinutes !== undefined ? b.roundMinutes : room.round_minutes);
-      const botCount = mode === 'coop'
+      const botCount = isPveMode(mode)
         ? cleanCoopBots(b.botCount !== undefined ? b.botCount : room.bot_count)
         : cleanBots(b.botCount !== undefined ? b.botCount : room.bot_count);
       const fillBots = cleanFillBots(b.fillBots !== undefined ? b.fillBots : room.fill_bots, mode);
       const modifier = cleanModifier(b.modifier === undefined ? room.modifier : b.modifier, mode);
-      const relays = b.relays === undefined ? (room.relays ? 1 : 0) : (b.relays ? 1 : 0);
+      const relays = mode === 'survival' ? 0 : (b.relays === undefined ? (room.relays ? 1 : 0) : (b.relays ? 1 : 0));
       const autoStart = b.autoStart ? 1 : 0;
       const autoRematch = b.autoRematch ? 1 : 0;
       const objective = cleanObjective(b.objective === undefined ? room.objective : b.objective, mode);
@@ -3119,7 +3129,7 @@ async function handleApi(request, env, user, ctx = null) {
         return json({ ok: true, duplicate: true, summary: prev ? JSON.parse(prev.summary) : null, profile: await userProfile(env, user.sub) });
       }
       if (room.status !== 'playing' || room.match_id !== matchId) return fail('bad_match', 409);
-      const allowed = room.mode === 'coop' ? ['complete', 'failed'] : ['anarchy'];
+      const allowed = isPveMode(room.mode) ? ['complete', 'failed'] : ['anarchy'];
       const outcome = String(b.outcome || '');
       if (!allowed.includes(outcome)) return fail('bad_request', 400);
       const playersIn = Array.isArray(b.players) ? b.players.slice(0, MAX_PLAYERS) : [];
@@ -3164,6 +3174,7 @@ async function handleApi(request, env, user, ctx = null) {
       const hazards = !!room.hazards;
       for (const p of players) {
         if (room.mode === 'coop') p.won = outcome === 'complete' && !!p.escaped ? 1 : 0;
+        else if (room.mode === 'survival') p.won = outcome === 'complete' ? 1 : 0;
         else if (room.mode === 'team') p.won = winnerTeam >= 0 && p.team === winnerTeam ? 1 : 0;
         else p.won = p.pid && p.pid === winnerRaw ? 1 : 0;
       }
@@ -3173,7 +3184,7 @@ async function handleApi(request, env, user, ctx = null) {
         detail: String(b.detail || '').slice(0, 40),
         winner: outcome === 'anarchy' ? winnerRaw : '', winnerTeam,
         killLimit: cleanKillLimit(room.kill_limit),
-        escapedPid: outcome === 'complete' ? String(b.escapedPid || b.detail || '').slice(0, 40) : '',
+        escapedPid: room.mode === 'coop' && outcome === 'complete' ? String(b.escapedPid || b.detail || '').slice(0, 40) : '',
         duration, score: topScore, players, finishedAt: now,
       };
       const upd = await env.DB.prepare("UPDATE rooms SET status = 'finished', updated_at = ? WHERE code = ? AND status = 'playing' AND match_id = ?").bind(now, code, matchId).run();
@@ -3271,7 +3282,7 @@ async function handleApi(request, env, user, ctx = null) {
     const rawMode = url.searchParams.get('mode') || '';
     const rawMap = url.searchParams.get('map') || '';
     const rawSeason = String(url.searchParams.get('season') || '');
-    const filterMode = ['coop', 'anarchy', 'team'].includes(rawMode) ? rawMode : '';
+    const filterMode = ['coop', 'anarchy', 'team', 'survival'].includes(rawMode) ? rawMode : '';
     const filterMap = MAP_IDS.has(rawMap) ? rawMap : '';
     const filtered = !!(filterMode || filterMap);
     const currentKey = seasonKey(now);
@@ -3313,7 +3324,8 @@ async function handleApi(request, env, user, ctx = null) {
         players: parse(r.players, []), mapId: sm.mapId || null, winner: sm.winner || '', winnerTeam: sm.winnerTeam ?? -1, escapedPid: sm.escapedPid || '',
       };
     });
-    const fastSql = `SELECT r.mode, r.duration, r.players, r.summary, r.created_at FROM runs r ${whereSql ? whereSql + " AND" : 'WHERE'} r.outcome = 'complete' ORDER BY r.duration ASC, r.id DESC LIMIT 5`;
+    // Fastest escapes are a Mine Run stat: Survival clears have no escape.
+    const fastSql = `SELECT r.mode, r.duration, r.players, r.summary, r.created_at FROM runs r ${whereSql ? whereSql + " AND" : 'WHERE'} r.mode = 'coop' AND r.outcome = 'complete' ORDER BY r.duration ASC, r.id DESC LIMIT 5`;
     const fastRaw = await env.DB.prepare(fastSql).bind(...binds).all();
     const fastest = (fastRaw.results || []).map((r) => {
       const sm = parse(r.summary, {}); const pl = parse(r.players, []);
@@ -3337,7 +3349,7 @@ async function handleApi(request, env, user, ctx = null) {
     if (periodFiltered) { mapWhere.push('r.created_at >= ? AND r.created_at < ?'); mapBinds.push(period.start, period.end); }
     const mapPeriod = mapWhere.length ? 'WHERE ' + mapWhere.join(' AND ') : '';
     const mapRows = (await env.DB.prepare(
-      `SELECT json_extract(r.summary, '$.mapId') AS map, COUNT(*) AS runs, COALESCE(MAX(r.score),0) AS best_score, MIN(CASE WHEN r.outcome = 'complete' THEN r.duration END) AS fastest FROM runs r ${mapPeriod} GROUP BY map`,
+      `SELECT json_extract(r.summary, '$.mapId') AS map, COUNT(*) AS runs, COALESCE(MAX(r.score),0) AS best_score, MIN(CASE WHEN r.mode = 'coop' AND r.outcome = 'complete' THEN r.duration END) AS fastest FROM runs r ${mapPeriod} GROUP BY map`,
     ).bind(...mapBinds).all()).results || [];
     for (const row of mapRows) if (row.map in byMap) byMap[row.map] = { runs: row.runs, bestScore: row.best_score, fastest: row.fastest ?? null };
     // Past season winners (last 6 months before the current month, newest first).

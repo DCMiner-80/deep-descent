@@ -37,9 +37,9 @@ test('loadouts use valid unique weapon slots', () => {
     assert.equal(lo.id, id);
     assert.ok(lo.name && lo.desc);
     assert.ok(lo.primaries.length >= 1 && lo.primaries.length <= 3);
-    assert.ok(lo.secondaries.length >= 1 && lo.secondaries.length <= 2);
-    for (const p of lo.primaries) assert.ok(Number.isInteger(p) && p >= 0 && p <= 2);
-    for (const s of lo.secondaries) assert.ok(Number.isInteger(s) && s >= 3 && s <= 4);
+    assert.ok(lo.secondaries.length >= 1 && lo.secondaries.length <= 3);
+    for (const p of lo.primaries) assert.ok(Number.isInteger(p) && [0, 1, 2, 5].includes(p));
+    for (const s of lo.secondaries) assert.ok(Number.isInteger(s) && [3, 4, 6, 7].includes(s));
     const sig = `${lo.primaries.join(',')}|${lo.secondaries.join(',')}`;
     assert.ok(!seen.has(sig), 'loadout signatures should differ');
     seen.add(sig);

@@ -8,6 +8,8 @@ import {
   MODES, DIFFICULTIES, WEAPONS, BOT_TYPES, PLAYER_COLORS, FLARE, SHIP_MAX_SHIELD, SHIP_MAX_ENERGY,
   SHIP_MAX_BOOST, KILL_LIMIT, ESCAPE_SECONDS, POWERUP_TYPES, TEAM_COLORS, TEAM_NAMES, TEAM_SHORT,
   MODIFIERS, MAX_WINGMEN, REPLAY_SAMPLE_MS, REPLAY_MAX_CHARS,
+  PRIMARY_WEAPONS, SECONDARY_WEAPONS, isSecondaryWeapon, isHomingWeapon, isHeavyWeapon,
+  primarySlot, secondarySlot, secondaryWeaponAt, SURVIVAL,
 } from '../shared/config.js';
 import {
   createWorld, makeCollisionBoxes, insideBoxes, cellAtPoint, cellPathToWaypoints, findCellPath,
@@ -17,16 +19,18 @@ import {
 import {
   buildMine, createShip, createBotVisual, createReactor, updateReactorVisual, createExitPad,
   createPickupVisual, updatePickupVisual, createDustField, disposeObject, makeGlowSprite, cssColor,
-  createRelayVisual,
+  createRelayVisual, createIntelVisual,
 } from './models.js';
 import { Effects } from './effects.js';
 import { HostSim } from './host.js';
 import { GameAudio } from './audio.js';
-import { drawRadar, drawMap } from './hud.js';
+import { drawRadar, drawMap, drawThreats } from './hud.js';
 import {
   SHIP_CLASSES, LOADOUTS, COSMETICS, cosmeticById, resolveSelection, cleanChat, normalizeKeybinds,
   DEFAULT_KEYBINDS, KEY_ACTION_IDS, OBJECTIVE_IDS, BLACKBOX_RADIUS, PALETTES, MAX_LEVEL,
   normalizeModifier, REPLAY_MAX_EVENTS, REPLAY_MAX_SAMPLES,
+  UPGRADES, UPGRADE_IDS, rollUpgrades, MAX_WEAPON_LEVEL, WEAPON_LEVEL_THRESHOLDS,
+  weaponLevelForXp, weaponLevelMult, weaponRateMult, INTEL,
 } from '../shared/features.js';
 
 const TAU = Math.PI * 2;
@@ -212,6 +216,19 @@ export class Game {
     this.hazardVisuals = [];
     this.blackboxVisual = null;
     this.drillVisual = null;
+    this.intelVisual = null;
+    this.threatDirs = [];
+    this.missileWarn = null;
+    this.nextLockBeepAt = 0;
+    this.upgrades = {};
+    this.upgradeQueue = [];
+    this.upgradeOptions = [];
+    this.upgradeOpen = false;
+    this.upgradePicksOffered = 0;
+    this.weaponLevels = {};
+    this.weaponXp = {};
+    this.weaponLevelFlash = null;
+    this.lastIntelReqAt = 0;
     this.hazardTick = 0;
     this.nextHazardToastAt = 0;
     this.lastBlackboxReqAt = 0;
@@ -402,8 +419,158 @@ export class Game {
 
   identityClass() { return SHIP_CLASSES[this.identity?.shipClass] || SHIP_CLASSES.vanguard; }
   loadoutDef() { return LOADOUTS[this.identity?.loadout] || LOADOUTS.skirmisher; }
+  // Co-op and Survival are player-versus-environment modes.
+  isPve() { return this.matchMode === 'coop' || this.matchMode === 'survival'; }
+  isPvp() { return this.matchMode === 'anarchy' || this.matchMode === 'team'; }
   // Shield cap for this match. Thin Shields lowers it from 100 to 55 for every pilot.
-  maxShield() { return this.world?.maxShield || SHIP_MAX_SHIELD; }
+  maxShield() { return (this.world?.maxShield || SHIP_MAX_SHIELD) + 25 * this.upgradeCount('shield'); }
+
+  // ---------------------------------------------------------------------------
+  // In-run weapon levels and upgrade cards
+  // ---------------------------------------------------------------------------
+  upgradeCount(id) { return Math.max(0, Math.floor(Number(this.upgrades?.[id]) || 0)); }
+  weaponLevel(w) { return clamp(Math.floor(Number(this.weaponLevels?.[w]) || 1), 1, MAX_WEAPON_LEVEL); }
+  weaponDamageMult(w) { return weaponLevelMult(this.weaponLevel(w)) * (1 + 0.18 * this.upgradeCount('damage')); }
+  weaponCooldownMult(w) { return weaponRateMult(this.weaponLevel(w)) * (1 + 0.12 * this.upgradeCount('firerate')); }
+  weaponEnergyMult() { return 1 - 0.2 * Math.min(3, this.upgradeCount('energy')); }
+  ammoCap(w) { return Math.max(1, Math.floor(Number(WEAPONS[w]?.ammoMax) || 1) + this.upgradeCount('ammo')); }
+  flightSpeedMult() { return 1 + 0.1 * this.upgradeCount('speed'); }
+
+  // Dealing damage with a weapon raises its level in this match (max level 5).
+  addWeaponXp(w, dmg) {
+    const spec = WEAPONS[w];
+    const amount = Number(dmg) || 0;
+    if (!spec || amount <= 0 || !this.matchActive || this.ended) return;
+    const xp = (this.weaponXp[w] || 0) + amount;
+    this.weaponXp[w] = xp;
+    const cur = this.weaponLevel(w);
+    const next = Math.min(MAX_WEAPON_LEVEL, Math.max(cur, weaponLevelForXp(xp)));
+    if (next <= cur) return;
+    this.weaponLevels[w] = next;
+    this.weaponLevelFlash = { w, until: performance.now() + 1400 };
+    this.addToast(`${spec.name.toUpperCase()} UPGRADED — LV ${next}`, 'good');
+    this.addFeed(`${spec.name.toUpperCase()} LV ${next} — DAMAGE +${Math.round((weaponLevelMult(next) - 1) * 100)}%`, 'self');
+    this.audio.levelUp?.();
+  }
+
+  resetUpgrades() {
+    this.upgrades = {}; this.upgradeQueue = []; this.upgradeOptions = []; this.upgradeOpen = false; this.upgradePicksOffered = 0;
+    this.weaponLevels = {}; this.weaponXp = {}; this.weaponLevelFlash = null;
+    this.threatDirs = []; this.missileWarn = null; this.nextLockBeepAt = 0; this.lastIntelReqAt = 0;
+    this.hideUpgradeOverlay();
+    this.renderUpgradeTraits();
+  }
+
+  hideUpgradeOverlay() {
+    this.setVisible('upgrade-overlay', false);
+    if (this.dom.upgradeCards) this.dom.upgradeCards.replaceChildren();
+  }
+
+  closeUpgradePick() {
+    this.upgradeQueue = []; this.upgradeOptions = []; this.upgradeOpen = false;
+    this.hideUpgradeOverlay();
+  }
+
+  queueUpgradePick(reason = 'PICK ONE CARD — IT LASTS FOR THIS RUN') {
+    if (!this.matchActive || this.ended) return;
+    const maxed = UPGRADE_IDS.filter((id) => this.upgradeCount(id) >= (UPGRADES[id]?.max || 1));
+    const options = rollUpgrades(`${this.pid}|${this.matchId}|${this.upgradePicksOffered}`, maxed, 3);
+    this.upgradePicksOffered++;
+    if (!options.length) return;
+    this.upgradeQueue.push({ options, reason });
+    if (!this.upgradeOpen) this.showNextUpgradePick();
+  }
+
+  showNextUpgradePick() {
+    let next = this.upgradeQueue[0];
+    // A queued offer can contain a card that became maxed after an earlier pick: drop it.
+    while (next) {
+      const open = next.options.filter((id) => UPGRADES[id] && this.upgradeCount(id) < UPGRADES[id].max);
+      if (open.length) { next.options = open; break; }
+      this.upgradeQueue.shift();
+      next = this.upgradeQueue[0];
+    }
+    if (!next) { this.upgradeOpen = false; this.hideUpgradeOverlay(); return; }
+    this.upgradeOptions = next.options.slice();
+    const cards = this.dom.upgradeCards;
+    if (cards) {
+      cards.replaceChildren();
+      this.upgradeOptions.forEach((id, i) => {
+        const u = UPGRADES[id];
+        if (!u) return;
+        const btn = document.createElement('button');
+        btn.type = 'button'; btn.className = 'upgrade-card'; btn.dataset.upgrade = id;
+        const key = document.createElement('span'); key.className = 'upgrade-key'; key.textContent = `[${i + 1}]`;
+        const glyph = document.createElement('span'); glyph.className = 'upgrade-glyph'; glyph.textContent = u.glyph || '◆';
+        const name = document.createElement('span'); name.className = 'upgrade-name'; name.textContent = u.name;
+        const desc = document.createElement('span'); desc.className = 'upgrade-desc'; desc.textContent = u.short;
+        const owned = document.createElement('span'); owned.className = 'upgrade-owned';
+        const have = this.upgradeCount(id);
+        owned.textContent = have > 0 ? `OWNED ${have}/${u.max}` : 'NEW';
+        btn.append(key, glyph, name, desc, owned);
+        btn.addEventListener('click', () => this.pickUpgrade(i));
+        cards.append(btn);
+      });
+    }
+    if (this.dom.upgradeTitle) this.dom.upgradeTitle.textContent = 'CHOOSE AN UPGRADE';
+    if (this.dom.upgradeSub) this.dom.upgradeSub.textContent = next.reason || 'PICK ONE CARD — IT LASTS FOR THIS RUN';
+    this.setVisible('upgrade-overlay', true);
+    this.upgradeOpen = true;
+    this.mouse.left = false; this.mouse.right = false;
+    this.audio.upgradeReady?.();
+  }
+
+  pickUpgrade(index) {
+    if (!this.upgradeOpen) return;
+    const id = this.upgradeOptions[index];
+    const u = UPGRADES[id];
+    if (!u) return;
+    const before = this.upgradeCount(id);
+    if (before >= u.max) return;
+    this.upgrades[id] = before + 1;
+    if (id === 'shield' && this.me) this.me.shield = Math.min(this.maxShield(), this.me.shield + 25);
+    if (id === 'ammo' && this.me) {
+      for (let slot = 0; slot < SECONDARY_WEAPONS.length; slot++) {
+        const w = SECONDARY_WEAPONS[slot];
+        this.me.ammo[slot] = Math.min(this.ammoCap(w), (this.me.ammo[slot] || 0) + 1);
+      }
+    }
+    if (id === 'overclock') {
+      for (const spec of WEAPONS) {
+        const cur = this.weaponLevel(spec.w);
+        const next = Math.min(MAX_WEAPON_LEVEL, cur + 1);
+        if (next <= cur) continue;
+        this.weaponLevels[spec.w] = next;
+        this.weaponXp[spec.w] = Math.max(this.weaponXp[spec.w] || 0, WEAPON_LEVEL_THRESHOLDS[next - 1] || 0);
+      }
+      this.addToast('WEAPON OVERCLOCK — ALL WEAPONS GAIN A LEVEL', 'good');
+      this.audio.levelUp?.();
+    } else {
+      this.addToast(`${u.name.toUpperCase()} ACQUIRED`, 'good');
+    }
+    this.addFeed(`UPGRADE: ${u.name}${this.upgrades[id] > 1 ? ` x${this.upgrades[id]}` : ''} — ${u.short}`, 'self');
+    this.audio.upgradeTake?.();
+    this.upgradeQueue.shift();
+    this.upgradeOpen = false;
+    this.hideUpgradeOverlay();
+    this.renderUpgradeTraits();
+    if (this.upgradeQueue.length) this.showNextUpgradePick();
+  }
+
+  renderUpgradeTraits() {
+    const root = this.dom.upgradeTraits;
+    if (!root) return;
+    root.replaceChildren();
+    for (const id of UPGRADE_IDS) {
+      const n = this.upgradeCount(id);
+      if (!n) continue;
+      const chip = document.createElement('span');
+      chip.className = 'upgrade-chip';
+      chip.textContent = `${UPGRADES[id].name}${n > 1 ? ` x${n}` : ''}`;
+      root.append(chip);
+    }
+    root.classList.toggle('hidden', !root.children.length);
+  }
 
   setIdentity(selection) {
     this.identity = resolveSelection(selection || this.identity || {}, MAX_LEVEL);
@@ -429,6 +596,7 @@ export class Game {
     this.localShots = []; this.remoteShots = []; this.enemyShots = []; this.flares = [];
     this.outShots = []; this.outEvents = [];
     this.pickupVisuals = []; this.botRender = [];
+    this.threatDirs = []; this.missileWarn = null; this.nextLockBeepAt = 0;
     this.effects?.clearDynamic();
   }
 
@@ -441,7 +609,7 @@ export class Game {
     }
     this.mine = null; this.reactor = null; this.exitPad = null; this.heroShip.visible = false;
     this.botRender = []; this.pickupVisuals = []; this.hostSim = null; this.relayVisuals = [];
-    this.hazardVisuals = []; this.blackboxVisual = null; this.drillVisual = null;
+    this.hazardVisuals = []; this.blackboxVisual = null; this.drillVisual = null; this.intelVisual = null;
   }
 
   setupWorldVisuals(world, { hero = false } = {}) {
@@ -516,6 +684,14 @@ export class Game {
       this.worldRoot.add(grp);
       this.drillVisual = grp;
     }
+    // Optional bonus objective: a hidden intel core in a side room.
+    this.intelVisual = null;
+    if (world.intel) {
+      const grp = createIntelVisual();
+      grp.position.set(world.intel.pos[0], world.intel.pos[1], world.intel.pos[2]);
+      this.worldRoot.add(grp);
+      this.intelVisual = grp;
+    }
 
     this.pickupVisuals = [];
     world.pickups.forEach((p, i) => {
@@ -551,6 +727,9 @@ export class Game {
     this.screenMode = 'hero';
     this.matchActive = false; this.ended = false; this.pendingJoin = false; this.joinedActive = false;
     this.isHost = false; this.hostPid = null; this.summary = null;
+    this.closeUpgradePick();
+    this.threatDirs = []; this.missileWarn = null;
+    if (this.dom.threatCanvas) drawThreats(this.dom.threatCanvas, { dirs: [], missile: null });
     this.audio.setAlarm(false);
     this.audio.updateEngine(0, false, false);
     this.buildHeroCurve();
@@ -611,7 +790,7 @@ export class Game {
 
   updateWorldAmbient(dt) {
     if (this.reactor) {
-      const live = this.matchMode === 'coop' || this.screenMode === 'hero' ? this.reactorHp > 0 : true;
+      const live = this.isPve() || this.screenMode === 'hero' ? this.reactorHp > 0 : true;
       updateReactorVisual(this.reactor, this.time, dt, clamp(this.reactorHp / Math.max(1, this.reactorMax), 0, 1), live);
       const pulse = 0.7 + 0.3 * Math.sin(this.time * 2.6);
       const rp = this.world?.reactorPos || REACTOR_POS;
@@ -652,6 +831,14 @@ export class Game {
       u.bit.rotation.y = this.time * (prog > 0 && prog < 100 ? 7 : 1.6);
       u.ringMat.opacity = 0.55 + 0.35 * (0.5 + 0.5 * Math.sin(this.time * 4));
       if (this.hostSim?.objective === 'drill' && this.hostSim.drillDone) u.ringMat.color.setHex(0x9dff7a);
+    }
+    if (this.intelVisual && this.world?.intel) {
+      const taken = this.screenMode === 'match' && !!this.hostSim?.intelCollected;
+      this.intelVisual.visible = !taken;
+      if (!taken) {
+        this.intelVisual.rotation.y = this.time * 1.3;
+        this.intelVisual.position.y = this.world.intel.pos[1] + Math.sin(this.time * 2.3) * 0.3;
+      }
     }
     if (this.exitPad) this.exitPad.update(this.time);
     for (let i = 0; i < this.pickupVisuals.length; i++) {
@@ -758,6 +945,7 @@ export class Game {
     this.exitCooldown = 0; this.elapsed = 0; this.netAcc = 0;
     this.pings = []; this.extracted = false; this.buffs = { quadUntil: 0, hasteUntil: 0 };
     this.reviveCooldown = 0; this.exitCooldown = 0;
+    this.resetUpgrades();
     if (this.dom.pingLayer) this.dom.pingLayer.replaceChildren();
     this.pickupState = this.world.pickups.map((p) => ({ id: p.id, active: true, respawnAt: 0 }));
     this.offlineBots = []; this.hazardTick = 0;
@@ -843,13 +1031,17 @@ export class Game {
     const mapLabel = String(this.world.mapName || '').toUpperCase();
     if (this.matchMode === 'anarchy') this.showBanner('ANARCHY', `FIRST PILOT TO ${this.world.killLimit} KILLS // ${mapLabel}`, 3.2);
     else if (this.matchMode === 'team') this.showBanner('TEAM ANARCHY', `${TEAM_NAMES[this.team]} — FIRST SQUAD TO ${this.world.killLimit} KILLS`, 3.2);
+    else if (this.matchMode === 'survival') this.showBanner('SURVIVAL', `${mapLabel} // DEFEND THE REACTOR FOR ${SURVIVAL.waves} WAVES`, 3.2);
     else this.showBanner('MINE RUN', `${mapLabel} // DESTROY THE REACTOR CORE`, 3.2);
     this.addFeed(this.matchMode === 'coop'
       ? (this.world.relaysEnabled ? 'MISSION START — BREAK THE RELAYS, DESTROY THE REACTOR' : 'MISSION START — DESTROY THE REACTOR, THEN EXTRACT')
-      : this.matchMode === 'team' ? `${TEAM_NAMES[this.team] || TEAM_NAMES[0]} DEPLOYED — NO FRIENDLY FIRE` : 'ANARCHY PROTOCOL ACTIVE — ALL WEAPONS HOT', 'info');
+      : this.matchMode === 'survival' ? `SURVIVAL START — DEFEND THE REACTOR FOR ${SURVIVAL.waves} WAVES`
+        : this.matchMode === 'team' ? `${TEAM_NAMES[this.team] || TEAM_NAMES[0]} DEPLOYED — NO FRIENDLY FIRE` : 'ANARCHY PROTOCOL ACTIVE — ALL WEAPONS HOT', 'info');
     if (this.matchMode === 'coop' && this.world.relaysEnabled) this.addFeed('SHIELD RELAYS CUT REACTOR DAMAGE TO 35% — DESTROY THEM FIRST', 'info');
+    if (this.matchMode === 'survival') this.addFeed('ROBOTS THAT REACH THE REACTOR DAMAGE IT — INTERCEPT THEM', 'warn');
     if (this.world.modifier && this.world.modifier !== 'none') this.addFeed(`MODIFIER — ${MODIFIERS[this.world.modifier]?.short || String(this.world.modifier).toUpperCase()}`, 'warn');
-    if (this.world.mode === 'coop' && this.world.wingmen > 0) this.addFeed(`${this.world.wingmen} WINGMAN DRONE${this.world.wingmen === 1 ? '' : 'S'} LAUNCHED — THEY HUNT ROBOTS FOR YOU`, 'good');
+    if (this.isPve() && this.world.wingmen > 0) this.addFeed(`${this.world.wingmen} WINGMAN DRONE${this.world.wingmen === 1 ? '' : 'S'} LAUNCHED — THEY HUNT ROBOTS FOR YOU`, 'good');
+    if (this.isPve() && this.world.intel) this.addFeed('OPTIONAL: RECOVER THE HIDDEN INTEL CORE FOR +500 SCORE', 'info');
   }
 
   joinInProgress(info) {
@@ -906,7 +1098,7 @@ export class Game {
     this.netAcc = NET_TICK; this.helloCooldown = 2.5; this.escapeSentAt = 0;
     this.audio.startEngine(); this.audio.init();
     this.sendHello(true, false);
-    this.showBanner(this.matchMode === 'coop' ? 'MINE REBUILT' : this.matchMode === 'team' ? 'TEAM ANARCHY' : 'ANARCHY', 'No host found — taking command', 2.6);
+    this.showBanner(this.matchMode === 'coop' ? 'MINE REBUILT' : this.matchMode === 'survival' ? 'SURVIVAL' : this.matchMode === 'team' ? 'TEAM ANARCHY' : 'ANARCHY', 'No host found — taking command', 2.6);
     this.addToast('NO ACTIVE HOST — YOU HAVE COMMAND', 'warn');
   }
 
@@ -1235,7 +1427,7 @@ export class Game {
       this.hostPid = host;
       if (Array.isArray(data.e) && data.e.length) this.spawnEnemyShots(data.e);
     }
-    if (Array.isArray(data.s)) this.spawnRemoteShots(data.s);
+    if (Array.isArray(data.s)) this.spawnRemoteShots(data.s, from);
     // Events first: a p_death event needs the victim's record to still read as alive.
     if (Array.isArray(data.ev)) for (const ev of data.ev) this.handleRemoteEvent(ev, from, now);
     if (Array.isArray(data.p)) this.applyPackToPlayer(rec, data.p, now);
@@ -1316,7 +1508,7 @@ export class Game {
     this.audio.startEngine(); this.audio.init();
     this.sendHello(true, false);
     this.opts.onRequestPresence?.();
-    const sub = this.matchMode === 'coop' ? 'Join the fight — all pilots must extract' : this.matchMode === 'team' ? `${TEAM_NAMES[this.team] || TEAM_NAMES[0]} — no friendly fire` : `First to ${this.world?.killLimit || KILL_LIMIT} kills`;
+    const sub = this.matchMode === 'coop' ? 'Join the fight — all pilots must extract' : this.matchMode === 'survival' ? 'Join the fight — defend the reactor' : this.matchMode === 'team' ? `${TEAM_NAMES[this.team] || TEAM_NAMES[0]} — no friendly fire` : `First to ${this.world?.killLimit || KILL_LIMIT} kills`;
     this.showBanner(this.matchMode === 'anarchy' ? 'ANARCHY' : this.matchMode === 'team' ? 'TEAM ANARCHY' : 'CREW LINKED', sub, 2.2);
   }
 
@@ -1527,7 +1719,7 @@ export class Game {
   }
 
   reviveLocal(reviverPid, now) {
-    if (!this.me || this.me.alive || this.matchMode !== 'coop' || this.ended) return;
+    if (!this.me || this.me.alive || !this.isPve() || this.ended) return;
     const spawn = { p: [this.deathPos.x, this.deathPos.y, this.deathPos.z], q: [this.deathQuat.x, this.deathQuat.y, this.deathQuat.z, this.deathQuat.w] };
     const invuln = now + 2600;
     this.resetMe(spawn, invuln, true);
@@ -1549,8 +1741,8 @@ export class Game {
     this.lastPingAt = now;
     const fwd = _v1.set(0, 0, -1).applyQuaternion(this.me.q);
     const pos = [this.me.p.x + fwd.x * 55, this.me.p.y + fwd.y * 55, this.me.p.z + fwd.z * 55];
-    const label = this.matchMode === 'coop' ? (this.reactorHp > 0 ? 'ATTACK HERE' : 'EXIT ROUTE') : 'CONTACT';
-    const color = this.matchMode === 'coop' ? '#ffe066' : this.matchMode === 'team' ? TEAM_COLORS[this.team] : '#ff8a8f';
+    const label = this.isPve() ? (this.matchMode === 'coop' && this.reactorHp <= 0 ? 'EXIT ROUTE' : 'ATTACK HERE') : 'CONTACT';
+    const color = this.isPve() ? '#ffe066' : this.matchMode === 'team' ? TEAM_COLORS[this.team] : '#ff8a8f';
     const ev = ['ping', this.pid, r2(pos[0]), r2(pos[1]), r2(pos[2]), label, color];
     this.addPing(this.pid, [pos[0], pos[1], pos[2]], label, color, false);
     this.outEvents.push(ev);
@@ -1701,6 +1893,17 @@ export class Game {
         break;
       }
       case 'reactor_down': {
+        if (this.matchMode === 'survival') {
+          // Survival loss: robots reached the core and destroyed the reactor.
+          if (this.hostSim) this.hostSim.reactorHp = 0;
+          this.reactorHp = 0;
+          if (this.hostSim) this.hostSim.survivalLost = true;
+          this.audio.setAlarm(false);
+          this.showBanner('REACTOR DESTROYED', 'SURVIVAL FAILED — THE MINE IS LOST', 3.2);
+          this.addFeed('REACTOR DESTROYED — SURVIVAL FAILED', 'danger');
+          if (this.isHost && this.matchActive && !this.ended) this.hostEndMatch('failed', 'REACTOR');
+          break;
+        }
         this.recordReplayEvent('reactor');
         this.handleReactorDown();
         break;
@@ -1782,6 +1985,7 @@ export class Game {
         }
         if (byPid === this.pid) this.addToast('SHIELD RELAY DESTROYED — REACTOR EXPOSED', 'good');
         else this.addFeed(`${this.nameOf(byPid)} DESTROYED A SHIELD RELAY`, 'kill');
+        this.queueUpgradePick('SHIELD RELAY DESTROYED — PICK AN UPGRADE');
         break;
       }
       case 'relay_hit_req': {
@@ -1791,7 +1995,7 @@ export class Game {
       }
       case 'revive_req': {
         const targetPid = String(ev[1] || ''), reviverPid = String(ev[2] || '');
-        if (this.matchMode !== 'coop' || targetPid !== this.pid || !this.me || this.me.alive) break;
+        if (!this.isPve() || targetPid !== this.pid || !this.me || this.me.alive) break;
         if (!reviverPid || reviverPid === this.pid) break;
         const r = this.players.get(reviverPid);
         if (!r || now - r.lastRecv > 5000 || r.targetPos.distanceTo(this.deathPos) > REVIVE_CHECK_RANGE) break;
@@ -1819,6 +2023,67 @@ export class Game {
         this.applyHostEvents(events);
         break;
       }
+      case 'wave_start': {
+        const n = Math.max(1, ev[1] | 0);
+        this.showBanner(`WAVE ${n}`, this.matchMode === 'survival' ? `DEFEND THE REACTOR // ${SURVIVAL.waves} WAVES TOTAL` : 'INCOMING', 2.2);
+        this.addToast(`WAVE ${n} INCOMING`, 'warn');
+        this.addFeed(`WAVE ${n} — HOSTILE ROBOTS INBOUND`, 'danger');
+        if (this.matchMode === 'survival') this.audio.tone?.({ type: 'sawtooth', freq: 300, endFreq: 460, dur: 0.4, gain: 0.05 });
+        break;
+      }
+      case 'wave_clear': {
+        const n = Math.max(0, ev[1] | 0);
+        this.audio.tone?.({ type: 'triangle', freq: 520, endFreq: 880, dur: 0.25, gain: 0.045 });
+        if (n > 0) {
+          this.ensureScore(this.pid).score += SURVIVAL.winScore;
+          this.addToast(`WAVE ${n} CLEARED  +${SURVIVAL.winScore}`, 'good');
+          this.addFeed(`WAVE ${n} CLEARED — REACTOR HOLDING`, 'good');
+          this.audio.kill?.();
+        }
+        const totalWaves = this.world?.survival?.waves || SURVIVAL.waves;
+        if (n > 0 && n % SURVIVAL.upgradeEvery === 0 && n < totalWaves) this.queueUpgradePick(`WAVE ${n} CLEARED — PICK AN UPGRADE`);
+        break;
+      }
+      case 'survival_win': {
+        this.recordReplayEvent('objective');
+        this.audio.setAlarm(false);
+        if (this.isHost && this.matchActive && !this.ended) this.hostEndMatch('complete', this.pid);
+        break;
+      }
+      case 'bot_boom': {
+        const bx = +ev[1] || 0, by = +ev[2] || 0, bz = +ev[3] || 0;
+        const radius = clamp(+ev[4] || 8, 1, 30), bdmg = clamp(+ev[5] || 10, 0, 200);
+        this.effects.explosion([bx, by, bz], 1.2, 0xffa53d, this.camera);
+        this.effects.spawnBurst([bx, by, bz], 0xffc46a, 12, 10, 0.4);
+        const d = this.me ? this.me.p.distanceTo(_v1.set(bx, by, bz)) : 60;
+        if (d < 70) this.audio.explosion(1.1, d);
+        if (this.me && this.me.alive && !this.ended && now >= this.me.invulnUntil && d <= radius) {
+          this.applyLocalDamage(bdmg, null, null, now, new THREE.Vector3(bx, by, bz));
+        }
+        break;
+      }
+      case 'intel': {
+        const pid = String(ev[1] || '');
+        if (this.hostSim) this.hostSim.intelCollected = true;
+        this.recordReplayEvent('objective', { by: this.replayNameOf(pid) });
+        const ip = this.world?.intel?.pos || [0, 0, 0];
+        this.spawnSparkBurst(ip, '#ffd24a', 18, 6);
+        this.audio.pickup();
+        if (pid === this.pid) {
+          this.ensureScore(this.pid).score += INTEL.score;
+          this.addToast(`INTEL CORE RECOVERED  +${INTEL.score}`, 'good');
+          this.addFeed(`${this.name} RECOVERED THE INTEL CORE +${INTEL.score}`, 'self');
+        } else {
+          this.addToast('INTEL CORE RECOVERED', 'good');
+          this.addFeed(`${this.nameOf(pid)} RECOVERED THE INTEL CORE`, 'kill');
+        }
+        break;
+      }
+      case 'intel_req': {
+        if (!this.isHost || !this.hostSim || !this.isPve()) break;
+        this.applyHostEvents(this.hostSim.applyIntelCollect(String(ev[1] || '')));
+        break;
+      }
       default: break;
     }
   }
@@ -1834,7 +2099,7 @@ export class Game {
     const h = this.botRender[botId];
     if (h) { h.group.visible = false; }
     const bt = BOT_TYPES[kind] || { name: 'Robot', color: 0xff8a4d };
-    if (byPid !== 'ally') this.ensureScore(byPid).score += score;
+    if (byPid && byPid !== 'ally') this.ensureScore(byPid).score += score;
     const dist = this.me ? this.me.p.distanceTo(_v1.set(pos[0], pos[1], pos[2])) : 50;
     this.effects.explosion(pos, 1.9, bt.color, this.camera);
     this.audio.explosion(1.7, dist);
@@ -1844,8 +2109,10 @@ export class Game {
       this.killMarkerUntil = performance.now() + 450;
       this.audio.kill();
       this.addFeed(`YOU ▸ ${bt.name} +${score}`, 'self');
-    } else {
+    } else if (byPid) {
       this.addFeed(`${this.nameOf(byPid)} ▸ ${bt.name} +${score}`, 'kill');
+    } else {
+      this.addFeed(`${bt.name} destroyed`, 'kill');
     }
   }
 
@@ -1880,7 +2147,7 @@ export class Game {
   handleLocalDeath(killerPid, w) {
     if (!this.me || !this.me.alive) return;
     const now = performance.now();
-    const coop = this.matchMode === 'coop';
+    const coop = this.isPve();
     this.me.alive = 0; this.me.flags = 0; this.me.v.set(0, 0, 0);
     this.deathPos.copy(this.me.p); this.deathQuat.copy(this.me.q);
     this.me.respawnAt = now + (coop ? 18000 : 2800);
@@ -1902,7 +2169,7 @@ export class Game {
     }
     if (coop && !this.ended) this.outEvents.push(['radio', this.pid, 'revive']);
     this.outEvents.push(['p_death', this.pid, killer, w === null || w === undefined ? -1 : w]);
-    if (this.matchMode !== 'coop' && killer && !this.ended && ksCheck(this, killer)) {
+    if (this.isPvp() && killer && !this.ended && ksCheck(this, killer)) {
       const detail = this.winDetailFor(killer);
       this.outEvents.push(['mission', 'anarchy', detail]);
       this.endMatchLocal('anarchy', detail, detail);
@@ -1930,14 +2197,22 @@ export class Game {
       if (killer === this.pid) {
         this.addToast(`TARGET DESTROYED: ${this.nameOf(victimPid).toUpperCase()} +100`, 'good');
         this.killMarkerUntil = performance.now() + 450; this.audio.kill();
+        this.checkKillStreakUpgrade();
       }
     } else {
       this.addFeed(`${this.nameOf(victimPid)} WAS DESTROYED`, 'kill');
     }
-    if (this.matchMode !== 'coop' && killer && !this.ended && ksCheck(this, killer)) {
+    if (this.isPvp() && killer && !this.ended && ksCheck(this, killer)) {
       const detail = this.winDetailFor(killer);
       this.endMatchLocal('anarchy', detail, detail);
     }
+  }
+
+  // Every fourth PvP kill by this pilot offers an upgrade card.
+  checkKillStreakUpgrade() {
+    if (!this.isPvp() || !this.matchActive || this.ended) return;
+    const k = Math.max(0, Math.floor(this.ensureScore(this.pid).kills || 0));
+    if (k > 0 && k % SURVIVAL.killUpgradeEvery === 0) this.queueUpgradePick(`KILL STREAK x${k} — PICK AN UPGRADE`);
   }
 
   hostEndMatch(outcome, detail) {
@@ -1952,6 +2227,8 @@ export class Game {
     this.ended = true; this.matchActive = false;
     try { this.audio.setAlarm(false); this.audio.updateEngine(0, false, false); } catch { /* audio is optional */ }
     this.mouse.left = false; this.mouse.right = false; this.keys.clear();
+    this.closeUpgradePick();
+    this.missileWarn = null;
     this.finishReplay();
     this.summary = this.buildSummary(outcome, detail, actorPid);
     this.setVisible('respawn-overlay', false);
@@ -1963,7 +2240,8 @@ export class Game {
   }
 
   buildSummary(outcome, detail, actorPid) {
-    const coopWin = outcome === 'complete';
+    const coopMode = this.matchMode === 'coop';
+    const coopWin = coopMode && outcome === 'complete';
     const escapedSet = this.hostSim?.escaped || new Set();
     const entries = this.boardEntries(true);
     const players = entries.map((e) => ({
@@ -2258,17 +2536,18 @@ export class Game {
     const primaryAllowed = lo.primaries.includes(0) ? lo.primaries : [0, ...lo.primaries];
     const prevWeapon = keepWeapons && this.me ? this.me.weapon : primaryAllowed[0];
     const startPrimary = primaryAllowed.includes(prevWeapon) ? prevWeapon : primaryAllowed[0];
-    const secAllowed = (lo.secondaries.length ? lo.secondaries : [3]).map((w) => clamp(w - 3, 0, 1));
-    const prevSecIdx = keepWeapons && this.me ? clamp(this.me.secondary, 0, 1) : secAllowed[0];
-    const startSec = secAllowed.includes(prevSecIdx) ? prevSecIdx : secAllowed[0];
+    const secAllowed = this.allowedSecondarySlots();
+    const safeSec = secAllowed.length ? secAllowed : [0];
+    const prevSec = keepWeapons && this.me ? clamp(this.me.secondary | 0, 0, SECONDARY_WEAPONS.length - 1) : safeSec[0];
+    const startSec = safeSec.includes(prevSec) ? prevSec : safeSec[0];
     this.me = {
       p: new THREE.Vector3(spawn.p[0], spawn.p[1], spawn.p[2]),
       q: new THREE.Quaternion(spawn.q[0], spawn.q[1], spawn.q[2], spawn.q[3]).normalize(),
       v: new THREE.Vector3(),
       shield: this.maxShield(), energy: SHIP_MAX_ENERGY, boost: SHIP_MAX_BOOST,
       alive: true, flags: 0, invulnUntil: now + 2600, lastDamageAt: -99999,
-      weapon: clamp(startPrimary, 0, 2), secondary: clamp(startSec, 0, 1),
-      ammo: [8, 3], flares: FLARE.max, flareCharge: 0,
+      weapon: primaryAllowed.includes(startPrimary) ? startPrimary : 0, secondary: clamp(startSec, 0, SECONDARY_WEAPONS.length - 1),
+      ammo: SECONDARY_WEAPONS.map((w) => this.ammoCap(w)), flares: FLARE.max, flareCharge: 0,
       fireCd: 0, secondaryCd: 0, flareCd: 0, energyDelay: 0, respawnAt: 0,
     };
     if (!this.deathPos) { this.deathPos = new THREE.Vector3(); this.deathQuat = new THREE.Quaternion(); }
@@ -2293,8 +2572,22 @@ export class Game {
 
   addAmmo(c, s) {
     if (!this.me) return;
-    this.me.ammo[0] = clamp(this.me.ammo[0] + (c || 0), 0, 12);
-    this.me.ammo[1] = clamp(this.me.ammo[1] + (s || 0), 0, 6);
+    for (let slot = 0; slot < SECONDARY_WEAPONS.length; slot++) {
+      const w = SECONDARY_WEAPONS[slot];
+      const cap = this.ammoCap(w);
+      const add = slot === 0 ? (c || 0) : (s || 0);
+      this.me.ammo[slot] = clamp((this.me.ammo[slot] || 0) + add, 0, cap);
+    }
+  }
+
+  ammoNeedsResupply() {
+    if (!this.me) return false;
+    return SECONDARY_WEAPONS.some((w, slot) => (this.me.ammo[slot] || 0) < this.ammoCap(w));
+  }
+
+  allowedSecondarySlots() {
+    const list = this.loadoutDef().secondaries.length ? this.loadoutDef().secondaries : [3];
+    return list.map((w) => secondarySlot(w)).filter((s) => s >= 0);
   }
 
   cyclePrimary(dir) {
@@ -2309,33 +2602,36 @@ export class Game {
     this.addToast(`${WEAPONS[next].name.toUpperCase()} READY`, 'info');
   }
 
-  selectPrimary(i) {
-    if (!this.me || i < 0 || i > 2) return;
-    if (!this.loadoutDef().primaries.includes(i)) {
+  selectPrimary(slot) {
+    if (!this.me || slot < 0 || slot >= PRIMARY_WEAPONS.length) return;
+    const w = PRIMARY_WEAPONS[slot];
+    if (!this.loadoutDef().primaries.includes(w)) {
       if (performance.now() > (this.nextDenyAt || 0)) {
         this.nextDenyAt = performance.now() + 1100;
-        this.addToast(`${WEAPONS[i].name.toUpperCase()} NOT IN ${this.loadoutDef().name.toUpperCase()} LOADOUT`, 'warn');
+        this.addToast(`${WEAPONS[w].name.toUpperCase()} NOT IN ${this.loadoutDef().name.toUpperCase()} LOADOUT`, 'warn');
         this.audio.denied();
       }
       return;
     }
-    this.me.weapon = i; this.audio.ui();
+    this.me.weapon = w; this.audio.ui();
   }
 
   cycleSecondary() {
     if (!this.me) return;
-    const allowed = (this.loadoutDef().secondaries.length ? this.loadoutDef().secondaries : [3]).map((w) => clamp(w - 3, 0, 1));
+    const allowed = this.allowedSecondarySlots();
+    if (!allowed.length) return;
     if (allowed.length < 2) { this.audio.ui(); this.addToast('LOADOUT HAS ONE SECONDARY WEAPON', 'info'); return; }
-    const cur = allowed.indexOf(clamp(this.me.secondary, 0, 1));
+    const cur = allowed.indexOf(clamp(this.me.secondary | 0, 0, SECONDARY_WEAPONS.length - 1));
     this.me.secondary = allowed[(Math.max(0, cur) + 1) % allowed.length];
     this.audio.ui();
+    this.addToast(`${WEAPONS[secondaryWeaponAt(this.me.secondary)].name.toUpperCase()} READY`, 'info');
   }
 
-  selectSecondary(i) {
-    if (!this.me || i < 0 || i > 1) return;
-    const allowed = (this.loadoutDef().secondaries.length ? this.loadoutDef().secondaries : [3]).map((w) => clamp(w - 3, 0, 1));
-    if (!allowed.includes(i)) { this.audio.denied(); return; }
-    this.me.secondary = i; this.audio.ui();
+  selectSecondary(slot) {
+    if (!this.me || slot < 0 || slot >= SECONDARY_WEAPONS.length) return;
+    const allowed = this.allowedSecondarySlots();
+    if (!allowed.includes(slot)) { this.audio.denied(); return; }
+    this.me.secondary = slot; this.audio.ui();
   }
 
   shipBasis() {
@@ -2349,7 +2645,7 @@ export class Game {
   findSeekerTargetKey() {
     const origin = this.me.p;
     let best = null, bestScore = Infinity;
-    if (this.matchMode === 'coop') {
+    if (this.isPve()) {
       const fwd = _v1.set(0, 0, -1).applyQuaternion(this.me.q);
       for (const h of this.botRender) {
         if (!h) continue;
@@ -2377,46 +2673,73 @@ export class Game {
   firePrimary() {
     if (!this.matchActive || this.ended || !this.me || !this.me.alive) return;
     if (this.me.fireCd > 0) return;
-    const spec = WEAPONS[this.me.weapon];
-    if (this.me.energy < spec.cost) {
+    const w = this.me.weapon;
+    const spec = WEAPONS[w] || WEAPONS[0];
+    const cost = spec.cost * this.weaponEnergyMult();
+    if (this.me.energy < cost) {
       const now = performance.now();
       if (now > (this.nextDenyAt || 0)) { this.nextDenyAt = now + 900; this.addToast('ENERGY LOW', 'warn'); this.audio.denied(); }
       return;
     }
-    this.me.fireCd = 1 / spec.rate;
-    this.me.energy -= spec.cost;
+    this.me.fireCd = 1 / Math.max(0.1, spec.rate * this.weaponCooldownMult(w));
+    this.me.energy = Math.max(0, this.me.energy - cost);
     this.me.energyDelay = 0.42;
     const { fwd, right, up } = this.shipBasis();
     const origin = this.me.p.clone().addScaledVector(fwd, 2.15).addScaledVector(right, 0.55).addScaledVector(up, -0.28);
     const offsets = spec.shots === 3 ? [-spec.spread, 0, spec.spread] : [0];
-    const mult = this.buffMult() * this.identityClass().damage;
+    const mult = this.buffMult() * this.identityClass().damage * this.weaponDamageMult(w);
     for (const ang of offsets) {
       const dir = fwd.clone();
       if (ang) dir.applyAxisAngle(up, ang).normalize();
       this.addLocalProjectile(spec.w, origin, dir, null, mult);
     }
-    this.spawnSparkBurst(origin, spec.color, spec.w === 2 ? 5 : 2, 2.2);
-    this.audio.laser(spec.w);
-    if (spec.w === 2) this.shake = Math.min(1.2, this.shake + 0.1);
+    this.spawnSparkBurst(origin, spec.color, w === 2 || w === 5 ? 5 : 2, 2.2);
+    if (w === 5) this.audio.rail?.(); else this.audio.laser(spec.w);
+    if (w === 2 || w === 5) this.shake = Math.min(1.2, this.shake + (w === 5 ? 0.14 : 0.1));
   }
 
   fireSecondary() {
     if (!this.matchActive || this.ended || !this.me || !this.me.alive) return;
     if (this.me.secondaryCd > 0) return;
-    const idx = this.me.secondary;
-    const w = 3 + idx;
+    const slot = clamp(this.me.secondary | 0, 0, SECONDARY_WEAPONS.length - 1);
+    const w = secondaryWeaponAt(slot);
     const spec = WEAPONS[w];
-    if (this.me.ammo[idx] <= 0) {
+    if (!spec) return;
+    if ((this.me.ammo[slot] || 0) <= 0) {
       const now = performance.now();
       if (now > (this.nextDenyAt || 0)) { this.nextDenyAt = now + 900; this.addToast(`${spec.name.toUpperCase()} EMPTY`, 'warn'); this.audio.denied(); }
       return;
     }
-    this.me.ammo[idx]--;
-    this.me.secondaryCd = 1 / spec.rate;
-    const { fwd, up } = this.shipBasis();
+    this.me.ammo[slot] = Math.max(0, (this.me.ammo[slot] || 0) - 1);
+    this.me.secondaryCd = 1 / Math.max(0.1, spec.rate * this.weaponCooldownMult(w));
+    const { fwd, right, up } = this.shipBasis();
+    const mult = this.buffMult() * this.identityClass().damage * this.weaponDamageMult(w);
+    if (spec.mine) {
+      // Proximity mine: drop it behind the ship. It slows to a stop and waits for a target.
+      const origin = this.me.p.clone().addScaledVector(fwd, -1.8).addScaledVector(up, -0.4);
+      const dir = fwd.clone().multiplyScalar(-1).addScaledVector(this.me.v, 0.12);
+      if (dir.lengthSq() < 1e-4) dir.copy(fwd).multiplyScalar(-1);
+      dir.normalize();
+      this.addLocalProjectile(w, origin, dir, null, mult);
+      this.spawnSparkBurst(origin, spec.color, 6, 3.2);
+      this.audio.missile();
+      this.shake = Math.min(1.4, this.shake + 0.08);
+      return;
+    }
     const origin = this.me.p.clone().addScaledVector(fwd, 2.5).addScaledVector(up, -0.35);
-    const targetKey = idx === 1 ? this.findSeekerTargetKey() : null;
-    this.addLocalProjectile(w, origin, fwd.clone().normalize(), targetKey, this.buffMult() * this.identityClass().damage);
+    if (spec.volley > 1) {
+      const targetKey = this.findSeekerTargetKey();
+      const offsets = [-spec.spread, 0, spec.spread];
+      for (const ang of offsets) {
+        const dir = fwd.clone();
+        if (ang) dir.applyAxisAngle(up, ang).normalize();
+        const org = origin.clone().addScaledVector(right, ang * 16);
+        this.addLocalProjectile(w, org, dir, targetKey, mult);
+      }
+    } else {
+      const targetKey = spec.homing ? this.findSeekerTargetKey() : null;
+      this.addLocalProjectile(w, origin, fwd.clone().normalize(), targetKey, mult);
+    }
     this.spawnSparkBurst(origin, spec.color, 6, 3.5);
     this.audio.missile();
     this.shake = Math.min(1.4, this.shake + 0.16);
@@ -2485,14 +2808,14 @@ export class Game {
       const shieldCap = this.maxShield();
       if (p.type === 'shield' && this.me.shield < shieldCap - 0.5) { this.me.shield = Math.min(shieldCap, this.me.shield + 45); apply = true; label = 'SHIELD +45'; color = 0x58f0d5; }
       else if (p.type === 'energy' && this.me.energy < 98) { this.me.energy = 100; apply = true; label = 'ENERGY RESTORED'; color = 0xffe066; }
-      else if (p.type === 'ammo' && (this.me.ammo[0] < 12 || this.me.ammo[1] < 6)) { this.addAmmo(3, 1); apply = true; label = 'ORDNANCE +3 / +1'; color = 0xff9a4d; }
+      else if (p.type === 'ammo' && this.ammoNeedsResupply()) { this.addAmmo(3, 1); apply = true; label = 'ORDNANCE RESUPPLIED'; color = 0xff9a4d; }
       else if (p.type === 'quad') {
         this.buffs.quadUntil = now + POWERUP_TYPES.quad.duration; apply = true;
         label = 'OVERDRIVE — DAMAGE x1.75 FOR 14s'; color = POWERUP_TYPES.quad.hex;
       } else if (p.type === 'haste') {
         this.buffs.hasteUntil = now + POWERUP_TYPES.haste.duration; apply = true;
         label = 'AFTERBURNER — FLIGHT SPEED UP FOR 14s'; color = POWERUP_TYPES.haste.hex;
-      } else if (p.type === 'repair' && (this.me.shield < shieldCap - 0.5 || this.me.energy < 98 || this.me.ammo[0] < 12 || this.me.ammo[1] < 6)) {
+      } else if (p.type === 'repair' && (this.me.shield < shieldCap - 0.5 || this.me.energy < 98 || this.ammoNeedsResupply())) {
         this.me.shield = shieldCap; this.me.energy = 100; this.addAmmo(4, 2); apply = true;
         label = 'REPAIR KIT — FULL RESTORE'; color = POWERUP_TYPES.repair.hex;
       }
@@ -2516,26 +2839,29 @@ export class Game {
   // Projectiles, impacts and robot visuals
   // -------------------------------------------------------------------------
   addLocalProjectile(w, origin, dir, targetKey, dmgMult = 1) {
-    const spec = WEAPONS[w];
+    const spec = WEAPONS[w] || WEAPONS[0];
     const visual = this.effects.createPlayerShotVisual(w);
     this.effects.shotRoot.add(visual);
     visual.position.copy(origin);
-    if (w >= 3) visual.quaternion.setFromUnitVectors(_fwdZ, dir);
+    if (isSecondaryWeapon(w) || w === 5) visual.quaternion.setFromUnitVectors(_fwdZ, dir);
     const len = Math.hypot(dir.x, dir.y, dir.z) || 1;
     const nd = new THREE.Vector3(dir.x / len, dir.y / len, dir.z / len);
     this.localShots.push({
-      w, pos: origin.clone(), dir: nd, visual, local: true, homing: w === 4,
-      targetKey: targetKey || null, life: spec.life, radius: spec.radius, splash: spec.splash || 0, dmg: spec.dmg * dmgMult,
+      w, pos: origin.clone(), dir: nd, visual, local: true, homing: !!spec.homing, mine: !!spec.mine,
+      targetKey: targetKey || null, life: spec.life, radius: spec.radius, splash: spec.splash || 0,
+      dmg: spec.dmg * dmgMult, pierce: Math.max(0, spec.pierce | 0), hitIds: new Set(), age: 0,
     });
     const entry = [r2(origin.x), r2(origin.y), r2(origin.z), r3(nd.x), r3(nd.y), r3(nd.z), w];
     if (targetKey) entry.push(String(targetKey).slice(0, 28));
     this.outShots.push(entry);
   }
 
-  spawnRemoteShots(list) {
+  spawnRemoteShots(list, owner = '') {
     for (const entry of list) {
       if (!Array.isArray(entry) || entry.length < 7) continue;
-      const w = clamp(entry[6] | 0, 0, 4);
+      const w = entry[6] | 0;
+      if (!Number.isInteger(w) || !WEAPONS[w]) continue;
+      const spec = WEAPONS[w];
       const ox = +entry[0], oy = +entry[1], oz = +entry[2], dx = +entry[3], dy = +entry[4], dz = +entry[5];
       if (![ox, oy, oz, dx, dy, dz].every(Number.isFinite)) continue;
       const dl = Math.hypot(dx, dy, dz); if (dl < 1e-4) continue;
@@ -2544,9 +2870,10 @@ export class Game {
       this.effects.shotRoot.add(visual);
       const pos = new THREE.Vector3(ox, oy, oz);
       visual.position.copy(pos);
-      if (w >= 3) visual.quaternion.setFromUnitVectors(_fwdZ, dir);
+      if (isSecondaryWeapon(w) || w === 5) visual.quaternion.setFromUnitVectors(_fwdZ, dir);
       this.remoteShots.push({
-        w, pos, dir, visual, local: false, life: clamp(WEAPONS[w].life, 0.4, 5), homing: w === 4,
+        w, pos, dir, visual, local: false, life: clamp(spec.life, 0.4, 20), homing: isHomingWeapon(w), mine: !!spec.mine,
+        owner: String(owner || ''),
         targetKey: typeof entry[7] === 'string' ? entry[7].slice(0, 28) : null,
       });
     }
@@ -2571,15 +2898,113 @@ export class Game {
     return null;
   }
 
+  nearestFlare(pos, range = 26) {
+    let best = null, bestD = range * range;
+    for (const f of this.flares) {
+      if (!f || f.life <= 0) continue;
+      const d = pos.distanceToSquared(f.pos);
+      if (d < bestD) { bestD = d; best = f.pos; }
+    }
+    return best;
+  }
+
+  mineTrigger(s) {
+    const trig = 6.5 + s.radius;
+    const t2 = trig * trig;
+    if (this.isPve() && this.hostSim) {
+      for (const h of this.botRender) {
+        if (!h) continue;
+        const b = this.hostSim.bots[h.id];
+        if (!b || !b.alive || b.ally) continue;
+        const dx = h.pos.x - s.pos.x, dy = h.pos.y - s.pos.y, dz = h.pos.z - s.pos.z;
+        if (dx * dx + dy * dy + dz * dz <= t2) return true;
+      }
+      return false;
+    }
+    for (const pl of this.players.values()) {
+      if (!pl.joined || !pl.alive || !pl.online) continue;
+      if (this.matchMode === 'team' && this.teamOf(pl.pid) === this.teamOf(this.pid)) continue;
+      if (pl.pos.distanceToSquared(s.pos) <= t2) return true;
+    }
+    return false;
+  }
+
+  detonateMine(s, now) {
+    const pos = s.pos;
+    const spec = WEAPONS[s.w] || WEAPONS[0];
+    const pArr = [pos.x, pos.y, pos.z];
+    const r = s.splash || 8.5;
+    this.effects.explosion(pArr, 1.0, spec.color, this.camera);
+    this.effects.spawnBurst(pArr, spec.color, 14, 12, 0.4);
+    const d = this.me ? this.me.p.distanceTo(pos) : 25;
+    if (d < 70) this.audio.explosion(0.9, d * 1.8);
+    let first = true;
+    if (this.isPve() && this.hostSim) {
+      for (const h of this.botRender) {
+        if (!h) continue;
+        const b = this.hostSim.bots[h.id];
+        if (!b || !b.alive || b.ally) continue;
+        const dx = h.pos.x - pos.x, dy = h.pos.y - pos.y, dz = h.pos.z - pos.z;
+        const rr = r + (b.radius || 2);
+        if (dx * dx + dy * dy + dz * dz > rr * rr) continue;
+        const dmg = first ? s.dmg : s.dmg * 0.6;
+        first = false;
+        this.dealBotDamage(h.id, dmg, [h.pos.x, h.pos.y, h.pos.z], s.w, true);
+      }
+      return;
+    }
+    if (this.isPvp()) {
+      for (const pl of this.players.values()) {
+        if (!pl.joined || !pl.alive || !pl.online) continue;
+        if (this.matchMode === 'team' && this.teamOf(pl.pid) === this.teamOf(this.pid)) continue;
+        if (pl.pos.distanceTo(pos) > r + 2.2) continue;
+        const dmg = Math.max(1, Math.round(first ? s.dmg : s.dmg * 0.6));
+        first = false;
+        if (this.offline && pl.bot) this.damageOfflineBot(pl, dmg, this.pid, now);
+        else this.outEvents.push(['p_hit', pl.pid, dmg, this.pid, s.w]);
+        this.addWeaponXp(s.w, dmg);
+      }
+    }
+  }
+
   updateLocalShots(dt, now) {
     for (let i = this.localShots.length - 1; i >= 0; i--) {
       const s = this.localShots[i];
+      const spec = WEAPONS[s.w] || WEAPONS[0];
       s.life -= dt;
+      s.age = (s.age || 0) + dt;
+      if (s.mine) {
+        // Drifting proximity mine: slows to a stop, then waits for a hostile target.
+        const speed = spec.speed * Math.exp(-3.2 * s.age);
+        s.pos.addScaledVector(s.dir, speed * dt);
+        if (!insideBoxes(this.shotBoxes, s.pos.x, s.pos.y, s.pos.z)) {
+          s.pos.addScaledVector(s.dir, -speed * dt);
+          s.dir.multiplyScalar(-0.2);
+          s.age += 0.4;
+        }
+        const boom = s.life <= 0 || this.mineTrigger(s);
+        if (boom) {
+          this.detonateMine(s, now);
+          this.effects.shotRoot.remove(s.visual);
+          this.localShots.splice(i, 1);
+          continue;
+        }
+        s.visual.position.copy(s.pos);
+        s.visual.scale.setScalar(1 + 0.12 * Math.sin(this.time * 9 + i));
+        continue;
+      }
       if (s.homing) {
+        if (s.scaleReset !== true) { s.scaleReset = true; s.visual.scale.setScalar(1); }
         let tgt = this.resolveSeekTarget(s.targetKey);
-        if (!tgt) {
-          const nk = this.findSeekerTargetKey();
-          if (nk) { s.targetKey = nk; tgt = this.resolveSeekTarget(nk); }
+        // Decoy flares pull homing shots away from their target (not right after launch).
+        const flare = s.age > 0.6 ? this.nearestFlare(s.pos, 22) : null;
+        if (flare) { tgt = flare; s.decoy = true; }
+        else {
+          s.decoy = false;
+          if (!tgt) {
+            const nk = this.findSeekerTargetKey();
+            if (nk) { s.targetKey = nk; tgt = this.resolveSeekTarget(nk); }
+          }
         }
         if (tgt) {
           _v1.copy(tgt).sub(s.pos);
@@ -2587,7 +3012,7 @@ export class Game {
           if (len > 0.05) { _v1.multiplyScalar(1 / len); s.dir.lerp(_v1, Math.min(1, 3.5 * dt)).normalize(); }
         }
       }
-      const speed = WEAPONS[s.w].speed;
+      const speed = spec.speed;
       const total = speed * dt;
       const steps = Math.max(1, Math.min(7, Math.ceil(total / 0.9)));
       const stepLen = total / steps;
@@ -2601,7 +3026,7 @@ export class Game {
         if (s.life <= 0) removed = true;
         else {
           s.visual.position.copy(s.pos);
-          if (s.w >= 3) s.visual.quaternion.setFromUnitVectors(_fwdZ, s.dir);
+          if (isSecondaryWeapon(s.w) || s.w === 5) s.visual.quaternion.setFromUnitVectors(_fwdZ, s.dir);
         }
       }
       if (removed) {
@@ -2637,23 +3062,38 @@ export class Game {
         }
       }
     }
-    for (const h of this.botRender) {
-      if (!h) continue;
-      const b = this.hostSim?.bots[h.id];
-      if (!b || !b.alive || b.ally) continue;
-      const rr = b.radius + s.radius;
-      if (segmentDistanceSq(pA, pB, [h.pos.x, h.pos.y, h.pos.z]) <= rr * rr) {
-        this.impactLocalShot(s, pos, 'bot', h.id, now);
-        return true;
+    if (this.isPve() && this.hostSim) {
+      for (const h of this.botRender) {
+        if (!h) continue;
+        const b = this.hostSim.bots[h.id];
+        if (!b || !b.alive || b.ally) continue;
+        if (s.hitIds && s.hitIds.has('b' + h.id)) continue;
+        const rr = b.radius + s.radius;
+        if (segmentDistanceSq(pA, pB, [h.pos.x, h.pos.y, h.pos.z]) <= rr * rr) {
+          this.impactLocalShot(s, pos, 'bot', h.id, now);
+          // Railgun slugs pierce through a few targets and keep flying.
+          if (s.pierce > 0) {
+            s.pierce--;
+            if (s.hitIds) s.hitIds.add('b' + h.id);
+            return false;
+          }
+          return true;
+        }
       }
     }
-    if (this.matchMode === 'anarchy' || this.matchMode === 'team') {
+    if (this.isPvp()) {
       for (const pl of this.players.values()) {
         if (!pl.joined || !pl.alive || !pl.online) continue;
         if (this.matchMode === 'team' && this.teamOf(pl.pid) === this.teamOf(this.pid)) continue;
+        if (s.hitIds && s.hitIds.has('p' + pl.pid)) continue;
         const rr = 2.2 + s.radius;
         if (segmentDistanceSq(pA, pB, [pl.pos.x, pl.pos.y, pl.pos.z]) <= rr * rr) {
           this.impactLocalShot(s, pos, 'player', pl.pid, now);
+          if (s.pierce > 0) {
+            s.pierce--;
+            if (s.hitIds) s.hitIds.add('p' + pl.pid);
+            return false;
+          }
           return true;
         }
       }
@@ -2662,20 +3102,22 @@ export class Game {
   }
 
   impactLocalShot(s, pos, kind, targetId, now) {
-    const spec = WEAPONS[s.w];
+    const spec = WEAPONS[s.w] || WEAPONS[0];
     const pArr = [pos.x, pos.y, pos.z];
-    const heavy = s.w >= 2;
+    const heavy = isHeavyWeapon(s.w);
+    const boomSize = isSecondaryWeapon(s.w) ? 0.9 : 0.55;
+    const boomLevel = isSecondaryWeapon(s.w) ? 0.9 : 0.5;
     if (kind === 'wall') {
       this.effects.spawnBurst(pArr, spec.color, heavy ? 8 : 3, heavy ? 9 : 4, 0.3);
       if (heavy) {
-        this.effects.explosion(pArr, s.w >= 3 ? 0.8 : 0.5, spec.color, this.camera);
+        this.effects.explosion(pArr, isSecondaryWeapon(s.w) ? 0.8 : 0.5, spec.color, this.camera);
         const d = this.me ? this.me.p.distanceTo(pos) : 30;
         if (d < 40) this.audio.explosion(0.5, d * 2);
       }
       return;
     }
     if (kind === 'reactor') {
-      this.hitReactorDamage(s.dmg);
+      this.hitReactorDamage(s.dmg, s.w);
       this.effects.spawnBurst(pArr, 0xffd36b, heavy ? 12 : 5, heavy ? 14 : 7, 0.4);
       if (heavy) this.effects.explosion(pArr, 0.8, spec.color, this.camera);
       return;
@@ -2683,6 +3125,7 @@ export class Game {
     if (kind === 'relay') {
       const rid = targetId | 0;
       this.hitMarkerUntil = now + 140;
+      this.addWeaponXp(s.w, s.dmg);
       if (this.isHost && this.hostSim) {
         this.applyHostEvents(this.hostSim.applyRelayHit(rid, s.dmg, this.pid));
       } else {
@@ -2691,9 +3134,9 @@ export class Game {
       this.audio.hit();
       this.effects.spawnBurst(pArr, 0x58e9ff, heavy ? 12 : 5, heavy ? 12 : 6, 0.35);
       if (heavy) {
-        this.effects.explosion(pArr, s.w >= 3 ? 0.9 : 0.55, spec.color, this.camera);
+        this.effects.explosion(pArr, boomSize, spec.color, this.camera);
         const d = this.me ? this.me.p.distanceTo(pos) : 25;
-        this.audio.explosion(s.w >= 3 ? 0.9 : 0.5, d * 1.8);
+        this.audio.explosion(boomLevel, d * 1.8);
       }
       return;
     }
@@ -2718,9 +3161,9 @@ export class Game {
       }
       this.effects.spawnBurst(targetPos, spec.color, heavy ? 12 : 5, heavy ? 12 : 6, 0.35);
       if (heavy) {
-        this.effects.explosion(pArr, s.w >= 3 ? 0.9 : 0.55, spec.color, this.camera);
+        this.effects.explosion(pArr, boomSize, spec.color, this.camera);
         const d = this.me ? this.me.p.distanceTo(pos) : 25;
-        this.audio.explosion(s.w >= 3 ? 0.9 : 0.5, d * 1.8);
+        this.audio.explosion(boomLevel, d * 1.8);
       }
       void b;
       return;
@@ -2731,6 +3174,7 @@ export class Game {
       const dmg = Math.max(1, Math.round(s.dmg));
       if (this.offline && target.bot) this.damageOfflineBot(target, dmg, this.pid, now);
       else this.outEvents.push(['p_hit', target.pid, dmg, this.pid, s.w]);
+      this.addWeaponXp(s.w, dmg);
       this.hitMarkerUntil = now + 140;
       this.audio.hit();
       const tp = [target.pos.x, target.pos.y, target.pos.z];
@@ -2744,13 +3188,14 @@ export class Game {
             const sd = Math.max(1, Math.round(s.dmg * 0.55));
             if (this.offline && other.bot) this.damageOfflineBot(other, sd, this.pid, now);
             else this.outEvents.push(['p_hit', other.pid, sd, this.pid, s.w]);
+            this.addWeaponXp(s.w, sd);
           }
         }
       }
       if (heavy) {
-        this.effects.explosion(tp, s.w >= 3 ? 0.9 : 0.55, spec.color, this.camera);
+        this.effects.explosion(tp, boomSize, spec.color, this.camera);
         const d = this.me ? this.me.p.distanceTo(pos) : 25;
-        this.audio.explosion(s.w >= 3 ? 0.9 : 0.5, d * 1.8);
+        this.audio.explosion(boomLevel, d * 1.8);
       }
     }
   }
@@ -2759,6 +3204,7 @@ export class Game {
     if (!this.matchActive || this.ended) return;
     if (this.hostSim?.bots[botId]?.ally) return;
     const amount = Math.max(0.1, Math.round(dmg * 10) / 10);
+    if (w !== null && w !== undefined) this.addWeaponXp(w, amount);
     if (this.isHost && this.hostSim) {
       const events = this.hostSim.applyHit(botId, amount, this.pid, performance.now());
       this.applyHostEvents(events);
@@ -2770,9 +3216,10 @@ export class Game {
     if (direct) this.audio.hit();
   }
 
-  hitReactorDamage(dmg) {
+  hitReactorDamage(dmg, w = null) {
     if (this.matchMode !== 'coop' || !this.hostSim || this.hostSim.reactorHp <= 0) return;
     const amount = Math.max(0.1, Math.round(dmg * 10) / 10);
+    if (w !== null && w !== undefined) this.addWeaponXp(w, amount);
     if (this.isHost) {
       const events = this.hostSim.applyReactorHit(amount, performance.now());
       this.applyHostEvents(events);
@@ -2786,23 +3233,32 @@ export class Game {
   updateRemoteShots(dt) {
     for (let i = this.remoteShots.length - 1; i >= 0; i--) {
       const s = this.remoteShots[i];
+      const spec = WEAPONS[s.w] || WEAPONS[0];
       s.life -= dt;
+      if (s.mine) {
+        // Remote mines stay where they were dropped and just pulse until they expire.
+        if (s.life <= 0) { this.effects.shotRoot.remove(s.visual); this.remoteShots.splice(i, 1); continue; }
+        s.visual.position.copy(s.pos);
+        s.visual.scale.setScalar(1 + 0.12 * Math.sin(this.time * 9 + i));
+        continue;
+      }
       if (s.homing) {
-        const tgt = this.resolveSeekTarget(s.targetKey);
+        const flare = this.nearestFlare(s.pos, 26);
+        const tgt = flare || this.resolveSeekTarget(s.targetKey);
         if (tgt) {
           _v1.copy(tgt).sub(s.pos);
           if (_v1.lengthSq() > 0.01) { _v1.normalize(); s.dir.lerp(_v1, Math.min(1, 3.5 * dt)).normalize(); }
         }
       }
-      s.pos.addScaledVector(s.dir, WEAPONS[s.w].speed * dt);
+      s.pos.addScaledVector(s.dir, spec.speed * dt);
       let remove = false;
       if (!insideBoxes(this.shotBoxes, s.pos.x, s.pos.y, s.pos.z)) {
-        if (this.me && s.pos.distanceToSquared(this.me.p) < 6400) this.effects.spawnBurst([s.pos.x, s.pos.y, s.pos.z], WEAPONS[s.w].color, 4, 5, 0.3);
+        if (this.me && s.pos.distanceToSquared(this.me.p) < 6400) this.effects.spawnBurst([s.pos.x, s.pos.y, s.pos.z], spec.color, 4, 5, 0.3);
         remove = true;
       } else if (s.life <= 0) remove = true;
       if (remove) { this.effects.shotRoot.remove(s.visual); this.remoteShots.splice(i, 1); continue; }
       s.visual.position.copy(s.pos);
-      if (s.w >= 3) s.visual.quaternion.setFromUnitVectors(_fwdZ, s.dir);
+      if (isSecondaryWeapon(s.w) || s.w === 5) s.visual.quaternion.setFromUnitVectors(_fwdZ, s.dir);
     }
   }
 
@@ -2810,7 +3266,7 @@ export class Game {
     const styles = [
       { color: 0xff5a45, rad: 0.28, css: '#ff5a45' }, { color: 0xffe066, rad: 0.2, css: '#ffe066' },
       { color: 0xb58cff, rad: 0.3, css: '#b58cff' }, { color: 0xff9a3d, rad: 0.38, css: '#ff9a3d' },
-      { color: 0xff5fb2, rad: 0.32, css: '#ff5fb2' },
+      { color: 0xff5fb2, rad: 0.32, css: '#ff5fb2' }, { color: 0x9dff6a, rad: 0.42, css: '#9dff6a' },
     ];
     let played = 0;
     for (const e of list) {
@@ -2818,7 +3274,7 @@ export class Game {
       const ox = +e[0], oy = +e[1], oz = +e[2], dx = +e[3], dy = +e[4], dz = +e[5];
       if (![ox, oy, oz, dx, dy, dz].every(Number.isFinite)) continue;
       const dl = Math.hypot(dx, dy, dz); if (dl < 1e-4) continue;
-      const style = clamp(e[8] | 0, 0, 4); const st = styles[style];
+      const style = clamp(e[8] | 0, 0, 5); const st = styles[style] || styles[0];
       const dir = new THREE.Vector3(dx / dl, dy / dl, dz / dl);
       const pos = new THREE.Vector3(ox, oy, oz);
       const visual = this.effects.createEnemyShotVisual(style);
@@ -2852,7 +3308,7 @@ export class Game {
             const rr = 1.8 + s.rad;
             if (segmentDistanceSq([_v2.x, _v2.y, _v2.z], [s.pos.x, s.pos.y, s.pos.z], [me.p.x, me.p.y, me.p.z]) <= rr * rr) {
               this.effects.spawnBurst([s.pos.x, s.pos.y, s.pos.z], s.color, 8, 8, 0.35);
-              this.applyLocalDamage(s.dmg, null, null, now);
+              this.applyLocalDamage(s.dmg, null, null, now, s.pos);
               dead = true; break;
             }
           }
@@ -2863,11 +3319,11 @@ export class Game {
     }
   }
 
-  applyLocalDamage(amount, attackerPid, w, now) {
+  applyLocalDamage(amount, attackerPid, w, now, srcPos = null) {
     if (!this.me || !this.me.alive || this.ended) return;
     if (now < this.me.invulnUntil) return;
     if (this.matchMode === 'team' && attackerPid && attackerPid !== this.pid && this.teamOf(attackerPid) === this.teamOf(this.pid)) return;
-        const dmg = Math.round((clamp(Number(amount) || 0, 0, 200) / Math.max(0.5, this.identityClass().shield || 1)) * 10) / 10;
+    const dmg = Math.round((clamp(Number(amount) || 0, 0, 200) / Math.max(0.5, this.identityClass().shield || 1)) * 10) / 10;
     if (dmg <= 0) return;
 
     this.me.shield = Math.max(0, this.me.shield - dmg);
@@ -2875,7 +3331,80 @@ export class Game {
     this.damageFlash = Math.min(1.3, this.damageFlash + 0.32 + dmg / 85);
     this.shake = Math.min(2.3, this.shake + 0.24 + dmg / 85);
     this.audio.damage();
+    this.recordThreat(attackerPid, srcPos, now, dmg);
     if (this.me.shield <= 0) this.handleLocalDeath(attackerPid, w);
+  }
+
+  // Remember where a hit came from so the HUD can point a red arc at the attacker.
+  recordThreat(attackerPid, srcPos, now, dmg) {
+    let sx = null, sy = null, sz = null;
+    if (srcPos) {
+      if (srcPos.isVector3) { sx = srcPos.x; sy = srcPos.y; sz = srcPos.z; }
+      else { sx = Number(srcPos[0]); sy = Number(srcPos[1]); sz = Number(srcPos[2]); }
+      if (!Number.isFinite(sx) || !Number.isFinite(sy) || !Number.isFinite(sz)) { sx = null; sy = null; sz = null; }
+    }
+    if (sx === null && attackerPid) {
+      const pl = this.players.get(attackerPid);
+      const p = pl ? (pl.pos || pl.targetPos) : null;
+      if (p) { sx = p.x; sy = p.y; sz = p.z; }
+    }
+    if (sx === null || !this.me) return;
+    const dx = sx - this.me.p.x, dy = sy - this.me.p.y, dz = sz - this.me.p.z;
+    const len = Math.hypot(dx, dy, dz);
+    if (len < 0.01) return;
+    this.threatDirs.push({ dx: dx / len, dy: dy / len, dz: dz / len, at: now, power: clamp(dmg / 28, 0.45, 1.6) });
+    if (this.threatDirs.length > 8) this.threatDirs.splice(0, this.threatDirs.length - 8);
+  }
+
+  // Track incoming homing missiles so the HUD and audio can warn the pilot.
+  updateThreats(dt, now) {
+    const me = this.me;
+    if (this.threatDirs.length) this.threatDirs = this.threatDirs.filter((t) => now - t.at < 1800);
+    if (!me || !me.alive || !this.matchActive || this.ended) { this.missileWarn = null; return; }
+    let best = null, bestD = Infinity;
+    for (const s of this.remoteShots) {
+      if (!isHomingWeapon(s.w) || s.mine) continue;
+      // Co-op has no enemy homing weapons, and team-mates' missiles are never a threat.
+      if (this.matchMode === 'coop') continue;
+      if (this.matchMode === 'team' && s.owner && s.owner !== this.pid && this.teamOf(s.owner) === this.teamOf(this.pid)) continue;
+      let locked = s.targetKey === `p${this.pid}`;
+      const dx = me.p.x - s.pos.x, dy = me.p.y - s.pos.y, dz = me.p.z - s.pos.z;
+      const d2 = dx * dx + dy * dy + dz * dz;
+      if (!locked && d2 < 80 * 80) {
+        const d = Math.sqrt(d2) || 1;
+        if ((dx * s.dir.x + dy * s.dir.y + dz * s.dir.z) / d > 0.9) locked = true;
+      }
+      if (!locked) continue;
+      if (d2 < bestD) { bestD = d2; best = { dx: -dx, dy: -dy, dz: -dz, dist: Math.sqrt(d2) }; }
+    }
+    if (!best) { this.missileWarn = null; return; }
+    const len = best.dist || 1;
+    this.missileWarn = { dx: best.dx / len, dy: best.dy / len, dz: best.dz / len, dist: best.dist };
+    if (now >= (this.nextLockBeepAt || 0)) {
+      this.audio.lockBeep?.();
+      this.nextLockBeepAt = now + (best.dist < 35 ? 160 : 300);
+    }
+  }
+
+  drawThreatOverlay(now) {
+    const canvas = this.dom.threatCanvas;
+    if (!canvas) return;
+    const show = this.screenMode === 'match' && this.matchActive && !this.ended && !!this.me && !this.pendingJoin && this.settings.visualAlerts !== false;
+    const dirs = show ? this.threatDirs.filter((t) => now - t.at < 1800) : [];
+    const missile = show ? this.missileWarn : null;
+    let camDirs = [];
+    let m = null;
+    if (dirs.length || missile) {
+      const inv = _q1.copy(this.camera.quaternion).invert();
+      const toAngle = (dx, dy, dz) => {
+        _v1.set(dx, dy, dz).applyQuaternion(inv);
+        if (_v1.lengthSq() < 1e-6) return Math.PI;
+        return Math.atan2(_v1.x, _v1.y);
+      };
+      camDirs = dirs.map((t) => ({ angle: toAngle(t.dx, t.dy, t.dz), age: now - t.at, power: t.power || 1 }));
+      if (missile) m = { angle: toAngle(missile.dx, missile.dy, missile.dz), dist: missile.dist, pulse: 0.5 + 0.5 * Math.sin(now / 90) };
+    }
+    drawThreats(canvas, { dirs: camDirs, missile: m });
   }
 
   updateBotsVisual(dt) {
@@ -2986,6 +3515,14 @@ export class Game {
       return;
     }
     if (this.chatOpen || this.ended) return;
+    if (this.upgradeOpen) {
+      if (e.repeat) { e.preventDefault(); return; }
+      const pauseEl = document.getElementById('pause-overlay');
+      if (pauseEl && !pauseEl.classList.contains('hidden')) return;
+      const pick = e.code === 'Digit1' || e.code === 'Numpad1' ? 0 : e.code === 'Digit2' || e.code === 'Numpad2' ? 1 : e.code === 'Digit3' || e.code === 'Numpad3' ? 2 : -1;
+      if (pick >= 0) { e.preventDefault(); this.pickUpgrade(pick); }
+      return;
+    }
     this.keys.add(e.code);
     if (action === 'flare') { e.preventDefault(); this.fireFlare(); return; }
     if (action === 'nextWeapon') { this.cycleSecondary(); return; }
@@ -2996,6 +3533,7 @@ export class Game {
       case 'Digit1': this.selectPrimary(0); break;
       case 'Digit2': this.selectPrimary(1); break;
       case 'Digit3': this.selectPrimary(2); break;
+      case 'Digit4': this.selectPrimary(3); break;
       case 'KeyZ': this.sendRadio('attack'); break;
       case 'KeyG': this.sendRadio('defend'); break;
       case 'KeyH': this.sendRadio('help'); break;
@@ -3158,7 +3696,7 @@ export class Game {
     f = clamp(f, -1, 1); s = clamp(s, -1, 1); u = clamp(u, -1, 1);
 
     const haste = now < this.buffs.hasteUntil;
-    const speedK = (haste ? 1.32 : 1) * cls.speed;
+    const speedK = (haste ? 1.32 : 1) * cls.speed * this.flightSpeedMult();
     const boosting = boostHeld && (f !== 0 || s !== 0 || u !== 0) && me.boost > 0.5;
     me.flags = boosting ? 1 : 0;
     if (boosting) me.boost = Math.max(0, me.boost - 30 * dt);
@@ -3180,7 +3718,7 @@ export class Game {
     }
     const drifting = !f && !s && !u;
     me.v.multiplyScalar(Math.exp(-(assist && drifting ? 2.35 : 1.38) * dt));
-    const cap = (boosting ? 56 : 40) * (haste ? 1.2 : 1) * cls.speed;
+    const cap = (boosting ? 56 : 40) * (haste ? 1.2 : 1) * cls.speed * this.flightSpeedMult();
     const sp = me.v.length();
     if (sp > cap) me.v.multiplyScalar(cap / sp);
 
@@ -3193,7 +3731,7 @@ export class Game {
         if (insideBoxes(this.playerBoxes, me.p.x + sx, me.p.y, me.p.z)) me.p.x += sx; else me.v.x *= -0.05;
         if (insideBoxes(this.playerBoxes, me.p.x, me.p.y + sy, me.p.z)) me.p.y += sy; else me.v.y *= -0.05;
         if (insideBoxes(this.playerBoxes, me.p.x, me.p.y, me.p.z + sz)) me.p.z += sz; else me.v.z *= -0.05;
-        if (this.matchMode === 'coop' && this.hostSim && this.hostSim.reactorHp > 0) {
+        if (this.isPve() && this.hostSim && this.hostSim.reactorHp > 0) {
           const rp = this.world.reactorPos;
           const dx = me.p.x - rp[0], dy = me.p.y - rp[1], dz = me.p.z - rp[2];
           const d = Math.hypot(dx, dy, dz);
@@ -3285,6 +3823,10 @@ export class Game {
     me.flareCd = Math.max(0, me.flareCd - dt);
     me.energyDelay = Math.max(0, me.energyDelay - dt);
     if (me.alive && me.energyDelay <= 0 && me.energy < SHIP_MAX_ENERGY) me.energy = Math.min(SHIP_MAX_ENERGY, me.energy + 15 * dt);
+    const regenStacks = this.upgradeCount('regen');
+    if (regenStacks > 0 && me.alive && this.matchActive && !this.ended && now - (me.lastDamageAt || 0) > 5000 && me.shield < this.maxShield()) {
+      me.shield = Math.min(this.maxShield(), me.shield + 3 * regenStacks * dt);
+    }
     if (me.alive && me.flares < FLARE.max) {
       me.flareCharge += dt;
       if (me.flareCharge >= FLARE.recharge) { me.flares++; me.flareCharge -= FLARE.recharge; }
@@ -3297,7 +3839,7 @@ export class Game {
       const events = this.hostSim.update(dt, this.buildPlayerViews(), now);
       if (events.length) this.applyHostEvents(events);
       if (this.hostSim.timedOut) { this.hostSim.timedOut = false; this.hostEndMatch('failed', 'MELTDOWN'); }
-      else if (this.matchMode !== 'coop' && this.hostSim.roundExpired) {
+      else if (this.isPvp() && this.hostSim.roundExpired) {
         this.hostSim.roundExpired = false;
         const detail = this.roundWinnerDetail();
         this.hostEndMatch('anarchy', detail);
@@ -3309,7 +3851,7 @@ export class Game {
       }
     }
 
-    this.reactorHp = this.matchMode === 'coop' ? this.hostSim.reactorHp : this.reactorMax;
+    this.reactorHp = this.isPve() ? this.hostSim.reactorHp : this.reactorMax;
     this.escapeActive = this.matchMode === 'coop' && this.hostSim.escapeActive;
     this.escapeRemaining = this.hostSim.escapeRemaining;
     if (this.escapeActive && !this.reactorDownHandled) this.handleReactorDown();
@@ -3323,12 +3865,13 @@ export class Game {
     this.updateLocalShots(dt, now);
     this.updateRemoteShots(dt);
     this.updateEnemyShots(dt, now);
+    this.updateThreats(dt, now);
 
     if (this.matchActive && !this.ended && !me.alive && me.respawnAt && now >= me.respawnAt) this.respawnLocal(now);
 
-    // Co-op revive: hold R near a downed ally to bring them back.
+    // Co-op and Survival revive: hold R near a downed ally to bring them back.
     this.reviveCooldown = Math.max(0, this.reviveCooldown - dt);
-    if (this.matchMode === 'coop' && me.alive && this.matchActive && !this.ended && this.isDown('revive', 'KeyR') && this.reviveCooldown <= 0) {
+    if (this.isPve() && me.alive && this.matchActive && !this.ended && this.isDown('revive', 'KeyR') && this.reviveCooldown <= 0) {
       for (const pl of this.players.values()) {
         if (!pl.joined || !pl.online || pl.alive) continue;
         if (now - pl.lastRecv > 4500) continue;
@@ -3374,6 +3917,20 @@ export class Game {
       }
     }
 
+    // Optional bonus objective: fly into the hidden intel core to recover it for score.
+    if (this.matchActive && !this.ended && me.alive && this.hostSim && this.isPve() && this.world.intel && !this.hostSim.intelCollected) {
+      const ip = this.world.intel.pos;
+      const ix = me.p.x - ip[0], iy = me.p.y - ip[1], iz = me.p.z - ip[2];
+      const ir = this.world.intel.radius || INTEL.radius;
+      if (ix * ix + iy * iy + iz * iz < ir * ir) {
+        if (this.isHost) this.applyHostEvents(this.hostSim.applyIntelCollect(this.pid));
+        else if (now - (this.lastIntelReqAt || 0) > 900) {
+          this.lastIntelReqAt = now;
+          this.outEvents.push(['intel_req', this.pid]);
+        }
+      }
+    }
+
     this.updateCamera(dt);
 
     if (this.matchActive && !this.ended) {
@@ -3387,6 +3944,7 @@ export class Game {
     this.shake *= Math.exp(-4.4 * dt);
     this.alarmPulse += dt;
     this.updateHud(dt, now);
+    this.drawThreatOverlay(now);
   }
 
   // Local offline practice drill: solo co-op on Foundry Ring, no server or rankings.
@@ -3441,18 +3999,19 @@ export class Game {
     this.worldSeed = (Number.isFinite(+opts.seed) && +opts.seed > 0 ? Math.floor(+opts.seed) : (Math.floor(Math.random() * 0xffffffff) || 7)) >>> 0;
     this.screenMode = 'match';
     this.offline = true;
-    const pilotBots = mode === 'coop' ? 0 : clamp(Math.floor(Number(opts.bots ?? 3) || 0), 0, 6);
-    const wingmen = mode === 'coop' ? clamp(Math.floor(Number(opts.wingmen) || 0), 0, MAX_WINGMEN) : 0;
+    const pve = mode === 'coop' || mode === 'survival';
+    const pilotBots = pve ? 0 : clamp(Math.floor(Number(opts.bots ?? 3) || 0), 0, 6);
+    const wingmen = pve ? clamp(Math.floor(Number(opts.wingmen) || 0), 0, MAX_WINGMEN) : 0;
     const modifier = normalizeModifier(opts.modifier, mode);
     const rules = {
-      relays: opts.relays !== false,
+      relays: mode === 'coop' && opts.relays !== false,
       objective: mode === 'coop' && OBJECTIVE_IDS.includes(opts.objective) ? opts.objective : 'core',
       boss: mode === 'coop' && opts.boss !== false,
       hazards: opts.hazards !== false,
-      killLimit: Math.floor(Number(opts.killLimit) || KILL_LIMIT),
-      roundMinutes: Math.floor(Number(opts.roundMinutes === undefined ? 6 : opts.roundMinutes) || 0),
-      botCount: mode === 'coop' ? wingmen : 0,
-      crew: mode === 'coop' ? 1 + wingmen : 1,
+      killLimit: pve ? 0 : Math.floor(Number(opts.killLimit) || KILL_LIMIT),
+      roundMinutes: pve ? 0 : Math.floor(Number(opts.roundMinutes === undefined ? 6 : opts.roundMinutes) || 0),
+      botCount: pve ? wingmen : 0,
+      crew: pve ? 1 + wingmen : 1,
       modifier,
     };
     const world = createWorld(this.worldSeed, mode, difficulty, { mapId, rules });
@@ -3474,14 +4033,18 @@ export class Game {
     this.opts.onEnterGame?.();
     this.audio.startEngine(); this.audio.init(); this.audio.setAlarm(false);
     if (pilotBots) this.spawnOfflineBots(pilotBots, mode, this.team);
-    const modeLabel = mode === 'coop' ? 'MINE RUN' : mode === 'team' ? 'TEAM ANARCHY' : 'ANARCHY';
-    const sub = mode === 'coop' ? `${String(world.mapName || '').toUpperCase()} // OFFLINE SOLO` : `OFFLINE VS ${pilotBots} PILOT BOT${pilotBots === 1 ? '' : 'S'}`;
+    const modeLabel = mode === 'coop' ? 'MINE RUN' : mode === 'survival' ? 'SURVIVAL' : mode === 'team' ? 'TEAM ANARCHY' : 'ANARCHY';
+    const sub = mode === 'coop' ? `${String(world.mapName || '').toUpperCase()} // OFFLINE SOLO`
+      : mode === 'survival' ? `${String(world.mapName || '').toUpperCase()} // DEFEND THE REACTOR FOR ${SURVIVAL.waves} WAVES`
+        : `OFFLINE VS ${pilotBots} PILOT BOT${pilotBots === 1 ? '' : 'S'}`;
     const bannerTitle = opts.bannerTitle ? String(opts.bannerTitle) : `SOLO // ${modeLabel}`;
     const bannerSub = opts.bannerSub ? String(opts.bannerSub) : sub;
     this.showBanner(bannerTitle, bannerSub, 3.0);
-    this.addFeed(mode === 'coop' ? 'OFFLINE SORTIE — PROGRESS IS SAVED ON THIS DEVICE' : `OFFLINE ${modeLabel} — FIRST TO ${world.killLimit} KILLS`, 'info');
+    this.addFeed(pve ? 'OFFLINE SORTIE — PROGRESS IS SAVED ON THIS DEVICE' : `OFFLINE ${modeLabel} — FIRST TO ${world.killLimit} KILLS`, 'info');
     if (world.modifier !== 'none') this.addFeed(`MODIFIER — ${MODIFIERS[world.modifier]?.short || world.modifier.toUpperCase()}`, 'warn');
     if (wingmen > 0) this.addFeed(`${wingmen} WINGMAN DRONE${wingmen === 1 ? '' : 'S'} LAUNCHED — THEY HUNT ROBOTS FOR YOU`, 'good');
+    if (mode === 'survival') this.addFeed(`SURVIVAL — KEEP ROBOTS AWAY FROM THE REACTOR FOR ${SURVIVAL.waves} WAVES · UPGRADE CARDS EVERY THIRD WAVE`, 'warn');
+    if (pve && world.intel) this.addFeed('OPTIONAL: RECOVER THE HIDDEN INTEL CORE FOR +500 SCORE', 'info');
     if (mode === 'coop' && world.objective === 'blackbox') this.addFeed('RECOVER THE BLACK BOX BEFORE ATTACKING THE REACTOR', 'info');
     if (mode === 'coop' && world.objective === 'drill') this.addFeed('GUARD THE MINING DRILL UNTIL IT CORES THE REACTOR', 'info');
     if (mode === 'coop' && world.bossEnabled) this.addFeed('CORE WARDEN PRIME GUARDS THE REACTOR — THREE PHASES', 'danger');
@@ -3659,10 +4222,11 @@ export class Game {
       this.addFeed(`YOU ▸ ${target.name} +100`, 'self');
       this.killMarkerUntil = performance.now() + 450;
       this.audio.kill();
+      this.checkKillStreakUpgrade();
     } else if (attackerPid) {
       this.addFeed(`${this.nameOf(attackerPid)} ▸ ${target.name} +100`, 'kill');
     }
-    if (this.matchMode !== 'coop' && attackerPid && !this.ended && ksCheck(this, attackerPid)) {
+    if (this.isPvp() && attackerPid && !this.ended && ksCheck(this, attackerPid)) {
       const detail = this.winDetailFor(attackerPid);
       this.endMatchLocal('anarchy', detail, detail);
     }
@@ -3678,7 +4242,7 @@ export class Game {
       if (h.slow) me.v.multiplyScalar(Math.max(0.2, 1 - h.slow * dt));
       if (this.hazardTick <= 0) {
         this.hazardTick = 0.5;
-        this.applyLocalDamage(h.dps * 0.5 * (this.world?.hazardDamageMult || 1), null, null, now);
+        this.applyLocalDamage(h.dps * 0.5 * (this.world?.hazardDamageMult || 1), null, null, now, h.pos);
         if (now > this.nextHazardToastAt) {
           this.nextHazardToastAt = now + 3600;
           this.addToast(`${String(h.name || 'HAZARD').toUpperCase()} — HULL DAMAGE`, 'warn');
@@ -3728,7 +4292,8 @@ export class Game {
     const active = this.matchActive && !ended;
 
     if (dom.damageVignette) dom.damageVignette.style.opacity = String(clamp(this.damageFlash * 0.72, 0, 1));
-    const alarm = this.escapeActive && !ended;
+    const reactorCritical = this.matchMode === 'survival' && this.reactorHp > 0 && this.reactorHp / Math.max(1, this.reactorMax) < 0.3;
+    const alarm = (this.escapeActive || reactorCritical) && !ended;
     if (dom.hud) dom.hud.classList.toggle('alarm-on', alarm);
     if (dom.alarmVignette) dom.alarmVignette.style.opacity = alarm ? String(0.3 + 0.18 * Math.sin(this.alarmPulse * 6)) : '0';
     if (dom.hitmarker) {
@@ -3742,11 +4307,11 @@ export class Game {
     if (!me.alive && active) {
       this.setVisible('respawn-overlay', true);
       if (dom.respawnCount) dom.respawnCount.textContent = String(Math.max(0, Math.ceil((me.respawnAt - now) / 1000)));
-      if (dom.respawnBy) dom.respawnBy.textContent = this.matchMode === 'coop'
+      if (dom.respawnBy) dom.respawnBy.textContent = this.isPve()
         ? 'DOWNED — AN ALLY CAN REVIVE YOU (THEY HOLD R NEAR YOU) · AUTO-REBUILD AT THE BAY'
         : this.matchMode === 'team' ? `REDEPLOYING WITH ${TEAM_SHORT[this.team] || 'YOUR SQUAD'}` : 'REDEPLOYING AT A CLEAR BAY';
       const respTitle = dom.respawnOverlay?.querySelector('span');
-      if (respTitle) respTitle.textContent = this.matchMode === 'coop' ? 'SHIP DOWN — WAITING FOR REVIVE' : 'SHIP DESTROYED';
+      if (respTitle) respTitle.textContent = this.isPve() ? 'SHIP DOWN — WAITING FOR REVIVE' : 'SHIP DESTROYED';
     } else this.setVisible('respawn-overlay', false);
 
     const mapVisible = active && (this.mapHeld || this.mapOpen);
@@ -3766,7 +4331,18 @@ export class Game {
     const world = this.world;
     const rp = world.reactorPos, ep = world.exitPos;
     const limit = world.killLimit || KILL_LIMIT;
-    if (this.matchMode === 'coop') {
+    if (this.matchMode === 'survival') {
+      const waves = this.world?.survival?.waves || SURVIVAL.waves;
+      const wave = Math.max(0, Math.floor(this.hostSim.wave || 0));
+      const survived = Math.max(0, Math.floor(this.hostSim.survived || 0));
+      targetPos = rp; targetLabel = 'REACTOR'; objColor = '#ff6a75';
+      objTitle = 'SURVIVAL — DEFEND THE REACTOR';
+      objText = this.hostSim.survivalWon
+        ? `All ${waves} waves cleared — reactor secure`
+        : this.hostSim.waveActive
+          ? `Clear wave ${wave} of ${waves} — keep robots away from the reactor core`
+          : `Wave ${Math.min(waves, survived + 1)} incoming — form up around the reactor`;
+    } else if (this.matchMode === 'coop') {
       const relaysAlive = this.hostSim.relays.filter((r) => r.alive).length;
       const objective = this.world.objective || 'core';
       const sealedBox = objective === 'blackbox' && !this.hostSim.blackboxCollected && this.world.blackbox;
@@ -3834,7 +4410,7 @@ export class Game {
     if (dom.objectiveArrowWrap) dom.objectiveArrowWrap.classList.toggle('no-target', !hasTarget);
     if (dom.objectiveDist) dom.objectiveDist.textContent = hasTarget ? `${Math.round(dist)}m` : '—';
 
-    const showReactor = this.matchMode === 'coop';
+    const showReactor = this.isPve();
     if (dom.reactorPanel) dom.reactorPanel.classList.toggle('hidden', !showReactor);
     if (showReactor) {
       const frac = clamp(this.reactorHp / Math.max(1, this.reactorMax), 0, 1);
@@ -3842,7 +4418,25 @@ export class Game {
         dom.reactorFill.style.width = `${(frac * 100).toFixed(1)}%`;
         dom.reactorFill.classList.toggle('empty', frac <= 0);
       }
-      if (dom.reactorValue) dom.reactorValue.textContent = this.reactorHp > 0 ? `${Math.ceil(this.reactorHp)} / ${this.reactorMax}` : 'OFFLINE';
+      if (dom.reactorValue) dom.reactorValue.textContent = this.reactorHp > 0 ? `${Math.ceil(this.reactorHp)} / ${this.reactorMax}` : (this.matchMode === 'survival' ? 'DESTROYED' : 'OFFLINE');
+    }
+    if (dom.waveLine) {
+      const isSurv = this.matchMode === 'survival' && !!this.hostSim;
+      dom.waveLine.classList.toggle('hidden', !isSurv);
+      if (isSurv && dom.waveValue) {
+        const waves = this.world?.survival?.waves || SURVIVAL.waves;
+        const wave = Math.max(1, Math.min(waves, Math.floor(this.hostSim.wave || 1)));
+        const survived = Math.max(0, Math.floor(this.hostSim.survived || 0));
+        if (this.hostSim.survivalWon) dom.waveValue.textContent = `COMPLETE — ${waves} / ${waves}`;
+        else if (this.hostSim.waveActive) dom.waveValue.textContent = `WAVE ${wave} / ${waves}`;
+        else if (survived > 0) dom.waveValue.textContent = `WAVE ${Math.min(waves, survived + 1)} / ${waves} · NEXT WAVE`;
+        else dom.waveValue.textContent = `WAVE 1 / ${waves} · GET READY`;
+      }
+    }
+    if (dom.intelLine) {
+      const hasIntel = !!this.world?.intel && this.isPve() && active;
+      dom.intelLine.classList.toggle('hidden', !hasIntel);
+      if (hasIntel && dom.intelStatus) dom.intelStatus.textContent = this.hostSim?.intelCollected ? 'RECOVERED' : `NOT FOUND · +${INTEL.score}`;
     }
     const showTimer = timerSecs >= 0;
     if (dom.escapeTimer) dom.escapeTimer.classList.toggle('hidden', !showTimer);
@@ -3863,7 +4457,7 @@ export class Game {
     }
     if (dom.reviveHint) {
       let near = '';
-      if (this.matchMode === 'coop' && active && me.alive) {
+      if (this.isPve() && active && me.alive) {
         for (const pl of this.players.values()) {
           if (!pl.joined || !pl.online || pl.alive || now - pl.lastRecv > 4500) continue;
           const d = Math.hypot(pl.targetPos.x - me.p.x, pl.targetPos.y - me.p.y, pl.targetPos.z - me.p.z);
@@ -3884,16 +4478,29 @@ export class Game {
     if (dom.boostValue) dom.boostValue.textContent = String(Math.round(me.boost));
     if (dom.shieldFill) dom.shieldFill.classList.toggle('low', me.shield < shieldCap * 0.3);
 
-    const pSpec = WEAPONS[me.weapon];
-    const sSpec = WEAPONS[3 + me.secondary];
+    const pSpec = WEAPONS[me.weapon] || WEAPONS[0];
+    const secSlot = clamp(me.secondary | 0, 0, SECONDARY_WEAPONS.length - 1);
+    const sSpec = WEAPONS[secondaryWeaponAt(secSlot)] || WEAPONS[3];
     if (dom.primaryName) dom.primaryName.textContent = pSpec.name;
     if (dom.secondaryName) dom.secondaryName.textContent = sSpec.name;
-    if (dom.ammoValue) dom.ammoValue.textContent = String(me.ammo[me.secondary]);
+    const pLvl = this.weaponLevel(me.weapon), sLvl = this.weaponLevel(sSpec.w);
+    if (dom.primaryLevel) { dom.primaryLevel.textContent = `LV ${pLvl}`; dom.primaryLevel.classList.toggle('up', pLvl > 1); }
+    if (dom.secondaryLevel) { dom.secondaryLevel.textContent = `LV ${sLvl}`; dom.secondaryLevel.classList.toggle('up', sLvl > 1); }
+    if (dom.ammoValue) dom.ammoValue.textContent = String(me.ammo[secSlot] ?? 0);
     if (dom.ammoLabel) dom.ammoLabel.textContent = sSpec.short;
     if (dom.flareValue) dom.flareValue.textContent = String(me.flares);
     const lo = this.loadoutDef();
-    dom.primarySlots?.querySelectorAll('[data-w]').forEach((el) => { el.classList.toggle('active', +el.dataset.w === me.weapon); el.classList.toggle('locked', !lo.primaries.includes(+el.dataset.w)); });
-    dom.secondarySlots?.querySelectorAll('[data-w]').forEach((el) => { el.classList.toggle('active', +el.dataset.w === me.secondary); el.classList.toggle('locked', !lo.secondaries.includes(3 + +el.dataset.w)); });
+    dom.primarySlots?.querySelectorAll('[data-w]').forEach((el) => {
+      const w = PRIMARY_WEAPONS[+el.dataset.w];
+      el.classList.toggle('active', w === me.weapon);
+      el.classList.toggle('locked', w === undefined || !lo.primaries.includes(w));
+    });
+    dom.secondarySlots?.querySelectorAll('[data-w]').forEach((el) => {
+      const slot = +el.dataset.w;
+      const w = SECONDARY_WEAPONS[slot];
+      el.classList.toggle('active', slot === secSlot);
+      el.classList.toggle('locked', w === undefined || !lo.secondaries.includes(w));
+    });
 
     if (dom.hudSpeed) dom.hudSpeed.textContent = `${String(Math.round(me.v.length() * 12)).padStart(3, '0')} KPH`;
     if (dom.hudClock) {
@@ -3911,7 +4518,7 @@ export class Game {
     if (!root) return;
     const entries = this.boardEntries(false).slice(0, 8);
     const limit = this.world?.killLimit || KILL_LIMIT;
-    if (this.dom.hudBoardTitle) this.dom.hudBoardTitle.textContent = this.matchMode === 'anarchy' ? `ANARCHY — ${limit} KILLS` : this.matchMode === 'team' ? `TEAM ANARCHY — ${limit} KILLS` : 'CREW SCORE';
+    if (this.dom.hudBoardTitle) this.dom.hudBoardTitle.textContent = this.matchMode === 'anarchy' ? `ANARCHY — ${limit} KILLS` : this.matchMode === 'team' ? `TEAM ANARCHY — ${limit} KILLS` : this.matchMode === 'survival' ? 'SURVIVAL — CREW SCORE' : 'CREW SCORE';
     root.replaceChildren();
     for (const e of entries) {
       const row = document.createElement('div');
@@ -3946,16 +4553,20 @@ export class Game {
       const b = this.hostSim.bots[h.id];
       if (!b || !b.alive) continue;
       const bt = BOT_TYPES[h.kind] || { color: 0xff5a45 };
+      const big = h.kind === 'bomber' || h.kind === 'warden' || h.kind === 'bulwark';
       if (b.ally) add([h.pos.x, h.pos.y, h.pos.z], '#42f5e6', 'ally');
-      else add([h.pos.x, h.pos.y, h.pos.z], cssColor(bt.color), 'enemy', h.kind === 'bomber' || h.kind === 'warden');
+      else add([h.pos.x, h.pos.y, h.pos.z], cssColor(bt.color), 'enemy', big);
     }
-    if (this.matchMode === 'coop') {
+    if (this.matchMode === 'survival') {
+      add(this.world.reactorPos, '#ff5a65', 'objective', true);
+    } else if (this.matchMode === 'coop') {
       const rp = this.world.reactorPos, ep = this.world.exitPos;
       if (this.hostSim.reactorHp > 0) {
         add(rp, '#ff5a65', 'objective', true);
         for (const r of this.hostSim.relays) if (r.alive) add(r.pos, '#58e9ff', 'ally');
       } else if (this.hostSim.escapeActive) add(ep, '#9dff7a', 'objective', true);
     }
+    if (this.isPve() && this.world.intel && !this.hostSim.intelCollected) add(this.world.intel.pos, '#ffd24a', 'bonus');
     for (const pl of this.players.values()) {
       if (!pl.joined || !pl.online || !pl.alive) continue;
       let color = '#58e9ff';
@@ -3980,7 +4591,7 @@ export class Game {
     const me = this.me;
     const fwd = _v1.set(0, 0, -1).applyQuaternion(me.q);
     const bots = this.world.bots.length ? this.hostSim.bots.map((b, i) => ({
-      alive: b.alive, pos: b.pos, cell: this.world.bots[i]?.cell || this.world.cells[0].id, big: b.kind === 'bomber' || b.kind === 'warden', ally: !!this.world.bots[i]?.ally,
+      alive: b.alive, pos: b.pos, cell: this.world.bots[i]?.cell || this.world.cells[0].id, big: b.kind === 'bomber' || b.kind === 'warden' || b.kind === 'bulwark', ally: !!this.world.bots[i]?.ally,
     })) : [];
     const players = [];
     for (const pl of this.players.values()) {
@@ -3993,7 +4604,9 @@ export class Game {
     }
     const pickups = this.world.pickups.map((p, i) => ({ ...p, active: !!this.pickupState[i]?.active }));
     let target = null;
-    if (this.matchMode === 'coop') {
+    if (this.matchMode === 'survival') {
+      target = { cell: this.world.reactorCellId, pos: this.world.reactorPos };
+    } else if (this.matchMode === 'coop') {
       target = this.hostSim.reactorHp > 0 ? { cell: this.world.reactorCellId, pos: this.world.reactorPos } : { cell: this.world.exitCellId, pos: this.world.exitPos };
     }
     drawMap(canvas, {
@@ -4004,6 +4617,7 @@ export class Game {
       relays: this.hostSim.relays.map((r) => ({ pos: r.pos, alive: r.alive, cell: this.world.reactorCellId })),
       pings: this.pings.map((p) => ({ pos: p.pos, color: p.color, cell: cellAtPoint(p.pos, this.cells).id })),
       reactorAlive: this.hostSim.reactorHp > 0,
+      intel: this.isPve() && this.world.intel && !this.hostSim.intelCollected ? { pos: this.world.intel.pos, cell: this.world.intel.cell } : null,
       exitUnlocked: this.matchMode === 'coop' && this.hostSim.reactorHp <= 0 && this.hostSim.escapeActive, target,
     });
   }
