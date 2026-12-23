@@ -1,6 +1,6 @@
 // Shareable after-action result card rendered to a PNG on a canvas.
 
-const MAP_NAMES = { abyss: 'Abyss Mine', arena: 'Foundry Ring', circuit: 'Crossfire' };
+const MAP_NAMES = { abyss: 'Abyss Mine', arena: 'Foundry Ring', circuit: 'Crossfire', trench: 'Glass Trench', spire: 'Cinder Spire' };
 const MODE_NAMES = { coop: 'Mine Run', anarchy: 'Anarchy', team: 'Team Anarchy' };
 const DIFF_NAMES = { cadet: 'Cadet', pilot: 'Pilot', ace: 'Ace' };
 

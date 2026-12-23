@@ -33,6 +33,10 @@ export const POWERUP_TYPES = {
 };
 export const MAX_BOTS = 6;
 export const MAX_WINGMEN = 4;
+export const PARTY_MAX = 4;
+// Match replays are compact JSON timelines (samples + events) kept well under D1's row limit.
+export const REPLAY_MAX_CHARS = 200000;
+export const REPLAY_SAMPLE_MS = 1500;
 export const DEFAULT_ROUND_MINUTES = 6;
 export const KILL_LIMIT_MIN = 3;
 export const KILL_LIMIT_MAX = 30;

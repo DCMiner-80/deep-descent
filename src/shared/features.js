@@ -1,7 +1,7 @@
 // Shared v3 feature rules: ship classes, loadouts, cosmetics, progression,
 // challenges, objectives, hazards, run validation and chat safety.
 // Imported by both the browser client and the Cloudflare Worker.
-import { ESCAPE_SECONDS, MODIFIERS } from './config.js';
+import { ESCAPE_SECONDS, MODIFIERS, REPLAY_MAX_CHARS } from './config.js';
 
 // ---------------------------------------------------------------------------
 // Ship classes and loadouts
@@ -594,4 +594,130 @@ export function recentSeasonKeys(now = Date.now(), count = 6) {
     out.push(`${dt.getUTCFullYear()}-${String(dt.getUTCMonth() + 1).padStart(2, '0')}`);
   }
   return out;
+}
+
+// ---------------------------------------------------------------------------
+// Weekly community seed, share-a-seed challenges, match replays and share codes
+// ---------------------------------------------------------------------------
+// Weekly mine: deterministic per ISO week (UTC, Monday 00:00 to next Monday).
+export function isWeeklyKey(value) { return /^\d{4}-W(0[1-9]|[1-4]\d|5[0-3])$/.test(String(value || '')); }
+export function weeklyRange(now = Date.now()) {
+  const d = new Date(now);
+  const day = new Date(Date.UTC(d.getUTCFullYear(), d.getUTCMonth(), d.getUTCDate()));
+  const dow = day.getUTCDay() || 7;
+  const start = day.getTime() - (dow - 1) * DAY_MS;
+  return { key: utcWeekKey(now), start, end: start + 7 * DAY_MS };
+}
+export function weeklyLabel(now = Date.now()) {
+  const [y, w] = utcWeekKey(now).split('-W');
+  return `Week ${Number(w)}, ${y}`;
+}
+export function weeklyConfig(now = Date.now()) {
+  const range = weeklyRange(now);
+  const seed = (hashString(`dd-weekly-v1|${range.key}`) || 1) >>> 0;
+  const rng = seededRandom(seed);
+  const mapId = DAILY_MAPS[Math.floor(rng() * DAILY_MAPS.length)];
+  const difficulty = DAILY_DIFFICULTIES[Math.floor(rng() * DAILY_DIFFICULTIES.length)];
+  const objective = DAILY_OBJECTIVES[Math.floor(rng() * DAILY_OBJECTIVES.length)];
+  const modifier = normalizeModifier(DAILY_MODIFIERS[Math.floor(rng() * DAILY_MODIFIERS.length)], 'coop');
+  return {
+    weekKey: range.key, label: weeklyLabel(now), mode: 'coop', mapId, difficulty, objective, modifier, seed,
+    relays: true, boss: true, hazards: true,
+    escapeSeconds: modifier === 'meltdown' ? 45 : ESCAPE_SECONDS,
+    startsAt: range.start, endsAt: range.end,
+  };
+}
+
+// Share-a-seed challenge rules. A creator picks map/difficulty/objective/modifier and an optional seed.
+export const SEED_TITLE_MAX = 32;
+export function cleanSeedTitle(value) {
+  return String(value || '').replace(/[\u0000-\u001f\u007f<>]/g, '').trim().slice(0, SEED_TITLE_MAX);
+}
+export function cleanSeed(value) {
+  const n = Math.floor(Number(value));
+  if (!Number.isFinite(n) || n < 1 || n > 4294967295) return 0;
+  return n >>> 0;
+}
+export function normalizeSeedRules(input = {}) {
+  const src = input && typeof input === 'object' ? input : {};
+  // Accept both API fields (mapId) and stored database rows (map_id).
+  const rawMap = src.mapId ?? src.map_id;
+  const mapId = DAILY_MAPS.includes(rawMap) ? rawMap : '';
+  if (!mapId) return null;
+  const difficulty = ['cadet', 'pilot', 'ace'].includes(src.difficulty) ? src.difficulty : 'pilot';
+  const objective = DAILY_OBJECTIVES.includes(src.objective) ? src.objective : 'core';
+  const modifier = normalizeModifier(src.modifier, 'coop');
+  return { mapId, difficulty, objective, modifier };
+}
+export function seedConfig(challenge = {}, seed) {
+  const rules = normalizeSeedRules(challenge) || { mapId: 'abyss', difficulty: 'pilot', objective: 'core', modifier: 'none' };
+  const s = cleanSeed(seed);
+  return {
+    code: challenge.code || '', title: challenge.title || '', mode: 'coop', ...rules, seed: s,
+    relays: true, boss: true, hazards: true,
+    escapeSeconds: rules.modifier === 'meltdown' ? 45 : ESCAPE_SECONDS,
+  };
+}
+export const SHARE_CODE_RE = /^[A-Z0-9]{6}$/;
+export const PARTY_CODE_RE = /^[A-Z0-9]{6}$/;
+
+// Replay format v1 (compact enough for one D1 row, up to REPLAY_MAX_CHARS):
+// { v:1, mapId, mode, dur, players:[{name}], cells:[[x,z,w,d],...],
+//   samples:[{t, p:[[x,y,z],...]}], events:[{t, kind, by?, target?}] }.
+// Kinds: kill (by), death (target), escape (by), relay (by?), pickup, hazard, reactor, down (target), revive (by, target), objective, finish.
+export const REPLAY_VERSION = 1;
+export const REPLAY_MAX_EVENTS = 1500;
+export const REPLAY_MAX_SAMPLES = 2000;
+export const REPLAY_KINDS = ['kill', 'death', 'escape', 'relay', 'pickup', 'hazard', 'reactor', 'down', 'revive', 'objective', 'finish'];
+function finiteNum(v) { return typeof v === 'number' && Number.isFinite(v); }
+export function validateReplayShape(replay) {
+  if (!replay || typeof replay !== 'object' || Array.isArray(replay)) return { ok: false, reason: 'replay_invalid' };
+  if (replay.v !== REPLAY_VERSION) return { ok: false, reason: 'replay_invalid' };
+  if (!DAILY_MAPS.includes(replay.mapId)) return { ok: false, reason: 'replay_invalid' };
+  if (!['coop', 'anarchy', 'team'].includes(replay.mode)) return { ok: false, reason: 'replay_invalid' };
+  const dur = Number(replay.dur);
+  if (!Number.isFinite(dur) || dur < 0 || dur > 7200) return { ok: false, reason: 'replay_invalid' };
+  if (!Array.isArray(replay.players) || replay.players.length < 1 || replay.players.length > 8) return { ok: false, reason: 'replay_invalid' };
+  if (replay.players.some((p) => !p || typeof p.name !== 'string' || !p.name.trim() || p.name.length > 24)) return { ok: false, reason: 'replay_invalid' };
+  if (replay.cells !== undefined) {
+    if (!Array.isArray(replay.cells) || replay.cells.length > 40) return { ok: false, reason: 'replay_invalid' };
+    if (replay.cells.some((c) => !Array.isArray(c) || c.length < 4 || c.slice(0, 4).some((n) => !finiteNum(n) || Math.abs(n) > 5000))) return { ok: false, reason: 'replay_invalid' };
+  }
+  if (!Array.isArray(replay.samples) || replay.samples.length > REPLAY_MAX_SAMPLES) return { ok: false, reason: 'replay_invalid' };
+  for (const s of replay.samples) {
+    if (!s || !finiteNum(s.t) || s.t < 0 || s.t > 7300) return { ok: false, reason: 'replay_invalid' };
+    if (!Array.isArray(s.p) || s.p.length > 8) return { ok: false, reason: 'replay_invalid' };
+    if (s.p.some((pt) => !Array.isArray(pt) || pt.length !== 3 || pt.some((n) => !finiteNum(n) || Math.abs(n) > 5000))) return { ok: false, reason: 'replay_invalid' };
+  }
+  if (!Array.isArray(replay.events) || replay.events.length > REPLAY_MAX_EVENTS) return { ok: false, reason: 'replay_invalid' };
+  for (const e of replay.events) {
+    if (!e || !finiteNum(e.t) || e.t < 0 || e.t > 7300 || !REPLAY_KINDS.includes(e.kind)) return { ok: false, reason: 'replay_invalid' };
+    for (const k of ['by', 'target']) {
+      if (e[k] !== undefined && (typeof e[k] !== 'string' || e[k].length > 24)) return { ok: false, reason: 'replay_invalid' };
+    }
+  }
+  let size = 0;
+  try { size = JSON.stringify(replay).length; } catch { return { ok: false, reason: 'replay_invalid' }; }
+  if (size > REPLAY_MAX_CHARS) return { ok: false, reason: 'replay_too_large' };
+  return { ok: true };
+}
+// Cross-check: the replay's kill/death/escape events must agree with the reported result rows.
+export function checkReplayAgainstResult(replay, result = {}) {
+  const shape = validateReplayShape(replay);
+  if (!shape.ok) return shape;
+  if (replay.mode !== result.mode) return { ok: false, reason: 'replay_mismatch' };
+  const duration = Number(result.duration) || 0;
+  if (Math.abs(Number(replay.dur) - duration) > 20) return { ok: false, reason: 'replay_mismatch' };
+  const players = Array.isArray(result.players) ? result.players : [];
+  const events = replay.events || [];
+  const low = (v) => String(v || '').toLowerCase();
+  for (const p of players) {
+    const name = low(p?.callsign);
+    if (!replay.players.some((x) => low(x?.name) === name)) return { ok: false, reason: 'replay_mismatch' };
+    const kills = events.filter((e) => e.kind === 'kill' && low(e.by) === name).length;
+    const deaths = events.filter((e) => e.kind === 'death' && low(e.target) === name).length;
+    if (kills !== (Number(p.kills) || 0) || deaths !== (Number(p.deaths) || 0)) return { ok: false, reason: 'replay_mismatch' };
+    if (p.escaped && !events.some((e) => e.kind === 'escape' && low(e.by) === name)) return { ok: false, reason: 'replay_mismatch' };
+  }
+  return { ok: true };
 }

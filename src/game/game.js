@@ -7,7 +7,7 @@ import { OutputPass } from 'three/addons/postprocessing/OutputPass.js';
 import {
   MODES, DIFFICULTIES, WEAPONS, BOT_TYPES, PLAYER_COLORS, FLARE, SHIP_MAX_SHIELD, SHIP_MAX_ENERGY,
   SHIP_MAX_BOOST, KILL_LIMIT, ESCAPE_SECONDS, POWERUP_TYPES, TEAM_COLORS, TEAM_NAMES, TEAM_SHORT,
-  MODIFIERS, MAX_WINGMEN,
+  MODIFIERS, MAX_WINGMEN, REPLAY_SAMPLE_MS, REPLAY_MAX_CHARS,
 } from '../shared/config.js';
 import {
   createWorld, makeCollisionBoxes, insideBoxes, cellAtPoint, cellPathToWaypoints, findCellPath,
@@ -26,7 +26,7 @@ import { drawRadar, drawMap } from './hud.js';
 import {
   SHIP_CLASSES, LOADOUTS, COSMETICS, cosmeticById, resolveSelection, cleanChat, normalizeKeybinds,
   DEFAULT_KEYBINDS, KEY_ACTION_IDS, OBJECTIVE_IDS, BLACKBOX_RADIUS, PALETTES, MAX_LEVEL,
-  normalizeModifier,
+  normalizeModifier, REPLAY_MAX_EVENTS, REPLAY_MAX_SAMPLES,
 } from '../shared/features.js';
 
 const TAU = Math.PI * 2;
@@ -49,6 +49,7 @@ const _axZ = new THREE.Vector3(0, 0, 1);
 const _fwdZ = new THREE.Vector3(0, 0, -1);
 const _mat4 = new THREE.Matrix4();
 
+const r1 = (v) => Math.round(v * 10) / 10;
 const r2 = (v) => Math.round(v * 100) / 100;
 const r3 = (v) => Math.round(v * 1000) / 1000;
 const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
@@ -61,6 +62,7 @@ function loadSettings() {
     sensitivity: 1, invertY: false, volume: 0.65, musicVolume: 0.5, muted: false, fov: 78, flightAssist: false,
     keybinds: { ...DEFAULT_KEYBINDS }, palette: 'default', hudScale: 1, visualAlerts: true,
     renderScale: 1, bloom: true, effectsQuality: 'high', touchMode: 'auto', autoQuality: true,
+    screenShake: true, textSize: 'normal',
   };
   try {
     const raw = JSON.parse(localStorage.getItem('dd_settings') || '{}');
@@ -81,6 +83,8 @@ function loadSettings() {
       effectsQuality: raw.effectsQuality === 'low' ? 'low' : 'high',
       touchMode: ['auto', 'on', 'off'].includes(raw.touchMode) ? raw.touchMode : 'auto',
       autoQuality: raw.autoQuality !== false,
+      screenShake: raw.screenShake !== false,
+      textSize: raw.textSize === 'large' ? 'large' : 'normal',
     };
   } catch { return defaults; }
 }
@@ -189,6 +193,7 @@ export class Game {
     this.escapeRemaining = -1;
     this.reactorDownHandled = false;
     this.summary = null;
+    this.replayRecorder = null;
     this.helloCooldown = 0;
     this.syncRetryAt = 0;
     this.socketLost = false;
@@ -324,6 +329,7 @@ export class Game {
       root.style.setProperty('--hud-scale', String(clamp(Number(s.hudScale) || 1, 0.8, 1.3)));
     }
     this.dom.hud?.classList.toggle('visual-alerts', s.visualAlerts !== false);
+    if (typeof document !== 'undefined' && document.body) document.body.classList.toggle('text-large', s.textSize === 'large');
   }
 
   // Effective render scale: saved setting times the session-only auto performance step-down.
@@ -747,6 +753,7 @@ export class Game {
     this.scores.clear();
     this.ensureScore(this.pid);
     this.reactorHp = this.reactorMax;
+    this.replayRecorder = null;
     this.escapeActive = false; this.escapeRemaining = -1; this.reactorDownHandled = false;
     this.exitCooldown = 0; this.elapsed = 0; this.netAcc = 0;
     this.pings = []; this.extracted = false; this.buffs = { quadUntil: 0, hasteUntil: 0 };
@@ -1252,6 +1259,8 @@ export class Game {
         sc.kills = clamp(Number(val[1]) || 0, 0, 999);
         sc.deaths = clamp(Number(val[2]) || 0, 0, 999);
       }
+      // Synced counters were not built from local events, so this client's replay would not match them.
+      if (this.replayRecorder) this.replayRecorder.synced = true;
     }
     if (data.tm && typeof data.tm === 'object') {
       for (const [pid, t] of Object.entries(data.tm)) {
@@ -1645,6 +1654,7 @@ export class Game {
       case 'blackbox': {
         if (this.hostSim) this.hostSim.blackboxCollected = true;
         const pid = String(ev[1] || '');
+        this.recordReplayEvent('objective', { by: this.replayNameOf(pid) });
         const bp = this.world?.blackbox?.pos || [0, 0, 0];
         this.spawnSparkBurst(bp, '#ffd24a', 18, 6);
         this.audio.pickup();
@@ -1663,6 +1673,7 @@ export class Game {
         break;
       }
       case 'drill_done': {
+        this.recordReplayEvent('objective');
         if (this.hostSim) { this.hostSim.drillDone = true; this.hostSim.drillProgress = 100; }
         this.showBanner('DRILL COMPLETE', 'REACTOR CORE UNSEALED — DESTROY IT', 2.8);
         this.addToast('DRILL CYCLE COMPLETE — REACTOR UNSEALED', 'good');
@@ -1690,6 +1701,7 @@ export class Game {
         break;
       }
       case 'reactor_down': {
+        this.recordReplayEvent('reactor');
         this.handleReactorDown();
         break;
       }
@@ -1744,6 +1756,7 @@ export class Game {
       }
       case 'escaped': {
         const pid = String(ev[1] || '');
+        this.recordReplayEvent('escape', { by: this.replayNameOf(pid) });
         if (pid === this.pid) {
           this.extracted = true;
           this.addToast('EXIT CONFIRMED — HOLD FOR THE CREW', 'good');
@@ -1758,6 +1771,7 @@ export class Game {
       }
       case 'relay_down': {
         const rid = ev[1] | 0, byPid = String(ev[2] || '');
+        this.recordReplayEvent('relay', { by: this.replayNameOf(byPid) });
         const r = this.hostSim?.relays[rid];
         if (r) { r.hp = 0; r.alive = false; }
         const vis = this.relayVisuals[rid];
@@ -1875,9 +1889,11 @@ export class Game {
     this.shake = 1.6;
     const sc = this.ensureScore(this.pid);
     sc.deaths++;
+    this.recordReplayEvent('death', { target: this.replayNameOf(this.pid) });
     const killer = killerPid && killerPid !== this.pid ? String(killerPid) : '';
     if (killer) {
       const ks = this.ensureScore(killer); ks.kills++; ks.score += 100;
+      if (this.replayOnRoster(killer)) this.recordReplayEvent('kill', { by: this.replayNameOf(killer), target: this.replayNameOf(this.pid) });
       this.addFeed(`${this.nameOf(killer)} ▸ ${this.name} +100`, 'danger');
       this.addToast(`DESTROYED BY ${this.nameOf(killer).toUpperCase()}`, 'danger');
     } else {
@@ -1905,9 +1921,11 @@ export class Game {
     this.audio.explosion(2.1, dist);
     if (dist < 55) this.shake = Math.min(1.6, this.shake + 0.35);
     const vs = this.ensureScore(victimPid); vs.deaths++;
+    this.recordReplayEvent('death', { target: this.replayNameOf(victimPid) });
     const killer = killerPid && killerPid !== victimPid ? String(killerPid) : '';
     if (killer) {
       const ks = this.ensureScore(killer); ks.kills++; ks.score += 100;
+      if (this.replayOnRoster(killer)) this.recordReplayEvent('kill', { by: this.replayNameOf(killer), target: this.replayNameOf(victimPid) });
       this.addFeed(`${this.nameOf(killer)} ▸ ${this.nameOf(victimPid)} +100`, killer === this.pid ? 'self' : 'kill');
       if (killer === this.pid) {
         this.addToast(`TARGET DESTROYED: ${this.nameOf(victimPid).toUpperCase()} +100`, 'good');
@@ -1934,6 +1952,7 @@ export class Game {
     this.ended = true; this.matchActive = false;
     try { this.audio.setAlarm(false); this.audio.updateEngine(0, false, false); } catch { /* audio is optional */ }
     this.mouse.left = false; this.mouse.right = false; this.keys.clear();
+    this.finishReplay();
     this.summary = this.buildSummary(outcome, detail, actorPid);
     this.setVisible('respawn-overlay', false);
     this.setVisible('lock-prompt', false);
@@ -1985,6 +2004,162 @@ export class Game {
       ? (b.kills - a.kills || a.deaths - b.deaths || b.score - a.score)
       : (b.score - a.score || a.deaths - b.deaths || a.name.localeCompare(b.name)));
     return out;
+  }
+
+  // -------------------------------------------------------------------------
+  // Replay recorder, guided run state and accessibility helpers
+  // -------------------------------------------------------------------------
+  replayOnRoster(pid) {
+    return !!pid && (pid === this.pid || this.players.has(pid));
+  }
+
+  replayNameOf(pid) {
+    if (!pid) return '';
+    if (pid === this.pid) return String(this.name || 'PILOT').slice(0, 16);
+    const pl = this.players.get(pid);
+    if (pl?.name) return String(pl.name).slice(0, 16);
+    if (pid === 'ally') return 'WINGMAN';
+    return String(this.nameOf(pid) || 'PILOT').slice(0, 16);
+  }
+
+  // Current XZ/XYZ snapshot of the replay roster: self first, then remote players in join order.
+  replayPositions() {
+    const pids = [this.pid, ...this.players.keys()].filter(Boolean).slice(0, 8);
+    return pids.map((pid) => {
+      let pos = null;
+      if (pid === this.pid) pos = this.me ? [this.me.p.x, this.me.p.y, this.me.p.z] : null;
+      else {
+        const pl = this.players.get(pid);
+        if (pl) pos = pl.pos ? [pl.pos.x, pl.pos.y, pl.pos.z] : (pl.targetPos ? [pl.targetPos.x, pl.targetPos.y, pl.targetPos.z] : null);
+      }
+      return pos ? [r1(pos[0]), r1(pos[1]), r1(pos[2])] : [0, 0, 0];
+    });
+  }
+
+  createReplayRecorder() {
+    const cells = [];
+    for (const c of (this.world?.cells || []).slice(0, 40)) {
+      if (!c || !Array.isArray(c.c) || !Array.isArray(c.h)) continue;
+      cells.push([r1(c.c[0] - c.h[0]), r1(c.c[2] - c.h[2]), r1(c.h[0] * 2), r1(c.h[2] * 2)]);
+    }
+    const spawn = this.me ? [this.me.p.x, this.me.p.y, this.me.p.z] : null;
+    this.replayRecorder = {
+      mode: this.matchMode, mapId: this.world?.mapId || 'abyss', elapsed: 0, sampleAcc: 0,
+      samples: [], events: [], cells, names: [], escaped: new Set(), finished: false, finalDur: 0,
+      tutorial: { spawn, moved: false },
+    };
+    this.replayRecorder.samples.push({ t: 0, p: this.replayPositions() });
+  }
+
+  recordReplayFrame(dt) {
+    const rec = this.replayRecorder;
+    if (!rec || rec.finished) return;
+    rec.elapsed = this.elapsed;
+    const tut = rec.tutorial;
+    if (tut && !tut.moved && this.me && tut.spawn) {
+      if (Math.hypot(this.me.p.x - tut.spawn[0], this.me.p.y - tut.spawn[1], this.me.p.z - tut.spawn[2]) > 8) tut.moved = true;
+    }
+    rec.sampleAcc += dt;
+    const step = Math.max(0.25, REPLAY_SAMPLE_MS / 1000);
+    if (rec.sampleAcc < step) return;
+    rec.sampleAcc %= step;
+    if (rec.samples.length >= REPLAY_MAX_SAMPLES) return;
+    rec.samples.push({ t: r1(this.elapsed), p: this.replayPositions() });
+  }
+
+  // Kills/deaths/escapes are recorded where the score counters change, so the replay
+  // timeline always agrees with the summary rows the server checks.
+  recordReplayEvent(kind, data = {}) {
+    const rec = this.replayRecorder;
+    if (!rec || rec.finished || !kind) return;
+    const ev = { t: r1(rec.elapsed || this.elapsed || 0), kind: String(kind).slice(0, 16) };
+    if (data.by) ev.by = String(data.by).slice(0, 24);
+    if (data.target) ev.target = String(data.target).slice(0, 24);
+    if (ev.kind === 'escape' && ev.by) {
+      const key = ev.by.toLowerCase();
+      if (rec.escaped.has(key)) return;
+      rec.escaped.add(key);
+    }
+    if (rec.events.length >= REPLAY_MAX_EVENTS) return;
+    rec.events.push(ev);
+    for (const n of [ev.by, ev.target]) if (n && !rec.names.includes(n)) rec.names.push(n);
+  }
+
+  finishReplay() {
+    const rec = this.replayRecorder;
+    if (!rec || rec.finished) return;
+    rec.elapsed = this.elapsed;
+    rec.finalDur = Math.max(0, Math.round(this.elapsed));
+    if (rec.events.length < REPLAY_MAX_EVENTS) rec.events.push({ t: r1(this.elapsed), kind: 'finish' });
+    rec.finished = true;
+  }
+
+  getReplayPayload() {
+    const rec = this.replayRecorder;
+    // A client that took a host sync has counters that local events cannot explain.
+    if (!rec || rec.synced) return null;
+    // Players must be in the same order as replayPositions(): self first, then remote players in join order.
+    const names = [];
+    const add = (name) => {
+      const n = String(name || '').slice(0, 16);
+      if (n && names.length < 8 && !names.includes(n)) names.push(n);
+    };
+    for (const pid of [this.pid, ...this.players.keys()].filter(Boolean).slice(0, 8)) add(this.replayNameOf(pid));
+    if (!names.length) {
+      for (const e of this.boardEntries(true)) add(e.name);
+      for (const n of rec.names) add(n);
+    }
+    if (!names.length) add(this.name);
+    const out = {
+      v: 1, mapId: this.world?.mapId || rec.mapId || 'abyss', mode: this.matchMode || rec.mode,
+      dur: rec.finished ? rec.finalDur : Math.max(0, Math.round(this.elapsed)),
+      players: names.map((name) => ({ name })),
+      cells: rec.cells,
+      samples: rec.samples.slice(0, REPLAY_MAX_SAMPLES),
+      events: rec.events.slice(0, REPLAY_MAX_EVENTS),
+    };
+    // Keep the JSON under the server's row cap: drop the oldest tail samples, then events.
+    let guard = 0;
+    while (JSON.stringify(out).length > REPLAY_MAX_CHARS && out.samples.length > 2 && guard++ < 40) {
+      out.samples = out.samples.slice(0, Math.max(1, Math.floor(out.samples.length * 0.9)));
+    }
+    guard = 0;
+    while (JSON.stringify(out).length > REPLAY_MAX_CHARS && out.events.length > 2 && guard++ < 40) {
+      out.events = out.events.slice(0, Math.max(1, Math.floor(out.events.length * 0.9)));
+    }
+    return out;
+  }
+
+  // Guided first Mine Run: live checklist values for the co-op tutorial.
+  getCoopTutorialState() {
+    const off = { moved: false, kills: 0, relaysBroken: 0, relaysTotal: 0, reactorHpFrac: 1, exitUnlocked: false, escaped: false, nearExit: false };
+    if (this.matchMode !== 'coop' || !this.hostSim || !this.me) return off;
+    const relays = this.hostSim.relays || [];
+    const reactorHpFrac = clamp(Number(this.hostSim.reactorHp || 0) / Math.max(1, Number(this.hostSim.reactorMax || this.reactorMax || 1)), 0, 1);
+    let nearExit = false;
+    const ep = this.world?.exitPos;
+    if (ep) nearExit = Math.hypot(this.me.p.x - ep[0], this.me.p.y - ep[1], this.me.p.z - ep[2]) < 25;
+    return {
+      moved: !!this.replayRecorder?.tutorial?.moved,
+      kills: Math.max(0, Math.round(this.ensureScore(this.pid).kills || 0)),
+      relaysBroken: relays.filter((r) => !r.alive).length,
+      relaysTotal: relays.length,
+      reactorHpFrac,
+      exitUnlocked: this.hostSim.reactorHp <= 0 && !!this.hostSim.escapeActive,
+      escaped: !!this.extracted || !!this.hostSim.escaped?.has(this.pid),
+      nearExit,
+    };
+  }
+
+  getGamepadInfo() {
+    let pads = [];
+    try { pads = navigator.getGamepads ? navigator.getGamepads() : []; } catch { pads = []; }
+    for (const p of pads) {
+      if (p && p.connected) {
+        return { connected: true, id: String(p.id || 'Gamepad'), mapping: String(p.mapping || ''), buttons: p.buttons?.length || 0, axes: p.axes?.length || 0 };
+      }
+    }
+    return { connected: false, id: '', mapping: '', buttons: 0, axes: 0 };
   }
 
   nameOf(pid) {
@@ -2874,6 +3049,8 @@ export class Game {
     s.effectsQuality = s.effectsQuality === 'low' ? 'low' : 'high';
     s.touchMode = ['auto', 'on', 'off'].includes(s.touchMode) ? s.touchMode : 'auto';
     s.autoQuality = s.autoQuality !== false;
+    s.screenShake = s.screenShake !== false;
+    s.textSize = s.textSize === 'large' ? 'large' : 'normal';
     const nextKeys = next || {};
     if ('autoQuality' in nextKeys || 'renderScale' in nextKeys || 'bloom' in nextKeys || 'effectsQuality' in nextKeys) this.resetAutoPerf();
     try { localStorage.setItem('dd_settings', JSON.stringify(s)); } catch { /* ignore */ }
@@ -3059,7 +3236,7 @@ export class Game {
       this.camera.position.copy(me.p);
       const right = _v1.set(1, 0, 0).applyQuaternion(me.q);
       const up = _v2.set(0, 1, 0).applyQuaternion(me.q);
-      const sh = this.shake;
+      const sh = this.settings.screenShake === false ? 0 : this.shake;
       if (sh > 0.004) {
         this.camera.position.addScaledVector(right, Math.sin(this.time * 73) * sh * 0.14);
         this.camera.position.addScaledVector(up, Math.cos(this.time * 61) * sh * 0.14);
@@ -3100,7 +3277,9 @@ export class Game {
     }
     if (!this.hostSim || !this.me) return;
     const me = this.me;
+    if (this.matchActive && !this.ended && !this.replayRecorder) this.createReplayRecorder();
     this.elapsed += dt;
+    this.recordReplayFrame(dt);
     me.fireCd = Math.max(0, me.fireCd - dt);
     me.secondaryCd = Math.max(0, me.secondaryCd - dt);
     me.flareCd = Math.max(0, me.flareCd - dt);
@@ -3466,8 +3645,12 @@ export class Game {
     if (target.botAi) { target.botAi.respawnAt = now + 3400; target.botAi.path = []; target.botAi.pathIdx = 0; }
     const pos = [target.pos.x, target.pos.y, target.pos.z];
     const vs = this.ensureScore(target.pid); vs.deaths++;
+    this.recordReplayEvent('death', { target: this.replayNameOf(target.pid) });
     const ks = attackerPid ? this.ensureScore(attackerPid) : null;
-    if (ks) { ks.kills++; ks.score += 100; }
+    if (ks) {
+      ks.kills++; ks.score += 100;
+      if (this.replayOnRoster(attackerPid)) this.recordReplayEvent('kill', { by: this.replayNameOf(attackerPid), target: this.replayNameOf(target.pid) });
+    }
     this.effects.explosion(pos, 2.0, new THREE.Color(target.color || '#ff8a8f').getHex(), this.camera);
     const dist = this.me ? this.me.p.distanceTo(target.pos) : 40;
     this.audio.explosion(1.8, dist);

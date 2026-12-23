@@ -125,7 +125,7 @@ test('roomBotCount reports the launched count for live fill-bots matches', () =>
 });
 
 test('rate limit table and boundary checks', () => {
-  assert.deepEqual(Object.keys(RATE_LIMITS).sort(), ['friend_request', 'invite', 'metric', 'queue_join', 'report', 'room_create', 'room_join']);
+  assert.deepEqual(Object.keys(RATE_LIMITS).sort(), ['client_error', 'friend_request', 'invite', 'metric', 'party_create', 'party_join', 'push_subscribe', 'push_test', 'queue_join', 'replay', 'report', 'room_create', 'room_join', 'seed_create', 'seed_start', 'share_create', 'weekly_start']);
   for (const conf of Object.values(RATE_LIMITS)) assert.ok(conf.limit > 0 && conf.windowMs > 0);
   assert.equal(RATE_LIMITS.room_create.limit, 10);
   assert.equal(RATE_LIMITS.room_create.windowMs, 10 * 60 * 1000);
@@ -398,7 +398,7 @@ test('cleanModifier normalizes values and drops meltdown outside Mine Run', () =
 test('suspend durations, metric allowlist and labels are exported', () => {
   assert.deepEqual(SUSPEND_HOURS, [0, 1, 24, 168, 720]);
   assert.ok(METRIC_EVENTS instanceof Set);
-  assert.deepEqual([...METRIC_EVENTS].sort(), ['install_click', 'offline_finish', 'offline_launch', 'tutorial_done']);
+  assert.deepEqual([...METRIC_EVENTS].sort(), ['coop_tutorial_done', 'install_click', 'offline_finish', 'offline_launch', 'tutorial_done']);
   assert.equal(METRIC_EVENTS.has('active_pilots'), false, 'server-only counters cannot be posted by clients');
   for (const name of ['active_pilots', 'rooms_created', 'rooms_started', 'rooms_finished', 'queue_joined', 'daily_started', 'daily_finished', 'reports_sent', 'offline_imported', 'offline_launch', 'offline_finish', 'install_click', 'tutorial_done']) {
     assert.ok(typeof METRIC_LABELS[name] === 'string' && METRIC_LABELS[name].length > 2, `label for ${name}`);

@@ -31,7 +31,7 @@ self.addEventListener('activate', (event) => {
 });
 
 function isBypassed(pathname) {
-  return pathname.startsWith('/api/') || pathname.startsWith('/auth/') || pathname.startsWith('/admin/');
+  return pathname.startsWith('/api/') || pathname.startsWith('/auth/') || pathname.startsWith('/admin/') || pathname.startsWith('/s/');
 }
 
 async function fetchWithTimeout(request, ms) {
@@ -89,4 +89,38 @@ self.addEventListener('fetch', (event) => {
     return;
   }
   event.respondWith(handleStatic(request).catch(() => new Response('', { status: 504 })));
+});
+
+// Web Push: the Worker sends JSON { title, body, url, tag }.
+self.addEventListener('push', (event) => {
+  let data = {};
+  try {
+    data = event.data ? event.data.json() : {};
+  } catch {
+    try { data = { body: event.data ? event.data.text() : '' }; } catch { data = {}; }
+  }
+  const title = (data && data.title) || 'Deep Descent';
+  const options = {
+    body: (data && data.body) || '',
+    tag: (data && data.tag) || undefined,
+    data: { url: (data && data.url) || '/' },
+    icon: new URL('./icons/icon-192.png', self.registration.scope).href,
+  };
+  event.waitUntil(self.registration.showNotification(title, options));
+});
+
+self.addEventListener('notificationclick', (event) => {
+  event.notification.close();
+  let target = '/';
+  try { target = new URL((event.notification.data && event.notification.data.url) || '/', self.location.origin).href; } catch { /* use root */ }
+  event.waitUntil((async () => {
+    const all = await self.clients.matchAll({ type: 'window', includeUncontrolled: true });
+    for (const client of all) {
+      try {
+        const u = new URL(client.url);
+        if (u.origin === self.location.origin && 'focus' in client) { await client.focus(); return; }
+      } catch { /* try next window */ }
+    }
+    if (self.clients.openWindow) await self.clients.openWindow(target);
+  })());
 });

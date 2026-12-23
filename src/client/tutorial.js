@@ -1,6 +1,9 @@
 // Interactive Flight School onboarding. Self-contained DOM card + polling checks.
+import { t } from './i18n.js';
+
 export const TUTORIAL_KEY = 'dd_tutorial_done';
 export const ADVANCED_KEY = 'dd_tutorial_advanced_done';
+export const COOP_KEY = 'dd_tutorial_coop_done';
 
 export function tutorialDone() {
   try { return localStorage.getItem(TUTORIAL_KEY) === '1'; } catch { return false; }
@@ -8,6 +11,10 @@ export function tutorialDone() {
 
 export function advancedTutorialDone() {
   try { return localStorage.getItem(ADVANCED_KEY) === '1'; } catch { return false; }
+}
+
+export function coopTutorialDone() {
+  try { return localStorage.getItem(COOP_KEY) === '1'; } catch { return false; }
 }
 
 const BASIC_STEPS = [
@@ -61,11 +68,22 @@ const ADVANCED_STEPS = [
   },
 ];
 
+// Guided first Mine Run: a short co-op track driven by game.getCoopTutorialState().
+function coopSteps() {
+  return [
+    { id: 'coop-move', track: 'coop', title: t('coop.step1.title'), text: t('coop.step1.text'), hint: t('coop.step1.hint') },
+    { id: 'coop-relay', track: 'coop', title: t('coop.step2.title'), text: t('coop.step2.text'), hint: t('coop.step2.hint') },
+    { id: 'coop-reactor', track: 'coop', title: t('coop.step3.title'), text: t('coop.step3.text'), hint: t('coop.step3.hint') },
+    { id: 'coop-escape', track: 'coop', title: t('coop.step4.title'), text: t('coop.step4.text'), hint: t('coop.step4.hint') },
+  ];
+}
+
 // Which lessons run for a given mode: "auto" gives the full course to new pilots
 // and the advanced course to pilots who already finished the basics.
 export function resolveTutorialSteps(track = 'auto', basicDone = tutorialDone()) {
   if (track === 'basic') return BASIC_STEPS.map((s) => ({ ...s }));
   if (track === 'advanced') return ADVANCED_STEPS.map((s) => ({ ...s }));
+  if (track === 'coop') return coopSteps();
   const steps = basicDone ? ADVANCED_STEPS : [...BASIC_STEPS, ...ADVANCED_STEPS];
   return steps.map((s) => ({ ...s }));
 }
@@ -83,6 +101,7 @@ export class Tutorial {
     this.steps = resolveTutorialSteps('basic');
     this.includeBasic = true;
     this.includeAdvanced = false;
+    this.includeCoop = false;
     this.basicRecorded = false;
     this.base = { shots: 0, speed: 0, flares: 0, boost: 100 };
     this._onKey = (e) => this._handleKey(e);
@@ -149,12 +168,13 @@ export class Tutorial {
     this.steps = steps.length ? steps : resolveTutorialSteps('advanced');
     this.includeBasic = this.steps.some((s) => s.track === 'basic');
     this.includeAdvanced = this.steps.some((s) => s.track === 'advanced');
+    this.includeCoop = this.steps.some((s) => s.track === 'coop');
     this.basicRecorded = false;
     this.active = true;
     this.flags = {};
     this.step = 0;
-    this.kicker.textContent = this.includeBasic ? 'FLIGHT SCHOOL' : 'ADVANCED FLIGHT SCHOOL';
-    this.skipBtn.textContent = 'Skip tutorial';
+    this.kicker.textContent = this.includeCoop ? t('coop.kicker') : this.includeBasic ? 'FLIGHT SCHOOL' : 'ADVANCED FLIGHT SCHOOL';
+    this.skipBtn.textContent = t('tutorial.skip');
     this.skipBtn.style.display = '';
     this._buildDots(this.steps.length);
     this.card.classList.remove('hidden', 'tutorial-done');
@@ -172,6 +192,13 @@ export class Tutorial {
 
   _currentStep() {
     return this.steps[this.step] || null;
+  }
+
+  // The mission can end in the same frame the pilot escapes, before the poll sees cs.escaped.
+  completeCoop() {
+    if (!this.active || !this.includeCoop) return;
+    this.step = this.steps.length - 1;
+    this._finish();
   }
 
   _confirmStep() {
@@ -200,14 +227,14 @@ export class Tutorial {
     this.titleEl.textContent = s.title;
     this.textEl.textContent = s.text;
     this.hintEl.textContent = s.hint;
-    this.counter.textContent = `STEP ${i + 1} / ${this.steps.length}`;
+    this.counter.textContent = this.includeCoop ? t('tutorial.step', { n: i + 1, total: this.steps.length }) : `STEP ${i + 1} / ${this.steps.length}`;
     this.dotEls.forEach((d, idx) => {
       d.classList.toggle('done', idx < this.step);
       d.classList.toggle('current', idx === this.step && this.active);
     });
     const showNext = s.track === 'advanced' && this.active;
     this.nextBtn.style.display = showNext ? '' : 'none';
-    this.nextBtn.textContent = i === this.steps.length - 1 ? 'Finish training' : 'Next lesson';
+    this.nextBtn.textContent = i === this.steps.length - 1 ? t('tutorial.finish') : t('tutorial.next');
   }
 
   // Detect the keys the advanced lessons ask for. The listener only lives while the tutorial is active.
@@ -242,6 +269,19 @@ export class Tutorial {
     const g = this.game || {};
     const f = this.flags;
     if (f[`ok:${step.id}`] && step.track === 'advanced') return true;
+    if (step.track === 'coop') {
+      const cs = typeof g.getCoopTutorialState === 'function' ? g.getCoopTutorialState() : null;
+      if (!cs) return false;
+      if (step.id === 'coop-move') return !!cs.moved;
+      if (step.id === 'coop-relay') {
+        // Relays only weaken the reactor, so skip past this lesson once the reactor is already down.
+        if (cs.exitUnlocked || Number(cs.reactorHpFrac) <= 0.02) return true;
+        return Number(cs.relaysTotal) > 0 ? Number(cs.relaysBroken || 0) >= Number(cs.relaysTotal) : Number(cs.kills || 0) >= 1;
+      }
+      if (step.id === 'coop-reactor') return !!cs.exitUnlocked || Number(cs.reactorHpFrac) <= 0.02;
+      if (step.id === 'coop-escape') return !!cs.escaped;
+      return false;
+    }
     if (step.id === 'lock') {
       return !!(g.screenMode === 'match' && g.matchActive && (g.locked || f.lock || g.touchEnabled));
     }
@@ -291,6 +331,25 @@ export class Tutorial {
     if (!this.active) return;
     this.active = false;
     this._stopPolling();
+    if (this.includeCoop) {
+      try { localStorage.setItem(COOP_KEY, '1'); } catch { /* ignore */ }
+      this.dotEls.forEach((d) => { d.classList.add('done'); d.classList.remove('current'); });
+      this.card.classList.add('tutorial-done');
+      this.counter.textContent = `${this.steps.length} / ${this.steps.length}`;
+      this.nextBtn.style.display = 'none';
+      this.skipBtn.style.display = 'none';
+      this.kicker.textContent = t('coop.complete.kicker');
+      this.titleEl.textContent = t('coop.complete.title');
+      this.textEl.textContent = t('coop.complete.text');
+      this.hintEl.textContent = '✓';
+      clearTimeout(this.doneTimer);
+      this.doneTimer = setTimeout(() => {
+        this.doneTimer = null;
+        this._hide();
+        this.onDone?.();
+      }, 1700);
+      return;
+    }
     if (this.includeBasic) { try { localStorage.setItem(TUTORIAL_KEY, '1'); } catch { /* ignore */ } }
     if (this.includeAdvanced) { try { localStorage.setItem(ADVANCED_KEY, '1'); } catch { /* ignore */ } }
     this.dotEls.forEach((d) => { d.classList.add('done'); d.classList.remove('current'); });

@@ -27,6 +27,7 @@
         <span class="brand-tag">MINE COMBAT NET</span>
       </div>
       <div class="topbar-right">
+        <select class="lang-select" data-lang-select aria-label="Language"></select>
         <span class="net-pill"><span class="net-dot"></span> LIVE SERVERS</span>
       </div>
     </header>
@@ -35,20 +36,20 @@
       <div class="hero-copy">
         <div class="eyebrow"><span></span> SIX-AXIS COMBAT SIMULATION // BUILD 2.7</div>
         <h1>DESCEND<br /><em>DEEPER.</em></h1>
-        <p class="lede">Pilot a six-degree-of-freedom attack ship through a live, hostile mine. Break the reactor core with your crew, fight through the meltdown, or go free-for-all in Anarchy.</p>
+        <p class="lede" data-i18n="hero.lede">Pilot a six-degree-of-freedom attack ship through a live, hostile mine. Break the reactor core with your crew, fight through the meltdown, or go free-for-all in Anarchy.</p>
         <div class="hero-actions">
-          <a id="signin-btn" class="btn btn-primary btn-lg" href="/auth/freebuff/signin?returnTo=%2F"><span class="btn-ico">▸</span> Sign in with Freebuff</a>
-          <a href="#manual-card" class="btn btn-ghost btn-lg">Flight manual</a>
-          <button id="hero-offline-btn" class="btn btn-ghost btn-lg" type="button">Play offline</button>
-          <button id="hero-install-btn" class="btn btn-ghost btn-lg install-app-btn hidden" type="button">Install app</button>
+          <a id="signin-btn" class="btn btn-primary btn-lg" href="/auth/freebuff/signin?returnTo=%2F"><span class="btn-ico">▸</span> <span data-i18n="hero.signin">Sign in with Freebuff</span></a>
+          <a href="#manual-card" class="btn btn-ghost btn-lg" data-i18n="hero.manual">Flight manual</a>
+          <button id="hero-offline-btn" class="btn btn-ghost btn-lg" type="button" data-i18n="hero.offline">Play offline</button>
+          <button id="hero-install-btn" class="btn btn-ghost btn-lg install-app-btn hidden" type="button" data-i18n="hero.install">Install app</button>
         </div>
         <div class="feature-row">
-          <div class="feature"><b>8</b><span>pilots per mine</span></div>
-          <div class="feature"><b>5</b><span>mine layouts</span></div>
-          <div class="feature"><b>6DOF</b><span>full 3D flight</span></div>
-          <div class="feature"><b>3</b><span>online modes</span></div>
+          <div class="feature"><b>8</b><span data-i18n="hero.feat.pilots">pilots per mine</span></div>
+          <div class="feature"><b>5</b><span data-i18n="hero.feat.maps">mine layouts</span></div>
+          <div class="feature"><b>6DOF</b><span data-i18n="hero.feat.dof">full 3D flight</span></div>
+          <div class="feature"><b>3</b><span data-i18n="hero.feat.modes">online modes</span></div>
         </div>
-        <p class="signin-note">Sign-in is free with your Freebuff account. No download. Your friends join with a 4-letter room code.</p>
+        <p class="signin-note" data-i18n="hero.note">Sign-in is free with your Freebuff account. No download. Your friends join with a 4-letter room code.</p>
       </div>
 
       <aside class="manual-card" id="manual-card">
@@ -93,12 +94,13 @@
         <span class="brand-tag">MINE COMBAT NET</span>
       </div>
       <div class="topbar-right">
-        <button id="install-btn" class="icon-btn install-app-btn hidden" type="button" title="Install Deep Descent as an app">INSTALL APP</button>
+        <select id="lang-select" class="lang-select" data-lang-select aria-label="Language"></select>
+        <button id="install-btn" class="icon-btn install-app-btn hidden" type="button" title="Install Deep Descent as an app" data-i18n="hero.install">INSTALL APP</button>
         <button id="mute-btn" class="icon-btn" type="button" title="Toggle sound">SOUND ON</button>
         <div class="user-chip"><span class="user-dot"></span><span id="user-name">PILOT</span></div>
         <form method="post" action="/auth/freebuff/signout" class="signout-form">
           <input type="hidden" name="returnTo" value="/" />
-          <button type="submit" class="link-btn">Sign out</button>
+          <button type="submit" class="link-btn" data-i18n="nav.signout">Sign out</button>
         </form>
       </div>
     </header>
@@ -110,17 +112,17 @@
           <h2 class="page-title">READY FOR <em>DESCENT?</em></h2>
         </div>
         <div class="stat-strip">
-          <div><span>MISSIONS</span><b id="stat-missions">0</b></div>
-          <div><span>ESCAPES</span><b id="stat-escapes">0</b></div>
-          <div><span>BEST SCORE</span><b id="stat-best">0</b></div>
-          <div><span>KILLS</span><b id="stat-kills">0</b></div>
+          <div><span data-i18n="home.missions">MISSIONS</span><b id="stat-missions">0</b></div>
+          <div><span data-i18n="home.escapes">ESCAPES</span><b id="stat-escapes">0</b></div>
+          <div><span data-i18n="home.best">BEST SCORE</span><b id="stat-best">0</b></div>
+          <div><span data-i18n="home.kills">KILLS</span><b id="stat-kills">0</b></div>
         </div>
       </div>
 
       <div class="home-grid">
         <div class="home-col home-col-left">
           <div class="panel callsign-panel">
-            <div class="panel-head"><span class="panel-kicker">01</span><h3>PILOT CALLSIGN</h3></div>
+            <div class="panel-head"><span class="panel-kicker">01</span><h3 data-i18n="panel.callsign">PILOT CALLSIGN</h3></div>
             <div class="pilot-strip">
               <div class="pilot-level"><span>LVL</span><b id="profile-level">1</b></div>
               <div class="pilot-xp">
@@ -130,15 +132,16 @@
             </div>
             <button id="onboard-hint" class="onboard-hint hidden" type="button">NEW PILOT? START FLIGHT SCHOOL ▸</button>
             <div class="callsign-row">
-              <input id="callsign-input" type="text" maxlength="16" autocomplete="off" spellcheck="false" placeholder="Pilot callsign" aria-label="Callsign" />
-              <span class="hint">Shown in the crew roster and on the HUD. 2–16 characters.</span>
+              <input id="callsign-input" type="text" maxlength="16" autocomplete="off" spellcheck="false" placeholder="Pilot callsign" data-i18n-placeholder="callsign.placeholder" aria-label="Callsign" />
+              <span class="hint" data-i18n="callsign.hint">Shown in the crew roster and on the HUD. 2–16 characters.</span>
             </div>
             <div class="practice-row">
-              <button id="practice-btn" class="btn btn-secondary btn-sm" type="button"><span class="btn-ico">▸</span> Practice range (solo, no rankings)</button>
-              <button id="tutorial-btn" class="btn btn-secondary btn-sm" type="button">Flight school</button>
-              <button id="pilot-bay-btn" class="btn btn-secondary btn-sm" type="button">Pilot bay</button>
-              <button id="pilot-record-btn" class="btn btn-secondary btn-sm" type="button">Pilot record</button>
-              <button id="home-offline-btn" class="btn btn-ghost btn-sm" type="button">Play offline</button>
+              <button id="practice-btn" class="btn btn-secondary btn-sm" type="button"><span class="btn-ico">▸</span> <span data-i18n="btn.practice">Practice range (solo, no rankings)</span></button>
+              <button id="tutorial-btn" class="btn btn-secondary btn-sm" type="button" data-i18n="btn.flightSchool">Flight school</button>
+              <button id="coop-tutorial-btn" class="btn btn-secondary btn-sm" type="button" data-i18n="btn.guidedRun">Guided first run</button>
+              <button id="pilot-bay-btn" class="btn btn-secondary btn-sm" type="button" data-i18n="btn.pilotBay">Pilot bay</button>
+              <button id="pilot-record-btn" class="btn btn-secondary btn-sm" type="button" data-i18n="btn.pilotRecord">Pilot record</button>
+              <button id="home-offline-btn" class="btn btn-ghost btn-sm" type="button" data-i18n="btn.offline">Play offline</button>
             </div>
           </div>
 
@@ -153,64 +156,167 @@
 
           <div id="daily-panel" class="panel daily-panel">
             <div class="panel-head panel-head-row">
-              <div><span class="panel-kicker">DAILY</span><h3>MINE OF THE DAY</h3></div>
+              <div><span class="panel-kicker">DAILY</span><h3 data-i18n="daily.title">MINE OF THE DAY</h3></div>
               <span class="mono dim" id="daily-timer"></span>
             </div>
             <div class="daily-grid">
               <div class="daily-info">
                 <p id="daily-rules" class="hint">Loading today's run…</p>
                 <p id="daily-me" class="hint"></p>
-                <button id="daily-play-btn" class="btn btn-primary btn-sm" type="button"><span class="btn-ico">▸</span> Start daily run</button>
+                <button id="daily-play-btn" class="btn btn-primary btn-sm" type="button"><span class="btn-ico">▸</span> <span data-i18n="daily.start">Start daily run</span></button>
               </div>
-              <div class="daily-board"><h4>TODAY'S TOP PILOTS</h4><div id="daily-top" class="records-list"></div></div>
+              <div class="daily-board"><h4 data-i18n="daily.top">TODAY'S TOP PILOTS</h4><div id="daily-top" class="records-list"></div></div>
             </div>
             <div id="daily-past" class="daily-past"></div>
           </div>
 
+          <div id="party-panel" class="panel party-panel">
+            <div class="panel-head panel-head-row">
+              <div><span class="panel-kicker">PARTY</span><h3 data-i18n="party.title">PARTY</h3></div>
+              <span class="mono dim" id="party-status"></span>
+            </div>
+            <div class="party-join-row">
+              <button id="party-create-btn" class="btn btn-secondary btn-sm" type="button" data-i18n="party.create">Create party</button>
+              <div class="join-row party-code-row">
+                <input id="party-code-input" type="text" maxlength="6" inputmode="text" autocapitalize="characters" spellcheck="false" placeholder="PARTY CODE" data-i18n-placeholder="party.codePlaceholder" aria-label="Party code" />
+                <button id="party-join-btn" class="btn btn-ghost btn-sm" type="button" data-i18n="party.join">Join party</button>
+              </div>
+            </div>
+            <div id="party-box" class="party-box hidden">
+              <div class="party-head">
+                <span class="party-code-label"><span data-i18n="party.codeLabel">Party code</span>: <strong id="party-code" class="mono">------</strong></span>
+                <div class="party-actions">
+                  <button id="party-queue-btn" class="btn btn-primary btn-sm" type="button"><span class="btn-ico">▸</span> <span data-i18n="party.queue">Find game with party</span></button>
+                  <button id="party-leave-btn" class="btn btn-ghost btn-sm" type="button" data-i18n="party.leave">Leave party</button>
+                </div>
+              </div>
+              <ul id="party-members" class="party-members"></ul>
+              <p id="party-note" class="hint"></p>
+            </div>
+          </div>
+
+          <div id="weekly-panel" class="panel weekly-panel">
+            <div class="panel-head panel-head-row">
+              <div><span class="panel-kicker">WEEKLY</span><h3 data-i18n="weekly.title">WEEKLY COMMUNITY SEED</h3></div>
+              <span class="mono dim" id="weekly-timer"></span>
+            </div>
+            <div class="daily-grid">
+              <div class="daily-info">
+                <p id="weekly-title" class="weekly-title"></p>
+                <p id="weekly-rules" class="hint">Loading this week's mine…</p>
+                <p id="weekly-status" class="hint"></p>
+                <button id="weekly-play-btn" class="btn btn-primary btn-sm" type="button"><span class="btn-ico">▸</span> <span data-i18n="weekly.play">Start weekly run</span></button>
+              </div>
+              <div class="daily-board"><h4>TOP PILOTS THIS WEEK</h4><div id="weekly-top" class="records-list"></div></div>
+            </div>
+          </div>
+
+          <div id="seed-panel" class="panel seed-panel">
+            <div class="panel-head panel-head-row">
+              <div><span class="panel-kicker">SEEDS</span><h3 data-i18n="seed.title">SHARE-A-SEED CHALLENGES</h3></div>
+            </div>
+            <p class="hint" data-i18n="seed.rulesNote">Anyone with the code can play the same mine.</p>
+            <div class="seed-form">
+              <label class="field"><span data-i18n="seed.map">Mine</span>
+                <select id="seed-map">
+                  <option value="abyss" data-i18n="opt.map.abyss">Abyss Mine — 17 rooms</option>
+                  <option value="arena" data-i18n="opt.map.arena">Foundry Ring — compact</option>
+                  <option value="circuit" data-i18n="opt.map.circuit">Crossfire — compact</option>
+                  <option value="trench" data-i18n="opt.map.trench">Glass Trench — 6 rooms</option>
+                  <option value="spire" data-i18n="opt.map.spire">Cinder Spire — 8 rooms</option>
+                </select>
+              </label>
+              <label class="field"><span data-i18n="seed.difficulty">Robots</span>
+                <select id="seed-difficulty">
+                  <option value="cadet">Cadet</option>
+                  <option value="pilot" selected>Pilot</option>
+                  <option value="ace">Ace</option>
+                </select>
+              </label>
+              <label class="field"><span data-i18n="seed.objective">Objective</span>
+                <select id="seed-objective">
+                  <option value="core" selected>Core Run — relays + reactor</option>
+                  <option value="blackbox">Black Box — recover the data core</option>
+                  <option value="drill">Hold the Drill — guard the rig</option>
+                </select>
+              </label>
+              <label class="field"><span data-i18n="seed.modifier">Modifier</span>
+                <select id="seed-modifier">
+                  <option value="none" selected data-i18n="opt.mod.none">Standard rules</option>
+                  <option value="hazard" data-i18n="opt.mod.hazard">Hazard surge — 2x hazards, 1.5x damage</option>
+                  <option value="shield" data-i18n="opt.mod.shield">Thin shields — shields cap at 55</option>
+                  <option value="meltdown" data-i18n="opt.mod.meltdown">Fast meltdown — 45s escape timer (Mine Run)</option>
+                </select>
+              </label>
+              <label class="field field-wide"><span data-i18n="seed.titleInput">Challenge title (optional)</span>
+                <input id="seed-title-input" type="text" maxlength="32" autocomplete="off" placeholder="e.g. Relay rush" data-i18n-placeholder="seed.titlePlaceholder" />
+              </label>
+            </div>
+            <div class="seed-actions">
+              <button id="seed-create-btn" class="btn btn-secondary btn-sm" type="button" data-i18n="seed.create">Create seed challenge</button>
+              <div class="join-row seed-code-row">
+                <input id="seed-code-input" type="text" maxlength="6" inputmode="text" autocapitalize="characters" spellcheck="false" placeholder="SEED CODE" data-i18n-placeholder="seed.codePlaceholder" aria-label="Seed challenge code" />
+                <button id="seed-open-btn" class="btn btn-secondary btn-sm" type="button" data-i18n="seed.open">Open challenge</button>
+              </div>
+            </div>
+            <p id="seed-status" class="hint"></p>
+            <div id="seed-active" class="seed-active hidden">
+              <div class="seed-active-head">
+                <h4 id="seed-active-title"></h4>
+                <span id="seed-active-rules" class="hint"></span>
+              </div>
+              <div id="seed-active-top" class="records-list"></div>
+              <div class="settings-actions">
+                <button id="seed-play-btn" class="btn btn-primary btn-sm" type="button"><span class="btn-ico">▸</span> <span data-i18n="seed.play">Play seed</span></button>
+                <button id="seed-close-btn" class="btn btn-ghost btn-sm" type="button" data-i18n="seed.close">Close</button>
+              </div>
+            </div>
+          </div>
+
           <form id="create-form" class="panel create-panel" autocomplete="off">
-            <div class="panel-head"><span class="panel-kicker">02</span><h3>OPEN A NEW MINE</h3></div>
+            <div class="panel-head"><span class="panel-kicker">02</span><h3 data-i18n="create.title">OPEN A NEW MINE</h3></div>
             <div class="form-grid">
               <label class="field field-wide">
-                <span>Room name</span>
+                <span data-i18n="create.roomName">Room name</span>
                 <input id="create-name" type="text" maxlength="28" placeholder="e.g. Night Shift" />
               </label>
               <label class="field">
-                <span>Mode</span>
+                <span data-i18n="create.mode">Mode</span>
                 <select id="create-mode">
-                  <option value="coop">Mine Run — Co-op</option>
-                  <option value="anarchy">Anarchy — Free-for-all</option>
-                  <option value="team">Team Anarchy — 2 squads</option>
+                  <option value="coop" data-i18n="opt.coop">Mine Run — Co-op</option>
+                  <option value="anarchy" data-i18n="opt.anarchy">Anarchy — Free-for-all</option>
+                  <option value="team" data-i18n="opt.team">Team Anarchy — 2 squads</option>
                 </select>
               </label>
               <label class="field">
-                <span>Mine layout</span>
+                <span data-i18n="create.map">Mine layout</span>
                 <select id="create-map">
-                  <option value="abyss">Abyss Mine — 17 rooms</option>
-                  <option value="arena">Foundry Ring — compact</option>
-                  <option value="circuit">Crossfire — compact</option>
-                  <option value="trench">Glass Trench — 6 rooms</option>
-                  <option value="spire">Cinder Spire — 8 rooms</option>
+                  <option value="abyss" data-i18n="opt.map.abyss">Abyss Mine — 17 rooms</option>
+                  <option value="arena" data-i18n="opt.map.arena">Foundry Ring — compact</option>
+                  <option value="circuit" data-i18n="opt.map.circuit">Crossfire — compact</option>
+                  <option value="trench" data-i18n="opt.map.trench">Glass Trench — 6 rooms</option>
+                  <option value="spire" data-i18n="opt.map.spire">Cinder Spire — 8 rooms</option>
                 </select>
               </label>
               <label class="field">
-                <span>Robots</span>
+                <span data-i18n="create.robots">Robots</span>
                 <select id="create-diff">
-                  <option value="cadet">Cadet — lighter resistance</option>
-                  <option value="pilot" selected>Pilot — standard</option>
-                  <option value="ace">Ace — vicious</option>
+                  <option value="cadet" data-i18n="opt.diff.cadet">Cadet — lighter resistance</option>
+                  <option value="pilot" selected data-i18n="opt.diff.pilot">Pilot — standard</option>
+                  <option value="ace" data-i18n="opt.diff.ace">Ace — vicious</option>
                 </select>
               </label>
               <label class="field">
-                <span>Match modifier</span>
+                <span data-i18n="create.modifier">Match modifier</span>
                 <select id="create-modifier" class="modifier-select">
-                  <option value="none" selected>Standard rules</option>
-                  <option value="hazard">Hazard surge — 2x hazards, 1.5x damage</option>
-                  <option value="shield">Thin shields — shields cap at 55</option>
-                  <option value="meltdown">Fast meltdown — 45s escape timer (Mine Run)</option>
+                  <option value="none" selected data-i18n="opt.mod.none">Standard rules</option>
+                  <option value="hazard" data-i18n="opt.mod.hazard">Hazard surge — 2x hazards, 1.5x damage</option>
+                  <option value="shield" data-i18n="opt.mod.shield">Thin shields — shields cap at 55</option>
+                  <option value="meltdown" data-i18n="opt.mod.meltdown">Fast meltdown — 45s escape timer (Mine Run)</option>
                 </select>
               </label>
               <label class="field field-small">
-                <span>Max pilots</span>
+                <span data-i18n="create.maxPilots">Max pilots</span>
                 <select id="create-max">
                   <option value="2">2</option><option value="3">3</option><option value="4">4</option>
                   <option value="5">5</option><option value="6">6</option><option value="7">7</option>
@@ -218,7 +324,7 @@
                 </select>
               </label>
               <label class="field pvp-field hidden" id="create-kill-field">
-                <span>Kill target</span>
+                <span data-i18n="create.killTarget">Kill target</span>
                 <select id="create-kill">
                   <option value="5">5 kills</option><option value="10">10 kills</option>
                   <option value="15" selected>15 kills</option><option value="20">20 kills</option>
@@ -226,7 +332,7 @@
                 </select>
               </label>
               <label class="field pvp-field hidden" id="create-round-field">
-                <span>Round timer</span>
+                <span data-i18n="create.roundTimer">Round timer</span>
                 <select id="create-round">
                   <option value="0">No limit</option><option value="4">4 minutes</option>
                   <option value="6" selected>6 minutes</option><option value="10">10 minutes</option>
@@ -234,42 +340,42 @@
                 </select>
               </label>
               <label class="field coop-field" id="create-wingmen-field">
-                <span>Wingman bots (Mine Run)</span>
+                <span data-i18n="create.wingmen">Wingman bots (Mine Run)</span>
                 <select id="create-wingmen">
                   <option value="0" selected>0 wingmen</option><option value="1">1 wingman</option>
                   <option value="2">2 wingmen</option><option value="3">3 wingmen</option><option value="4">4 wingmen</option>
                 </select>
               </label>
               <label class="field pvp-field hidden" id="create-bots-field">
-                <span>Anarchy bots</span>
+                <span data-i18n="create.bots">Anarchy bots</span>
                 <select id="create-bots">
                   <option value="0" selected>0 bots</option><option value="2">2 bots</option>
                   <option value="4">4 bots</option><option value="6">6 bots</option>
                 </select>
               </label>
               <label class="setting-check field-wide" id="create-fillbots-field">
-                <input id="create-fillbots" type="checkbox" /><span>Fill empty slots with bots at launch (up to 6; wingman drones in Mine Run)</span>
+                <input id="create-fillbots" type="checkbox" /><span data-i18n="create.fillBots">Fill empty slots with bots at launch (up to 6; wingman drones in Mine Run)</span>
               </label>
               <label class="setting-check field-wide" id="create-private-field">
-                <input id="create-private" type="checkbox" /><span>Private room — only pilots with the code can join, and it is hidden from Open Mines</span>
+                <input id="create-private" type="checkbox" /><span data-i18n="create.private">Private room — only pilots with the code can join, and it is hidden from Open Mines</span>
               </label>
               <div class="mode-note field-wide" id="create-mode-desc">Co-op vs. the machine. Destroy the shield relays, break the reactor core, then extract the whole squad before the 90 second meltdown.</div>
             </div>
-            <button type="submit" class="btn btn-primary btn-block" id="create-btn"><span class="btn-ico">▸</span> Create room &amp; get code</button>
+            <button type="submit" class="btn btn-primary btn-block" id="create-btn"><span class="btn-ico">▸</span> <span data-i18n="create.submit">Create room &amp; get code</span></button>
           </form>
 
           <form id="join-form" class="panel join-panel" autocomplete="off">
-            <div class="panel-head"><span class="panel-kicker">03</span><h3>JOIN A CREW BY CODE</h3></div>
+            <div class="panel-head"><span class="panel-kicker">03</span><h3 data-i18n="join.title">JOIN A CREW BY CODE</h3></div>
             <div class="join-row">
-              <input id="join-code" type="text" maxlength="4" inputmode="text" autocapitalize="characters" spellcheck="false" placeholder="CODE" aria-label="Room code" />
-              <button type="submit" class="btn btn-secondary" id="join-btn">Join room</button>
+              <input id="join-code" type="text" maxlength="4" inputmode="text" autocapitalize="characters" spellcheck="false" placeholder="CODE" data-i18n-placeholder="join.placeholder" aria-label="Room code" />
+              <button type="submit" class="btn btn-secondary" id="join-btn" data-i18n="join.submit">Join room</button>
             </div>
-            <span class="hint">Have a link? Open it directly and you will join after sign-in. Codes are 4 letters or numbers.</span>
+            <span class="hint" data-i18n="join.hint">Have a link? Open it directly and you will join after sign-in. Codes are 4 letters or numbers.</span>
           </form>
 
           <div class="panel challenges-panel">
             <div class="panel-head panel-head-row">
-              <div><span class="panel-kicker">OPS</span><h3>DAILY &amp; WEEKLY CHALLENGES</h3></div>
+              <div><span class="panel-kicker">OPS</span><h3 data-i18n="challenges.title">DAILY &amp; WEEKLY CHALLENGES</h3></div>
               <span class="mono dim" id="challenges-reset"></span>
             </div>
             <div id="challenges-list" class="challenge-list"><div class="record-empty">Challenges load with your profile.</div></div>
@@ -279,10 +385,10 @@
         <div class="home-col home-col-right">
           <div class="panel rooms-panel">
             <div class="panel-head panel-head-row">
-              <div><span class="panel-kicker">LIVE</span><h3>OPEN MINES</h3></div>
+              <div><span class="panel-kicker">LIVE</span><h3 data-i18n="rooms.title">OPEN MINES</h3></div>
               <div>
-                <button id="find-game-btn" class="btn btn-secondary btn-sm" type="button">Find a game</button>
-                <button id="refresh-rooms" class="icon-btn" type="button">REFRESH</button>
+                <button id="find-game-btn" class="btn btn-secondary btn-sm" type="button" data-i18n="rooms.find">Find a game</button>
+                <button id="refresh-rooms" class="icon-btn" type="button" data-i18n="rooms.refresh">REFRESH</button>
               </div>
             </div>
             <div id="room-list" class="room-list"><div class="empty-state">Scanning for open mines…</div></div>
@@ -293,13 +399,13 @@
           </div>
           <div class="panel social-panel">
             <div class="panel-head panel-head-row">
-              <div><span class="panel-kicker">CREW</span><h3>FRIENDS &amp; INVITES</h3></div>
+              <div><span class="panel-kicker">CREW</span><h3 data-i18n="social.title">FRIENDS &amp; INVITES</h3></div>
               <button id="friend-code-btn" class="icon-btn" type="button" title="Copy friend code">CODE ------</button>
             </div>
             <div id="social-invites" class="social-list"></div>
             <form id="friend-form" class="join-row social-form" autocomplete="off">
               <input id="friend-code-input" type="text" maxlength="6" placeholder="FRIEND CODE" aria-label="Friend code" />
-              <button type="submit" class="btn btn-secondary btn-sm">Add friend</button>
+              <button type="submit" class="btn btn-secondary btn-sm" data-i18n="social.addFriend">Add friend</button>
             </form>
             <div id="social-requests" class="social-list"></div>
             <div id="social-friends" class="social-list"></div>
@@ -307,9 +413,16 @@
             <div id="social-blocked" class="social-list"></div>
             <div id="social-error" class="app-error hidden"></div>
           </div>
+          <div id="reports-panel" class="panel reports-panel">
+            <div class="panel-head panel-head-row">
+              <div><span class="panel-kicker">MOD</span><h3 data-i18n="reports.title">MY REPORTS</h3></div>
+              <button id="my-reports-btn" class="icon-btn" type="button" data-i18n="reports.load">Load my reports</button>
+            </div>
+            <div id="my-reports-list" class="reports-list"><div class="record-empty" data-i18n="reports.empty">You have not sent any reports.</div></div>
+          </div>
           <div class="panel records-panel">
             <div class="panel-head panel-head-row">
-              <div><span class="panel-kicker">RECORDS</span><h3>SECTOR RECORDS</h3></div>
+              <div><span class="panel-kicker">RECORDS</span><h3 data-i18n="records.title">SECTOR RECORDS</h3></div>
               <span class="mono dim" id="records-updated"></span>
             </div>
             <p class="hint" id="records-season-note"></p>
@@ -320,14 +433,14 @@
             </div>
             <div id="records-awards" class="awards-row"></div>
             <div class="records-grid">
-              <div><h4>TOP PILOTS</h4><div id="records-top" class="records-list"></div></div>
-              <div><h4>FASTEST ESCAPES</h4><div id="records-fastest" class="records-list"></div></div>
+              <div><h4 data-i18n="records.top">TOP PILOTS</h4><div id="records-top" class="records-list"></div></div>
+              <div><h4 data-i18n="records.fastest">FASTEST ESCAPES</h4><div id="records-fastest" class="records-list"></div></div>
             </div>
-            <div class="records-runs-wrap"><h4>RECENT RUNS</h4><div id="records-runs" class="records-list"></div></div>
-            <div class="records-seasons-wrap"><h4>PAST SEASON WINNERS</h4><div id="records-seasons" class="records-list"></div></div>
+            <div class="records-runs-wrap"><h4 data-i18n="records.runs">RECENT RUNS</h4><div id="records-runs" class="records-list"></div></div>
+            <div class="records-seasons-wrap"><h4 data-i18n="records.seasons">PAST SEASON WINNERS</h4><div id="records-seasons" class="records-list"></div></div>
           </div>
           <div class="panel tips-panel">
-            <div class="panel-head"><span class="panel-kicker">FIELD NOTES</span><h3>BEFORE YOU LAUNCH</h3></div>
+            <div class="panel-head"><span class="panel-kicker">FIELD NOTES</span><h3 data-i18n="tips.title">BEFORE YOU LAUNCH</h3></div>
             <ul class="tips-list">
               <li><b>Click the view</b> to capture your mouse. Arrow keys also look around if you need a moment.</li>
               <li><b>You are always moving.</b> Drag slows you, walls do not forgive. Use strafe and vertical thrust to dodge.</li>
@@ -474,6 +587,9 @@
           <div class="panel room-results hidden" id="room-results">
             <div class="panel-head panel-head-row"><div><span class="panel-kicker">LAST RUN</span><h3 id="room-results-title">MISSION COMPLETE</h3></div><span class="mono dim" id="room-results-meta"></span></div>
             <div id="room-results-table" class="standings"></div>
+            <div class="results-actions room-results-actions">
+              <button id="room-results-replay-btn" class="btn btn-secondary btn-sm hidden" type="button" data-i18n="results.replay">Watch replay</button>
+            </div>
           </div>
 
           <div class="panel room-settings-panel" id="room-settings-panel">
@@ -719,19 +835,19 @@
       <h2 id="pause-title">MOUSE RELEASED</h2>
       <p class="modal-sub" id="pause-sub">The mission continues while this menu is open. Re-engage to get back in the fight.</p>
       <div class="pause-actions">
-        <button id="resume-btn" class="btn btn-primary btn-lg"><span class="btn-ico">▸</span> Re-engage mouse</button>
-        <button id="pause-leave-btn" class="btn btn-ghost" type="button">Abort mission &amp; leave room</button>
+        <button id="resume-btn" class="btn btn-primary btn-lg"><span class="btn-ico">▸</span> <span data-i18n="pause.resume">Re-engage mouse</span></button>
+        <button id="pause-leave-btn" class="btn btn-ghost" type="button" data-i18n="pause.leave">Abort mission &amp; leave room</button>
       </div>
       <div class="settings-grid">
-        <label class="setting-row"><span>Mouse sensitivity</span><input id="set-sens" type="range" min="0.4" max="2.2" step="0.05" value="1" /><b id="set-sens-val">1.00</b></label>
-        <label class="setting-row"><span>Field of view</span><input id="set-fov" type="range" min="60" max="110" step="1" value="78" /><b id="set-fov-val">78</b></label>
-        <label class="setting-row"><span>Master volume</span><input id="set-vol" type="range" min="0" max="1" step="0.05" value="0.65" /><b id="set-vol-val">65</b></label>
-        <label class="setting-row"><span>Music volume</span><input id="set-music" type="range" min="0" max="1" step="0.05" value="0.5" /><b id="set-music-val">50</b></label>
-        <label class="setting-check"><input id="set-invert" type="checkbox" /><span>Invert vertical look</span></label>
-        <label class="setting-check"><input id="set-assist" type="checkbox" /><span>Flight assist — auto-level horizon and damp drift</span></label>
-        <label class="setting-check"><input id="set-mute" type="checkbox" /><span>Mute all sound</span></label>
-        <label class="setting-row"><span>HUD scale</span><input id="set-hudscale" type="range" min="0.8" max="1.3" step="0.05" value="1" /><b id="set-hudscale-val">100%</b></label>
-        <label class="setting-row"><span>Colour palette</span>
+        <label class="setting-row"><span data-i18n="set.sens">Mouse sensitivity</span><input id="set-sens" type="range" min="0.4" max="2.2" step="0.05" value="1" /><b id="set-sens-val">1.00</b></label>
+        <label class="setting-row"><span data-i18n="set.fov">Field of view</span><input id="set-fov" type="range" min="60" max="110" step="1" value="78" /><b id="set-fov-val">78</b></label>
+        <label class="setting-row"><span data-i18n="set.vol">Master volume</span><input id="set-vol" type="range" min="0" max="1" step="0.05" value="0.65" /><b id="set-vol-val">65</b></label>
+        <label class="setting-row"><span data-i18n="set.music">Music volume</span><input id="set-music" type="range" min="0" max="1" step="0.05" value="0.5" /><b id="set-music-val">50</b></label>
+        <label class="setting-check"><input id="set-invert" type="checkbox" /><span data-i18n="set.invert">Invert vertical look</span></label>
+        <label class="setting-check"><input id="set-assist" type="checkbox" /><span data-i18n="set.assist">Flight assist — auto-level horizon and damp drift</span></label>
+        <label class="setting-check"><input id="set-mute" type="checkbox" /><span data-i18n="set.mute">Mute all sound</span></label>
+        <label class="setting-row"><span data-i18n="set.hudscale">HUD scale</span><input id="set-hudscale" type="range" min="0.8" max="1.3" step="0.05" value="1" /><b id="set-hudscale-val">100%</b></label>
+        <label class="setting-row"><span data-i18n="set.palette">Colour palette</span>
           <select id="set-palette" class="setting-select">
             <option value="default">Default</option>
             <option value="deuteranopia">Deuteranopia (green-blind)</option>
@@ -740,16 +856,31 @@
             <option value="high-contrast">High contrast</option>
           </select><b></b>
         </label>
-        <label class="setting-row"><span>Render scale</span><input id="set-renderscale" type="range" min="0.5" max="1" step="0.05" value="1" /><b id="set-renderscale-val">100%</b></label>
-        <label class="setting-row"><span>Effects quality</span>
+        <label class="setting-row"><span data-i18n="set.renderscale">Render scale</span><input id="set-renderscale" type="range" min="0.5" max="1" step="0.05" value="1" /><b id="set-renderscale-val">100%</b></label>
+        <label class="setting-row"><span data-i18n="set.effects">Effects quality</span>
           <select id="set-effects" class="setting-select"><option value="high">High</option><option value="low">Low (fewer particles)</option></select><b></b>
         </label>
-        <label class="setting-row"><span>Touch controls</span>
+        <label class="setting-row"><span data-i18n="set.touch">Touch controls</span>
           <select id="set-touch" class="setting-select"><option value="auto">Auto (touch devices)</option><option value="on">Always on</option><option value="off">Off</option></select><b></b>
         </label>
-        <label class="setting-check"><input id="set-alerts" type="checkbox" /><span>Visual alert cues (alarm border, radio banner, warning flashes)</span></label>
-        <label class="setting-check"><input id="set-bloom" type="checkbox" /><span>Glow / bloom post-processing</span></label>
-        <label class="setting-check"><input id="set-autoquality" type="checkbox" checked /><span>Auto performance — lower render scale when frame rate drops</span></label>
+        <label class="setting-check"><input id="set-alerts" type="checkbox" /><span data-i18n="set.alerts">Visual alert cues (alarm border, radio banner, warning flashes)</span></label>
+        <label class="setting-check"><input id="set-bloom" type="checkbox" /><span data-i18n="set.bloom">Glow / bloom post-processing</span></label>
+        <label class="setting-check"><input id="set-autoquality" type="checkbox" checked /><span data-i18n="set.autoquality">Auto performance — lower render scale when frame rate drops</span></label>
+        <label class="setting-row"><span data-i18n="set.textsize">Text size</span>
+          <select id="set-textsize" class="setting-select"><option value="normal" data-i18n="set.textsize.normal">Normal</option><option value="large" data-i18n="set.textsize.large">Large text</option></select><b></b>
+        </label>
+        <label class="setting-row"><span data-i18n="set.language">Language</span>
+          <select id="lang-select-pause" class="setting-select" data-lang-select aria-label="Language"><option value="en">English</option></select><b></b>
+        </label>
+        <label class="setting-check"><input id="set-shake" type="checkbox" checked /><span data-i18n="set.shake">Screen shake</span></label>
+        <label class="setting-check"><input id="set-notifications" type="checkbox" /><span data-i18n="set.notifications">Browser notifications</span></label>
+      </div>
+      <div class="pause-extra">
+        <div class="pause-extra-row">
+          <span class="hint" id="push-status"></span>
+          <button id="push-test-btn" class="btn btn-ghost btn-sm hidden" type="button" data-i18n="set.testNotification">Send test notification</button>
+        </div>
+        <div class="pause-extra-row"><span class="hint" id="gamepad-status"></span></div>
       </div>
       <div class="settings-quick">
         <button id="perf-mode-btn" class="btn btn-secondary btn-sm" type="button">Performance mode</button>
@@ -777,11 +908,53 @@
       <div id="results-table" class="standings results-standings"></div>
       <div id="results-xp" class="results-xp hidden"></div>
       <div class="results-actions">
-        <button id="results-lobby-btn" class="btn btn-primary btn-lg"><span class="btn-ico">▸</span> Return to crew lobby</button>
-        <button id="results-card-btn" class="btn btn-secondary btn-lg" type="button">Save result card</button>
-        <button id="results-leave-btn" class="btn btn-ghost" type="button">Leave room</button>
+        <button id="results-lobby-btn" class="btn btn-primary btn-lg"><span class="btn-ico">▸</span> <span data-i18n="results.lobby">Return to crew lobby</span></button>
+        <button id="results-card-btn" class="btn btn-secondary btn-lg" type="button" data-i18n="results.card">Save result card</button>
+        <button id="results-share-btn" class="btn btn-secondary btn-lg" type="button" data-i18n="results.share">Share result</button>
+        <button id="results-replay-btn" class="btn btn-secondary btn-lg hidden" type="button" data-i18n="results.replay">Watch replay</button>
+        <button id="results-leave-btn" class="btn btn-ghost" type="button" data-i18n="results.leave">Leave room</button>
+      </div>
+      <div id="results-share" class="share-box hidden">
+        <label class="field field-wide">
+          <span data-i18n="results.linkLabel">Share link</span>
+          <div class="share-row">
+            <input id="results-share-link" type="text" readonly aria-label="Share link" />
+            <button id="results-share-copy" class="btn btn-secondary btn-sm" type="button" data-i18n="results.copy">Copy link</button>
+          </div>
+        </label>
+        <p class="hint" id="results-share-note" data-i18n="results.shareNote">Anyone with this link can see your result.</p>
       </div>
       <p class="results-note" id="results-note">Scores are saved to the crew log. The host can launch another run from the lobby.</p>
+    </div>
+  </div>
+
+  <!-- ================================================================ -->
+  <!-- MATCH REPLAY                                                     -->
+  <!-- ================================================================ -->
+  <div id="replay-overlay" class="modal-layer hidden">
+    <div class="modal-card replay-card">
+      <div class="modal-kicker" data-i18n="replay.title">MATCH REPLAY</div>
+      <h2 id="replay-title">MATCH REPLAY</h2>
+      <div class="replay-body">
+        <div class="replay-stage">
+          <canvas id="replay-canvas" width="720" height="480"></canvas>
+          <div class="replay-controls">
+            <button id="replay-play" class="btn btn-primary btn-sm" type="button" data-i18n="replay.play">Play</button>
+            <input id="replay-seek" type="range" min="0" max="1000" value="0" aria-label="Replay timeline" />
+            <span class="mono" id="replay-time">00:00 / 00:00</span>
+            <label class="replay-speed"><span data-i18n="replay.speed">Speed</span>
+              <select id="replay-speed"><option value="0.5">0.5x</option><option value="1" selected>1x</option><option value="2">2x</option><option value="4">4x</option></select>
+            </label>
+          </div>
+        </div>
+        <div class="replay-side">
+          <h4 data-i18n="replay.events">EVENTS</h4>
+          <div id="replay-events" class="replay-events"></div>
+        </div>
+      </div>
+      <div class="results-actions">
+        <button id="replay-close" class="btn btn-ghost" type="button" data-i18n="replay.close">Close</button>
+      </div>
     </div>
   </div>
 

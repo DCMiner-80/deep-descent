@@ -3,13 +3,15 @@ import { createFreebuffAuth, isSameOriginRequest } from '@freebuff/auth';
 import { createRealtimeTicket, publishRealtime } from '../freebuff-realtime/server.js';
 import {
   MODES, DIFFICULTIES, MAX_PLAYERS, KILL_LIMIT, DEFAULT_ROUND_MINUTES, MAX_BOTS, MAX_WINGMEN,
-  KILL_LIMIT_MIN, KILL_LIMIT_MAX, cleanCallsign, cleanRoomName,
+  KILL_LIMIT_MIN, KILL_LIMIT_MAX, cleanCallsign, cleanRoomName, PARTY_MAX, REPLAY_MAX_CHARS,
 } from './shared/config.js';
 import {
   OBJECTIVE_IDS, SAFETY_REASONS, FRIEND_CODE_RE, normalizeFriendCode,
   profileFromRow, resolveSelection, newUnlocks, runXp, levelFromXp, levelTitle,
   getChallenges, validateRunResult, normalizeModifier, dailyConfig, utcDayKey,
   seasonKey, seasonRange, seasonLabel, isSeasonKey, recentSeasonKeys, pickOpenRoom,
+  weeklyConfig, weeklyLabel, cleanSeedTitle, cleanSeed, normalizeSeedRules, seedConfig,
+  validateReplayShape, checkReplayAgainstResult, PARTY_CODE_RE, SHARE_CODE_RE,
 } from './shared/features.js';
 
 const CODE_ALPHABET = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
@@ -74,13 +76,23 @@ function effectiveBotCount(room, memberCount = 0) {
 // joins, friend requests and invites use the append-only rate_events table
 // (their source rows can be deleted by the other pilot or by room cleanup).
 const RATE_LIMITS = {
-  room_create: { limit: 10, windowMs: 10 * 60 * 1000 },
-  room_join: { limit: 30, windowMs: 10 * 60 * 1000 },
+  client_error: { limit: 20, windowMs: 10 * 60 * 1000 },
   friend_request: { limit: 20, windowMs: 60 * 60 * 1000 },
   invite: { limit: 20, windowMs: 60 * 60 * 1000 },
-  report: { limit: 20, windowMs: 60 * 60 * 1000 },
-  queue_join: { limit: 60, windowMs: 10 * 60 * 1000 },
   metric: { limit: 120, windowMs: 60 * 60 * 1000 },
+  party_create: { limit: 10, windowMs: 60 * 60 * 1000 },
+  party_join: { limit: 20, windowMs: 10 * 60 * 1000 },
+  push_subscribe: { limit: 20, windowMs: 60 * 60 * 1000 },
+  push_test: { limit: 5, windowMs: 10 * 60 * 1000 },
+  queue_join: { limit: 60, windowMs: 10 * 60 * 1000 },
+  replay: { limit: 20, windowMs: 60 * 60 * 1000 },
+  report: { limit: 20, windowMs: 60 * 60 * 1000 },
+  room_create: { limit: 10, windowMs: 10 * 60 * 1000 },
+  room_join: { limit: 30, windowMs: 10 * 60 * 1000 },
+  seed_create: { limit: 10, windowMs: 60 * 60 * 1000 },
+  seed_start: { limit: 30, windowMs: 60 * 60 * 1000 },
+  share_create: { limit: 20, windowMs: 60 * 60 * 1000 },
+  weekly_start: { limit: 12, windowMs: 24 * 60 * 60 * 1000 },
 };
 function rateCutoff(kind, now) { return now - RATE_LIMITS[kind].windowMs; }
 function rateExceeded(kind, count) { return (Number(count) || 0) >= RATE_LIMITS[kind].limit; }
@@ -91,6 +103,12 @@ async function rateCount(env, sub, kind, now) {
 }
 async function rateRecord(env, sub, kind, now) {
   await env.DB.prepare('INSERT INTO rate_events (user_sub, kind, created_at) VALUES (?, ?, ?)').bind(sub, kind, now).run();
+}
+// Count and record one rate-limited write. Returns true when the caller is over the limit.
+async function throttle(env, key, kind, now) {
+  if (rateExceeded(kind, await rateCount(env, key, kind, now))) return true;
+  await rateRecord(env, key, kind, now);
+  return false;
 }
 // Bot count clients must build the world with: the launched count while a fill-bots match is live.
 function roomBotCount(room) {
@@ -137,13 +155,18 @@ function offlineImportXp(runs) {
 // Play counts, suspensions, blocks, awards and daily run helpers
 // ---------------------------------------------------------------------------
 const SUSPEND_HOURS = [0, 1, 24, 168, 720];
-const METRIC_EVENTS = new Set(['offline_launch', 'offline_finish', 'install_click', 'tutorial_done']);
+const METRIC_EVENTS = new Set(['offline_launch', 'offline_finish', 'install_click', 'tutorial_done', 'coop_tutorial_done']);
 const METRIC_LABELS = {
   active_pilots: 'Signed-in pilots', rooms_created: 'Rooms created', rooms_started: 'Rooms started',
   rooms_finished: 'Runs logged', queue_joined: 'Queue joins', daily_started: 'Daily runs started',
   daily_finished: 'Daily runs finished', reports_sent: 'Reports sent', offline_imported: 'Offline imports',
   offline_launch: 'Offline launches', offline_finish: 'Offline runs', install_click: 'Install clicks',
   tutorial_done: 'Tutorial completions', suspensions: 'Suspensions', suspension_lifts: 'Suspension lifts',
+  party_created: 'Parties created', party_joined: 'Party joins', party_queued: 'Party queues',
+  weekly_started: 'Weekly runs started', weekly_finished: 'Weekly runs finished',
+  seed_created: 'Seeds shared', seed_started: 'Seed runs started', seed_finished: 'Seed runs finished',
+  replay_saved: 'Replays saved', share_created: 'Share links created', push_sent: 'Push notifications sent',
+  coop_tutorial_done: 'Guided first runs done',
 };
 async function bumpMetric(env, name, now, n = 1) {
   try {
@@ -279,7 +302,7 @@ function adminSubs(env) {
 function isAdminUser(env, user) {
   return !!(user && user.sub && adminSubs(env).has(user.sub));
 }
-function adminReportsHtml({ reports = [], status = '', counts = {}, admin = '', metrics = [], days = [], suspensions = [] } = {}) {
+function adminReportsHtml({ reports = [], status = '', counts = {}, admin = '', metrics = [], days = [], suspensions = [], funnel = null, clientErrors = null } = {}) {
   const total = Object.values(counts).reduce((sum, n) => sum + (Number(n) || 0), 0);
   const filters = [['', `All (${total})`], ...REPORT_STATUSES.map((s) => [s, `${s} (${Number(counts[s]) || 0})`])];
   const links = filters.map(([id, label]) => `<a class="${id === status ? 'on' : ''}" href="/admin/reports${id ? `?status=${id}` : ''}">${escapeHtml(label)}</a>`).join(' ');
@@ -303,11 +326,18 @@ function adminReportsHtml({ reports = [], status = '', counts = {}, admin = '', 
       ? `<br><small>Account: ${escapeHtml(targetSub)}${r.target_account_name ? ` (${escapeHtml(r.target_account_name)})` : ''}${Number(r.target_suspended_until) > 0 ? ` · suspended until ${escapeHtml(iso(r.target_suspended_until))}` : ''}</small>`
       : '<br><small>Account not linked</small>';
     const roomLine = `${escapeHtml(r.room_code || '—')}${matchId ? ` #${escapeHtml(String(matchId))}` : ''}`;
+    const rs = r.run_summary;
+    const runLine = rs
+      ? `<br><small>${escapeHtml([rs.mode, rs.mapId, rs.outcome].filter(Boolean).join(' · '))} · ${escapeHtml(String(Number(rs.score) || 0))} pts · ${escapeHtml(String(Number(rs.duration) || 0))}s`
+        + `${Array.isArray(rs.players) && rs.players.length ? ` · ${escapeHtml(rs.players.map((p) => `${p.callsign} ${Number(p.kills) || 0}/${Number(p.deaths) || 0}${p.escaped ? ' escaped' : ''}`).join(', '))}` : ''}</small>`
+      : '';
+    const note = String(r.admin_note || '').trim();
+    const noteLine = note ? `<br><small>Note: ${escapeHtml(note)}</small>` : '';
     const action = targetSub ? suspendForm(targetSub, r.target_name) : '<small>—</small>';
     return `<tr><td>${id}</td><td>${escapeHtml(created)}</td><td>${escapeHtml(r.reporter_sub)}</td><td>${escapeHtml(r.target_name)}${targetLine}</td>`
-      + `<td>${escapeHtml(r.reason)}</td><td>${roomLine}</td><td><span class="st st-${escapeHtml(current)}">${escapeHtml(current)}</span>`
-      + `${r.reviewed_by ? `<br><small>${escapeHtml(r.reviewed_by)}</small>` : ''}</td>`
-      + `<td><form method="post" action="/admin/reports/${escapeHtml(encodeURIComponent(String(r.id ?? '')))}/status"><select name="status">${options}</select> <button type="submit">Save</button></form></td>`
+      + `<td>${escapeHtml(r.reason)}</td><td>${roomLine}${runLine}</td><td><span class="st st-${escapeHtml(current)}">${escapeHtml(current)}</span>`
+      + `${r.reviewed_by ? `<br><small>${escapeHtml(r.reviewed_by)}</small>` : ''}${noteLine}</td>`
+      + `<td><form method="post" action="/admin/reports/${escapeHtml(encodeURIComponent(String(r.id ?? '')))}/status"><select name="status">${options}</select> <input name="note" maxlength="300" placeholder="Note (optional)" aria-label="Admin note" value="${escapeHtml(note)}" /> <button type="submit">Save</button></form></td>`
       + `<td>${action}</td></tr>`;
   }).join('');
   const dayList = Array.isArray(days) ? days : [];
@@ -323,6 +353,21 @@ function adminReportsHtml({ reports = [], status = '', counts = {}, admin = '', 
       + metricNames.map((name) => `<tr><td>${escapeHtml(METRIC_LABELS[name] || name)}</td>${dayList.map((d) => `<td>${escapeHtml(String(byMetric.get(name)?.get(d) || 0))}</td>`).join('')}</tr>`).join('')
       + '</tbody></table>'
     : '';
+  const funnelRows = Array.isArray(funnel) ? funnel : null;
+  const funnelHtml = funnelRows
+    ? `<h2>FUNNEL</h2><table><thead><tr><th>Funnel</th><th>Step</th><th>Count</th><th>Of first step</th></tr></thead><tbody>`
+      + funnelRows.map((row) => `<tr><td>${escapeHtml(row.group || '')}</td><td>${escapeHtml(row.label || '')}</td><td>${escapeHtml(String(Number(row.count) || 0))}</td><td>${escapeHtml(String(Number(row.pct) || 0))}%</td></tr>`).join('')
+      + '</tbody></table>'
+    : '';
+  const errList = Array.isArray(clientErrors) ? clientErrors : null;
+  const errorsHtml = errList
+    ? `<h2>CLIENT ERRORS</h2>` + (errList.length
+      ? `<table><thead><tr><th>Time</th><th>User</th><th>Kind</th><th>Message</th><th>Source:Line</th><th>Path</th></tr></thead><tbody>`
+        + errList.map((e) => `<tr><td>${escapeHtml(iso(e.created_at))}</td><td>${escapeHtml(e.user_sub || 'guest')}</td><td>${escapeHtml(e.kind || 'error')}</td>`
+          + `<td>${escapeHtml(String(e.message || '').slice(0, 300))}</td><td>${escapeHtml(String(e.source || '').slice(0, 200))}${Number(e.line) ? `:${escapeHtml(String(e.line))}` : ''}</td><td>${escapeHtml(String(e.path || '').slice(0, 120))}</td></tr>`).join('')
+        + '</tbody></table>'
+      : '<p class="empty">No client errors logged.</p>')
+    : '';
   const suspList = (Array.isArray(suspensions) ? suspensions : []).filter((s) => s && s.sub);
   const suspHtml = suspList.length
     ? `<h2>SUSPENDED ACCOUNTS</h2><table><thead><tr><th>Pilot</th><th>Account</th><th>Until</th><th>Reason</th><th>Action</th></tr></thead><tbody>`
@@ -335,7 +380,7 @@ function adminReportsHtml({ reports = [], status = '', counts = {}, admin = '', 
     + (reports.length
       ? `<table><thead><tr><th>ID</th><th>Time</th><th>Reporter</th><th>Target</th><th>Reason</th><th>Room / Match</th><th>Status</th><th>Set status</th><th>Account action</th></tr></thead><tbody>${rows}</tbody></table>`
       : '<p class="empty">No reports found.</p>')
-    + suspHtml + metricsHtml
+    + funnelHtml + errorsHtml + suspHtml + metricsHtml
     + '</body></html>';
 }
 
@@ -577,6 +622,119 @@ const SCHEMA = [
   'CREATE INDEX IF NOT EXISTS idx_invites_to ON room_invites(to_sub, created_at)',
   'CREATE INDEX IF NOT EXISTS idx_participants_user ON run_participants(user_sub, created_at)',
   'CREATE INDEX IF NOT EXISTS idx_participants_run ON run_participants(run_id)',
+  `CREATE TABLE IF NOT EXISTS parties (
+    code TEXT PRIMARY KEY,
+    leader_sub TEXT NOT NULL,
+    room_code TEXT NOT NULL DEFAULT '',
+    created_at INTEGER NOT NULL
+  )`,
+  `CREATE TABLE IF NOT EXISTS party_members (
+    party_code TEXT NOT NULL,
+    user_sub TEXT NOT NULL,
+    name TEXT NOT NULL DEFAULT 'Pilot',
+    callsign TEXT NOT NULL DEFAULT 'Pilot',
+    joined_at INTEGER NOT NULL,
+    PRIMARY KEY (party_code, user_sub)
+  )`,
+  `CREATE TABLE IF NOT EXISTS weekly_runs (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    week_key TEXT NOT NULL,
+    user_sub TEXT NOT NULL,
+    name TEXT NOT NULL,
+    outcome TEXT NOT NULL,
+    score INTEGER NOT NULL DEFAULT 0,
+    kills INTEGER NOT NULL DEFAULT 0,
+    deaths INTEGER NOT NULL DEFAULT 0,
+    duration INTEGER NOT NULL DEFAULT 0,
+    escaped INTEGER NOT NULL DEFAULT 0,
+    created_at INTEGER NOT NULL
+  )`,
+  `CREATE TABLE IF NOT EXISTS weekly_starts (
+    user_sub TEXT PRIMARY KEY,
+    week_key TEXT NOT NULL,
+    token TEXT NOT NULL,
+    created_at INTEGER NOT NULL
+  )`,
+  `CREATE TABLE IF NOT EXISTS seed_challenges (
+    code TEXT PRIMARY KEY,
+    creator_sub TEXT NOT NULL,
+    creator_name TEXT NOT NULL,
+    title TEXT NOT NULL,
+    map_id TEXT NOT NULL,
+    difficulty TEXT NOT NULL,
+    objective TEXT NOT NULL,
+    modifier TEXT NOT NULL,
+    seed INTEGER NOT NULL,
+    plays INTEGER NOT NULL DEFAULT 0,
+    created_at INTEGER NOT NULL
+  )`,
+  `CREATE TABLE IF NOT EXISTS seed_starts (
+    code TEXT NOT NULL,
+    user_sub TEXT NOT NULL,
+    token TEXT NOT NULL,
+    created_at INTEGER NOT NULL,
+    PRIMARY KEY (code, user_sub)
+  )`,
+  `CREATE TABLE IF NOT EXISTS seed_runs (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    code TEXT NOT NULL,
+    user_sub TEXT NOT NULL,
+    name TEXT NOT NULL,
+    outcome TEXT NOT NULL,
+    score INTEGER NOT NULL DEFAULT 0,
+    kills INTEGER NOT NULL DEFAULT 0,
+    deaths INTEGER NOT NULL DEFAULT 0,
+    duration INTEGER NOT NULL DEFAULT 0,
+    escaped INTEGER NOT NULL DEFAULT 0,
+    created_at INTEGER NOT NULL
+  )`,
+  `CREATE TABLE IF NOT EXISTS match_replays (
+    room_code TEXT NOT NULL,
+    match_id INTEGER NOT NULL,
+    user_sub TEXT NOT NULL,
+    payload TEXT NOT NULL,
+    created_at INTEGER NOT NULL,
+    PRIMARY KEY (room_code, match_id)
+  )`,
+  `CREATE TABLE IF NOT EXISTS client_errors (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    user_sub TEXT NOT NULL DEFAULT '',
+    kind TEXT NOT NULL DEFAULT 'error',
+    message TEXT NOT NULL,
+    source TEXT NOT NULL DEFAULT '',
+    line INTEGER NOT NULL DEFAULT 0,
+    col INTEGER NOT NULL DEFAULT 0,
+    path TEXT NOT NULL DEFAULT '',
+    stack TEXT NOT NULL DEFAULT '',
+    ip TEXT NOT NULL DEFAULT '',
+    created_at INTEGER NOT NULL
+  )`,
+  `CREATE TABLE IF NOT EXISTS push_subscriptions (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    user_sub TEXT NOT NULL,
+    endpoint TEXT NOT NULL UNIQUE,
+    p256dh TEXT NOT NULL,
+    auth TEXT NOT NULL,
+    created_at INTEGER NOT NULL
+  )`,
+  `CREATE TABLE IF NOT EXISTS push_config (
+    id INTEGER PRIMARY KEY CHECK (id = 1),
+    public_key TEXT NOT NULL,
+    private_jwk TEXT NOT NULL,
+    created_at INTEGER NOT NULL
+  )`,
+  `CREATE TABLE IF NOT EXISTS share_cards (
+    code TEXT PRIMARY KEY,
+    kind TEXT NOT NULL,
+    payload TEXT NOT NULL,
+    user_sub TEXT NOT NULL DEFAULT '',
+    created_at INTEGER NOT NULL
+  )`,
+  'CREATE INDEX IF NOT EXISTS idx_party_members_user ON party_members(user_sub)',
+  'CREATE INDEX IF NOT EXISTS idx_weekly_runs_week ON weekly_runs(week_key, score)',
+  'CREATE INDEX IF NOT EXISTS idx_seed_runs_code ON seed_runs(code, score)',
+  'CREATE INDEX IF NOT EXISTS idx_push_subs_user ON push_subscriptions(user_sub)',
+  'CREATE INDEX IF NOT EXISTS idx_client_errors_created ON client_errors(created_at)',
 ];
 
 // Columns added after launch. Existing production databases get them through ALTER TABLE.
@@ -618,6 +776,7 @@ const MIGRATIONS = [
   "ALTER TABLE users ADD COLUMN suspend_reason TEXT NOT NULL DEFAULT ''",
   "ALTER TABLE match_queue ADD COLUMN claimed_by TEXT NOT NULL DEFAULT ''",
   'CREATE UNIQUE INDEX IF NOT EXISTS idx_participants_run_user ON run_participants(run_id, user_sub)',
+  "ALTER TABLE reports ADD COLUMN admin_note TEXT NOT NULL DEFAULT ''",
 ];
 
 const authCache = new Map();
@@ -689,12 +848,12 @@ function devUserFrom(request) {
   return { sub: `dev:${name}`, name, dev: true };
 }
 
-async function readJson(request) {
+async function readJson(request, maxChars = 24576) {
   const ct = (request.headers.get('Content-Type') || '').toLowerCase();
   if (!ct.startsWith('application/json')) return { error: 'json_required' };
   let text;
   try { text = await request.text(); } catch { return { error: 'bad_json' }; }
-  if (text.length > 24576) return { error: 'bad_json' };
+  if (text.length > maxChars) return { error: 'bad_json', tooLarge: true };
   try {
     const value = JSON.parse(text);
     if (!value || typeof value !== 'object' || Array.isArray(value)) return { error: 'bad_json' };
@@ -1030,7 +1189,7 @@ function htmlResponse(body, status = 200, extraHeaders = {}) {
   });
 }
 
-async function handleAdminReports(request, env, user, url, path, method, now) {
+async function handleAdminReports(request, env, user, url, path, method, now, ctx = null) {
   if (!user) {
     const back = encodeURIComponent(`${url.pathname}${url.search}`);
     return htmlResponse('<!doctype html><html lang="en"><meta charset="utf-8"><meta name="robots" content="noindex"><title>Sign in required</title>'
@@ -1046,7 +1205,7 @@ async function handleAdminReports(request, env, user, url, path, method, now) {
       const key = cleanReportStatus(row.status) || 'new';
       counts[key] = (counts[key] || 0) + (Number(row.c) || 0);
     }
-    const cols = 'SELECT id, reporter_sub, target_name, target_sub, reason, room_code, match_id, created_at, status, reviewed_by, reviewed_at FROM reports';
+    const cols = 'SELECT id, reporter_sub, target_name, target_sub, reason, room_code, match_id, created_at, status, reviewed_by, reviewed_at, admin_note FROM reports';
     const rows = status
       ? await safeAll(env, `${cols} WHERE status = ? ORDER BY id DESC LIMIT 200`, status)
       : await safeAll(env, `${cols} ORDER BY id DESC LIMIT 200`);
@@ -1058,15 +1217,47 @@ async function handleAdminReports(request, env, user, url, path, method, now) {
       const info = await safeAll(env, `SELECT sub, name, suspended_until FROM users WHERE sub IN (${ph})`, ...chunk);
       for (const a of info) accounts.set(a.sub, a);
     }
+    // Attach a short match summary from the logged run so admins see what happened.
+    const runSummaries = new Map();
+    for (const r of rows) {
+      const rc = String(r.room_code || '');
+      const mid = Math.floor(Number(r.match_id) || 0);
+      if (!rc || mid < 1) continue;
+      const key = `${rc}|${mid}`;
+      if (runSummaries.has(key)) continue;
+      runSummaries.set(key, null);
+      try {
+        const hit = (await safeAll(env, 'SELECT players, summary FROM runs WHERE room_code = ? AND match_id = ? ORDER BY id DESC LIMIT 1', rc, mid))[0];
+        if (!hit) continue;
+        const sm = JSON.parse(hit.summary || '{}') || {};
+        const pl = JSON.parse(hit.players || '[]');
+        runSummaries.set(key, {
+          mode: String(sm.mode || ''), mapId: String(sm.mapId || ''), outcome: String(sm.outcome || ''),
+          score: Number(sm.score) || 0, duration: Number(sm.duration) || 0,
+          players: Array.isArray(pl) ? pl.slice(0, 8).map((p) => ({
+            callsign: cleanCallsign(p?.callsign) || 'Pilot', kills: clampInt(p?.kills, 999), deaths: clampInt(p?.deaths, 999), escaped: !!p?.escaped,
+          })) : [],
+        });
+      } catch { runSummaries.set(key, null); }
+    }
     const reports = rows.map((r) => {
       const acct = accounts.get(String(r.target_sub || ''));
-      return { ...r, target_account_name: acct?.name || '', target_suspended_until: Number(acct?.suspended_until) || 0 };
+      const key = `${String(r.room_code || '')}|${Math.floor(Number(r.match_id) || 0)}`;
+      return {
+        ...r, target_account_name: acct?.name || '', target_suspended_until: Number(acct?.suspended_until) || 0,
+        run_summary: runSummaries.get(key) || null,
+      };
     });
     const suspensions = await safeAll(env, 'SELECT name, sub, suspended_until, suspend_reason FROM users WHERE suspended_until > ? ORDER BY suspended_until ASC LIMIT 50', now);
     const days = [];
     for (let i = 6; i >= 0; i--) days.push(utcDayKey(now - i * 86400000));
     const metrics = await safeAll(env, 'SELECT name, day, count FROM metrics WHERE day >= ? ORDER BY day ASC', days[0]);
-    return htmlResponse(adminReportsHtml({ reports, status, counts, admin: user.sub, suspensions, metrics, days }));
+    const totalsRows = await safeAll(env, 'SELECT name, SUM(count) AS total FROM metrics GROUP BY name');
+    const totals = {};
+    for (const row of totalsRows) totals[row.name] = Number(row.total) || 0;
+    const funnel = buildFunnel(totals);
+    const clientErrors = await safeAll(env, 'SELECT user_sub, kind, message, source, line, col, path, created_at FROM client_errors ORDER BY id DESC LIMIT 20');
+    return htmlResponse(adminReportsHtml({ reports, status, counts, admin: user.sub, suspensions, metrics, days, funnel, clientErrors }));
   }
 
   const suspendMatch = path.match(/^\/admin\/users\/([^/]{1,200})\/suspend$/);
@@ -1116,12 +1307,25 @@ async function handleAdminReports(request, env, user, url, path, method, now) {
     if (!ct.startsWith('application/x-www-form-urlencoded')) return htmlResponse('<!doctype html><meta charset="utf-8"><p>Form body required.</p>', 400);
     let text = '';
     try { text = await request.text(); } catch { /* treat as empty */ }
-    if (text.length > 1024) return htmlResponse('<!doctype html><meta charset="utf-8"><p>Bad request.</p>', 400);
-    const status = cleanReportStatus(new URLSearchParams(text).get('status'));
+    if (text.length > 4096) return htmlResponse('<!doctype html><meta charset="utf-8"><p>Bad request.</p>', 400);
+    const form = new URLSearchParams(text);
+    const status = cleanReportStatus(form.get('status'));
     if (!status) return htmlResponse('<!doctype html><meta charset="utf-8"><p>Unknown status.</p>', 400);
+    const noteRaw = form.get('note');
+    const note = noteRaw === null ? null : cleanControl(noteRaw, 300);
+    const reportId = Number(statusMatch[1]);
+    const report = await env.DB.prepare('SELECT id, reporter_sub, status FROM reports WHERE id = ?').bind(reportId).first();
     const upd = await env.DB.prepare('UPDATE reports SET status = ?, reviewed_by = ?, reviewed_at = ? WHERE id = ?')
-      .bind(status, user.sub, now, Number(statusMatch[1])).run();
+      .bind(status, user.sub, now, reportId).run();
     if (!upd.meta || upd.meta.changes === 0) return htmlResponse('<!doctype html><meta charset="utf-8"><p>Report not found.</p>', 404);
+    if (note !== null) {
+      try { await env.DB.prepare('UPDATE reports SET admin_note = ? WHERE id = ?').bind(note, reportId).run(); } catch { /* note is optional */ }
+    }
+    if (report && report.reporter_sub && cleanReportStatus(report.status) !== status) {
+      await sendPushToUser(env, report.reporter_sub, {
+        title: 'Report update', body: `Your report was marked ${status}.`, url: '/', tag: `report-${reportId}`,
+      }, ctx);
+    }
     return new Response(null, { status: 303, headers: { Location: '/admin/reports', 'Cache-Control': 'private, no-store' } });
   }
 
@@ -1267,7 +1471,428 @@ async function dailyView(env, user, now) {
   };
 }
 
-async function handleApi(request, env, user) {
+// ---------------------------------------------------------------------------
+// Batch 2 helpers: parties, weekly runs, seed challenges, replays, client
+// errors, share cards, Web Push (VAPID + RFC 8291 aes128gcm) and admin funnel
+// ---------------------------------------------------------------------------
+const SHARE_KINDS = ['match', 'daily', 'weekly', 'seed', 'offline'];
+const MAP_NAMES = { abyss: 'Abyss Mine', arena: 'Arena', circuit: 'Circuit', trench: 'Trench', spire: 'Spire' };
+function randomToken(bytes = 16) {
+  const b = crypto.getRandomValues(new Uint8Array(bytes));
+  return [...b].map((x) => x.toString(16).padStart(2, '0')).join('');
+}
+function makeLongCode(len = 6) {
+  const bytes = crypto.getRandomValues(new Uint8Array(len));
+  let s = '';
+  for (let i = 0; i < len; i++) s += CODE_ALPHABET[bytes[i] % CODE_ALPHABET.length];
+  return s;
+}
+function cleanControl(value, max) {
+  return String(value === undefined || value === null ? '' : value).replace(/[\u0000-\u001f\u007f<>]/g, '').trim().slice(0, max);
+}
+
+// ----- Parties --------------------------------------------------------------
+async function pruneParties(env, now) {
+  try {
+    await env.DB.prepare('DELETE FROM parties WHERE created_at < ?').bind(now - 6 * 60 * 60 * 1000).run();
+    await env.DB.prepare('DELETE FROM party_members WHERE party_code NOT IN (SELECT code FROM parties)').run();
+    await env.DB.prepare('DELETE FROM party_members WHERE user_sub IN (SELECT sub FROM users WHERE last_seen < ?)').bind(now - 15 * 60 * 1000).run();
+    await env.DB.prepare('DELETE FROM parties WHERE code NOT IN (SELECT DISTINCT party_code FROM party_members)').run();
+    await env.DB.prepare('UPDATE parties SET leader_sub = (SELECT m.user_sub FROM party_members m WHERE m.party_code = parties.code ORDER BY m.joined_at ASC, m.user_sub ASC LIMIT 1), room_code = \'\' WHERE NOT EXISTS (SELECT 1 FROM party_members m WHERE m.party_code = parties.code AND m.user_sub = parties.leader_sub)').run();
+  } catch { /* party pruning is best effort */ }
+}
+async function partyView(env, code, user) {
+  void user;
+  const party = await env.DB.prepare('SELECT code, leader_sub, room_code, created_at FROM parties WHERE code = ?').bind(code).first();
+  if (!party) return null;
+  const rows = (await env.DB.prepare('SELECT user_sub, name, callsign, joined_at FROM party_members WHERE party_code = ? ORDER BY joined_at ASC, user_sub ASC').bind(code).all()).results || [];
+  if (!rows.length) return null;
+  return {
+    code: party.code, leaderSub: party.leader_sub, roomCode: party.room_code || '', createdAt: party.created_at,
+    members: rows.map((m) => ({ sub: m.user_sub, name: m.name || 'Pilot', callsign: m.callsign || 'Pilot', leader: m.user_sub === party.leader_sub })),
+  };
+}
+async function partyCodeForUser(env, sub) {
+  const row = await env.DB.prepare('SELECT p.code FROM parties p JOIN party_members m ON m.party_code = p.code WHERE m.user_sub = ? ORDER BY p.created_at DESC LIMIT 1').bind(sub).first();
+  return row?.code || '';
+}
+async function leavePartyInternal(env, sub) {
+  const rows = (await env.DB.prepare('SELECT p.code, p.leader_sub FROM parties p JOIN party_members m ON m.party_code = p.code WHERE m.user_sub = ?').bind(sub).all()).results || [];
+  for (const p of rows) {
+    await env.DB.prepare('DELETE FROM party_members WHERE party_code = ? AND user_sub = ?').bind(p.code, sub).run();
+    const rest = (await env.DB.prepare('SELECT user_sub FROM party_members WHERE party_code = ? ORDER BY joined_at ASC, user_sub ASC').bind(p.code).all()).results || [];
+    if (!rest.length) { await env.DB.prepare('DELETE FROM parties WHERE code = ?').bind(p.code).run(); continue; }
+    if (p.leader_sub === sub) await env.DB.prepare("UPDATE parties SET leader_sub = ?, room_code = '' WHERE code = ?").bind(rest[0].user_sub, p.code).run();
+  }
+}
+
+// ----- Weekly community mine and seed challenges ----------------------------
+function weekKeyToMs(weekKey) {
+  const m = /^(\d{4})-W(\d{2})$/.exec(String(weekKey || ''));
+  if (!m) return 0;
+  const year = Number(m[1]); const week = Number(m[2]);
+  const jan4 = Date.UTC(year, 0, 4);
+  const dow = new Date(jan4).getUTCDay() || 7;
+  const week1Mon = jan4 - (dow - 1) * 86400000;
+  return week1Mon + (week - 1) * 7 * 86400000 + 12 * 3600000;
+}
+async function weeklyView(env, user, now) {
+  const conf = weeklyConfig(now);
+  const rows = (await env.DB.prepare(
+    'SELECT user_sub, name, score, duration, outcome, escaped, created_at FROM weekly_runs WHERE week_key = ? ORDER BY score DESC, duration ASC, id ASC LIMIT 200',
+  ).bind(conf.weekKey).all()).results || [];
+  rows.sort((a, b) => (Number(b.score) || 0) - (Number(a.score) || 0) || (Number(a.duration) || 0) - (Number(b.duration) || 0) || (Number(a.created_at) || 0) - (Number(b.created_at) || 0));
+  const seen = new Set();
+  const top = [];
+  let mine = null;
+  for (const r of rows) {
+    if (seen.has(r.user_sub)) continue;
+    seen.add(r.user_sub);
+    const entry = { name: r.name || 'Pilot', score: Number(r.score) || 0, duration: Number(r.duration) || 0, outcome: r.outcome, escaped: !!r.escaped, you: !!user && r.user_sub === user.sub };
+    if (user && r.user_sub === user.sub) mine = entry;
+    if (top.length < 10) top.push({ rank: top.length + 1, ...entry });
+  }
+  let me = null;
+  if (user) {
+    if (!mine) {
+      const own = await env.DB.prepare('SELECT name, score, duration, outcome, escaped FROM weekly_runs WHERE week_key = ? AND user_sub = ? ORDER BY score DESC, duration ASC, id ASC LIMIT 1').bind(conf.weekKey, user.sub).first();
+      if (own) mine = { name: own.name || 'Pilot', score: Number(own.score) || 0, duration: Number(own.duration) || 0, outcome: own.outcome, escaped: !!own.escaped };
+    }
+    const cnt = await env.DB.prepare('SELECT COUNT(*) AS c FROM weekly_runs WHERE week_key = ? AND user_sub = ?').bind(conf.weekKey, user.sub).first();
+    const runs = Number(cnt?.c) || 0;
+    me = { played: runs > 0, runs, bestScore: mine?.score || 0, bestDuration: mine ? mine.duration : null, bestOutcome: mine?.outcome || '' };
+  }
+  const past = [];
+  try {
+    const weeks = (await env.DB.prepare('SELECT DISTINCT week_key FROM weekly_runs WHERE week_key != ? ORDER BY week_key DESC LIMIT 7').bind(conf.weekKey).all()).results || [];
+    for (const w of weeks) {
+      const best = await env.DB.prepare('SELECT name, score FROM weekly_runs WHERE week_key = ? ORDER BY score DESC, duration ASC, id ASC LIMIT 1').bind(w.week_key).first();
+      if (!best) continue;
+      const cfg = weeklyConfig(weekKeyToMs(w.week_key) || now);
+      past.push({ weekKey: w.week_key, mapId: cfg.mapId, difficulty: cfg.difficulty, modifier: cfg.modifier, winnerName: best.name || 'Pilot', winnerScore: Number(best.score) || 0 });
+    }
+  } catch { /* history is optional */ }
+  return { config: conf, label: conf.label, startsAt: conf.startsAt, endsAt: conf.endsAt, top, me, past };
+}
+async function seedView(env, row, user) {
+  const config = seedConfig(row, row.seed);
+  const rows = (await env.DB.prepare(
+    'SELECT user_sub, name, score, duration, outcome, escaped, created_at FROM seed_runs WHERE code = ? ORDER BY score DESC, duration ASC, id ASC LIMIT 200',
+  ).bind(row.code).all()).results || [];
+  rows.sort((a, b) => (Number(b.score) || 0) - (Number(a.score) || 0) || (Number(a.duration) || 0) - (Number(b.duration) || 0) || (Number(a.created_at) || 0) - (Number(b.created_at) || 0));
+  const seen = new Set();
+  const top = [];
+  let mine = null;
+  for (const r of rows) {
+    if (seen.has(r.user_sub)) continue;
+    seen.add(r.user_sub);
+    const entry = { name: r.name || 'Pilot', score: Number(r.score) || 0, duration: Number(r.duration) || 0, outcome: r.outcome, escaped: !!r.escaped, you: !!user && r.user_sub === user.sub };
+    if (user && r.user_sub === user.sub) mine = entry;
+    if (top.length < 10) top.push({ rank: top.length + 1, ...entry });
+  }
+  let me = null;
+  if (user) {
+    if (!mine) {
+      const own = await env.DB.prepare('SELECT score, duration, outcome FROM seed_runs WHERE code = ? AND user_sub = ? ORDER BY score DESC, duration ASC, id ASC LIMIT 1').bind(row.code, user.sub).first();
+      if (own) mine = { score: Number(own.score) || 0, duration: Number(own.duration) || 0, outcome: own.outcome };
+    }
+    const cnt = await env.DB.prepare('SELECT COUNT(*) AS c FROM seed_runs WHERE code = ? AND user_sub = ?').bind(row.code, user.sub).first();
+    const runs = Number(cnt?.c) || 0;
+    me = { played: runs > 0, runs, bestScore: mine?.score || 0, bestDuration: mine ? mine.duration : null, bestOutcome: mine?.outcome || '' };
+  }
+  return { code: row.code, title: row.title, creatorName: row.creator_name || 'Pilot', createdAt: row.created_at, plays: Number(row.plays) || 0, config, top, me };
+}
+async function boardRank(env, table, col, value, sub) {
+  // Same ordering as the board views: best run per pilot by score, then duration, then first entry.
+  const rows = (await env.DB.prepare(`SELECT user_sub, score, duration, id FROM ${table} WHERE ${col} = ? ORDER BY score DESC, duration ASC, id ASC`).bind(value).all()).results || [];
+  const seen = new Set();
+  let rank = 0;
+  for (const r of rows) {
+    if (seen.has(r.user_sub)) continue;
+    seen.add(r.user_sub);
+    rank++;
+    if (r.user_sub === sub) return rank;
+  }
+  return rank + 1;
+}
+async function boardBest(env, table, col, value, sub) {
+  const row = await env.DB.prepare(`SELECT score, duration, outcome FROM ${table} WHERE ${col} = ? AND user_sub = ? ORDER BY score DESC, duration ASC, id ASC LIMIT 1`).bind(value, sub).first();
+  return row ? { score: Number(row.score) || 0, duration: Number(row.duration) || 0, outcome: row.outcome } : { score: 0, duration: 0, outcome: '' };
+}
+
+// ----- Admin funnel ---------------------------------------------------------
+const FUNNEL_GROUPS = [
+  { group: 'Pilots', steps: ['active_pilots', 'rooms_created', 'rooms_started', 'rooms_finished'] },
+  { group: 'Daily', steps: ['daily_started', 'daily_finished'] },
+  { group: 'Weekly', steps: ['weekly_started', 'weekly_finished'] },
+  { group: 'Seeds', steps: ['seed_created', 'seed_started', 'seed_finished'] },
+  { group: 'Offline', steps: ['offline_launch', 'offline_finish'] },
+  { group: 'Party', steps: ['party_created', 'party_queued'] },
+];
+const FUNNEL_COUNTERS = ['push_sent', 'coop_tutorial_done', 'replay_saved', 'share_created'];
+function buildFunnel(totals = {}) {
+  const get = (name) => Math.max(0, Number(totals[name]) || 0);
+  const rows = [];
+  for (const g of FUNNEL_GROUPS) {
+    const first = get(g.steps[0]);
+    for (const name of g.steps) {
+      const count = get(name);
+      rows.push({ group: g.group, name, label: METRIC_LABELS[name] || name, count, pct: first > 0 ? Math.round((count / first) * 100) : 0 });
+    }
+  }
+  for (const name of FUNNEL_COUNTERS) rows.push({ group: 'Counters', name, label: METRIC_LABELS[name] || name, count: get(name), pct: 0 });
+  return rows;
+}
+
+// ----- Web Push: base64url, VAPID (ES256) and RFC 8291 aes128gcm ------------
+export function base64UrlEncode(input) {
+  const bytes = input instanceof Uint8Array ? input : new Uint8Array(input);
+  let bin = '';
+  for (let i = 0; i < bytes.length; i++) bin += String.fromCharCode(bytes[i]);
+  return btoa(bin).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+}
+export function base64UrlDecode(str) {
+  const s = String(str || '').replace(/-/g, '+').replace(/_/g, '/');
+  const pad = s.length % 4 ? '='.repeat(4 - (s.length % 4)) : '';
+  const bin = atob(s + pad);
+  const out = new Uint8Array(bin.length);
+  for (let i = 0; i < bin.length; i++) out[i] = bin.charCodeAt(i);
+  return out;
+}
+export async function generateVapidKeys() {
+  const pair = await crypto.subtle.generateKey({ name: 'ECDSA', namedCurve: 'P-256' }, true, ['sign', 'verify']);
+  const pub = new Uint8Array(await crypto.subtle.exportKey('raw', pair.publicKey));
+  const privateJwk = await crypto.subtle.exportKey('jwk', pair.privateKey);
+  return { publicKey: base64UrlEncode(pub), privateJwk };
+}
+export async function vapidAuthHeader(endpoint, publicKey, privateJwk, now = Date.now()) {
+  const aud = new URL(endpoint).origin;
+  const enc = new TextEncoder();
+  const header = base64UrlEncode(enc.encode(JSON.stringify({ typ: 'JWT', alg: 'ES256' })));
+  const payload = base64UrlEncode(enc.encode(JSON.stringify({ aud, exp: Math.floor(now / 1000) + 12 * 3600, sub: 'mailto:admin@deep-descent.local' })));
+  const signingInput = `${header}.${payload}`;
+  const jwk = typeof privateJwk === 'string' ? JSON.parse(privateJwk) : privateJwk;
+  const key = await crypto.subtle.importKey('jwk', jwk, { name: 'ECDSA', namedCurve: 'P-256' }, false, ['sign']);
+  const sig = new Uint8Array(await crypto.subtle.sign({ name: 'ECDSA', hash: { name: 'SHA-256' } }, key, enc.encode(signingInput)));
+  return `vapid t=${signingInput}.${base64UrlEncode(sig)}, k=${publicKey}`;
+}
+function concatBytes(...parts) {
+  const total = parts.reduce((n, p) => n + p.length, 0);
+  const out = new Uint8Array(total);
+  let off = 0;
+  for (const p of parts) { out.set(p, off); off += p.length; }
+  return out;
+}
+async function hmacSha256(keyBytes, dataBytes) {
+  const key = await crypto.subtle.importKey('raw', keyBytes, { name: 'HMAC', hash: 'SHA-256' }, false, ['sign']);
+  return new Uint8Array(await crypto.subtle.sign('HMAC', key, dataBytes));
+}
+const pushKeyCache = new WeakMap();
+export async function derivePushKeys(ecdhSecret, authSecret, uaPublic, asPublic, salt) {
+  const bytes = (v) => (typeof v === 'string' ? base64UrlDecode(v) : new Uint8Array(v));
+  const ecdh = bytes(ecdhSecret), auth = bytes(authSecret), ua = bytes(uaPublic), as = bytes(asPublic), sa = bytes(salt);
+  const enc = new TextEncoder();
+  const keyInfo = concatBytes(enc.encode('WebPush: info'), Uint8Array.of(0), ua, as);
+  const prkKey = await hmacSha256(auth, ecdh);
+  const ikm = (await hmacSha256(prkKey, concatBytes(keyInfo, Uint8Array.of(1)))).slice(0, 32);
+  const prk = await hmacSha256(sa, ikm);
+  const cek = (await hmacSha256(prk, concatBytes(enc.encode('Content-Encoding: aes128gcm'), Uint8Array.of(0, 1)))).slice(0, 16);
+  const nonce = (await hmacSha256(prk, concatBytes(enc.encode('Content-Encoding: nonce'), Uint8Array.of(0, 1)))).slice(0, 12);
+  return { ikm, prk, cek, nonce };
+}
+// Deterministic variant (test vectors): pass the sender private JWK, public key and salt.
+export async function encryptPushPayloadWith(plaintext, { uaPublic, authSecret, asPrivateJwk, asPublic, salt }) {
+  const enc = new TextEncoder();
+  const plain = typeof plaintext === 'string' ? enc.encode(plaintext) : new Uint8Array(plaintext);
+  const ua = typeof uaPublic === 'string' ? base64UrlDecode(uaPublic) : new Uint8Array(uaPublic);
+  const auth = typeof authSecret === 'string' ? base64UrlDecode(authSecret) : new Uint8Array(authSecret);
+  const asPub = typeof asPublic === 'string' ? base64UrlDecode(asPublic) : new Uint8Array(asPublic);
+  const saltBytes = typeof salt === 'string' ? base64UrlDecode(salt) : new Uint8Array(salt);
+  let jwk = asPrivateJwk;
+  if (typeof jwk === 'string') jwk = { kty: 'EC', crv: 'P-256', x: base64UrlEncode(asPub.slice(1, 33)), y: base64UrlEncode(asPub.slice(33, 65)), d: jwk, ext: false };
+  const priv = await crypto.subtle.importKey('jwk', jwk, { name: 'ECDH', namedCurve: 'P-256' }, false, ['deriveBits']);
+  const uaKey = await crypto.subtle.importKey('raw', ua, { name: 'ECDH', namedCurve: 'P-256' }, false, []);
+  const ecdh = new Uint8Array(await crypto.subtle.deriveBits({ name: 'ECDH', public: uaKey }, priv, 256));
+  const { cek, nonce } = await derivePushKeys(ecdh, auth, ua, asPub, saltBytes);
+  const header = new Uint8Array(86);
+  header.set(saltBytes, 0);
+  new DataView(header.buffer).setUint32(16, 4096, false);
+  header[20] = 65;
+  header.set(asPub, 21);
+  const padded = concatBytes(plain, Uint8Array.of(2));
+  const aes = await crypto.subtle.importKey('raw', cek, { name: 'AES-GCM' }, false, ['encrypt']);
+  const ct = new Uint8Array(await crypto.subtle.encrypt({ name: 'AES-GCM', iv: nonce, tagLength: 128 }, aes, padded));
+  return concatBytes(header, ct);
+}
+export async function encryptPushPayload(plaintext, p256dhB64, authB64) {
+  const eph = await crypto.subtle.generateKey({ name: 'ECDH', namedCurve: 'P-256' }, true, ['deriveBits']);
+  const asPublic = new Uint8Array(await crypto.subtle.exportKey('raw', eph.publicKey));
+  const jwk = await crypto.subtle.exportKey('jwk', eph.privateKey);
+  const salt = crypto.getRandomValues(new Uint8Array(16));
+  return encryptPushPayloadWith(plaintext, { uaPublic: p256dhB64, authSecret: authB64, asPrivateJwk: jwk, asPublic, salt });
+}
+async function getPushKeys(env) {
+  if (pushKeyCache.has(env.DB)) return pushKeyCache.get(env.DB);
+  let stored = null;
+  try {
+    const row = await env.DB.prepare('SELECT public_key, private_jwk FROM push_config WHERE id = 1').first();
+    if (row?.public_key && row?.private_jwk) stored = { publicKey: row.public_key, privateJwk: JSON.parse(row.private_jwk) };
+  } catch { stored = null; }
+  if (!stored) {
+    const keys = await generateVapidKeys();
+    try {
+      await env.DB.prepare('INSERT INTO push_config (id, public_key, private_jwk, created_at) VALUES (1, ?, ?, ?) ON CONFLICT(id) DO NOTHING')
+        .bind(keys.publicKey, JSON.stringify(keys.privateJwk), Date.now()).run();
+      const row = await env.DB.prepare('SELECT public_key, private_jwk FROM push_config WHERE id = 1').first();
+      stored = row?.public_key && row?.private_jwk ? { publicKey: row.public_key, privateJwk: JSON.parse(row.private_jwk) } : keys;
+    } catch { stored = keys; }
+  }
+  pushKeyCache.set(env.DB, stored);
+  return stored;
+}
+async function sendPushTo(env, subRow, payload, ctx) {
+  void ctx;
+  try {
+    const keys = await getPushKeys(env);
+    const body = await encryptPushPayload(JSON.stringify(payload), subRow.p256dh, subRow.auth);
+    const auth = await vapidAuthHeader(subRow.endpoint, keys.publicKey, keys.privateJwk);
+    const res = await fetch(subRow.endpoint, {
+      method: 'POST',
+      headers: {
+        Authorization: auth, 'Content-Type': 'application/octet-stream', 'Content-Encoding': 'aes128gcm', TTL: '86400', Urgency: 'normal',
+      },
+      body,
+    });
+    if (res.status === 404 || res.status === 410) {
+      try { await env.DB.prepare('DELETE FROM push_subscriptions WHERE endpoint = ?').bind(subRow.endpoint).run(); } catch { /* ignore */ }
+      return false;
+    }
+    if (res.ok) { await bumpMetric(env, 'push_sent', Date.now()); return true; }
+    return false;
+  } catch { return false; }
+}
+async function sendPushToUser(env, userSub, payload, ctx = null) {
+  const run = (async () => {
+    try {
+      const rows = (await env.DB.prepare('SELECT endpoint, p256dh, auth FROM push_subscriptions WHERE user_sub = ? ORDER BY created_at DESC, id DESC LIMIT 5').bind(userSub).all()).results || [];
+      let sent = 0;
+      for (const row of rows) if (await sendPushTo(env, row, payload, ctx)) sent++;
+      return sent;
+    } catch { return 0; }
+  })();
+  if (ctx && typeof ctx.waitUntil === 'function') {
+    try { ctx.waitUntil(run); return 0; } catch { /* fall through and await */ }
+  }
+  return run;
+}
+
+// ----- Client errors --------------------------------------------------------
+async function handleClientError(request, env, user, now) {
+  if (!sameOrigin(request, env)) return fail('forbidden', 403);
+  const parsed = await readJson(request, 12288);
+  if (parsed.error) return fail('bad_request', 400);
+  const b = parsed.value;
+  const message = cleanControl(b.message, 300);
+  if (!message) return fail('bad_request', 400);
+  const ip = String(request.headers.get('CF-Connecting-IP') || String(request.headers.get('X-Forwarded-For') || '').split(',')[0].trim() || 'local').slice(0, 64);
+  try {
+    const ipKey = `ip:${ip}`;
+    if (rateExceeded('client_error', await rateCount(env, ipKey, 'client_error', now))) return fail('rate_limited', 429);
+    if (user && rateExceeded('client_error', await rateCount(env, user.sub, 'client_error', now))) return fail('rate_limited', 429);
+    await rateRecord(env, ipKey, 'client_error', now);
+    if (user) await rateRecord(env, user.sub, 'client_error', now);
+  } catch { /* rate checks are best effort */ }
+  const kind = cleanControl(b.kind, 20) || 'error';
+  const source = cleanControl(b.source, 200);
+  const path = cleanControl(b.path, 120);
+  const stack = String(b.stack === undefined || b.stack === null ? '' : b.stack).slice(0, 800);
+  const line = clampInt(b.line, 1000000);
+  const col = clampInt(b.col, 1000000);
+  try {
+    await env.DB.prepare('INSERT INTO client_errors (user_sub, kind, message, source, line, col, path, stack, ip, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)')
+      .bind(user?.sub || '', kind, message, source, line, col, path, stack, ip, now).run();
+    await env.DB.prepare('DELETE FROM client_errors WHERE created_at < ?').bind(now - 14 * 24 * 60 * 60 * 1000).run();
+  } catch { /* error logging is best effort */ }
+  return json({ ok: true });
+}
+
+// ----- Share cards and public /s/:code page ---------------------------------
+function shareKindLabel(kind) {
+  return ({ match: 'Match result', daily: 'Mine of the Day run', weekly: 'Weekly mine run', seed: 'Seed challenge', offline: 'Offline run' })[kind] || 'Run';
+}
+function shareOutcomeLabel(outcome) {
+  return outcome === 'complete' ? 'Mission complete' : outcome === 'failed' ? 'Run failed' : outcome === 'anarchy' ? 'Anarchy match' : 'Run';
+}
+function shareDurationText(sec) {
+  const s = Math.max(0, Math.floor(Number(sec) || 0));
+  return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`;
+}
+function sharePageHtml({ title, heading, desc, rows, seedCode, code, origin, notFound = false }) {
+  const url = `${origin}/s/${escapeHtml(code || '')}`;
+  const meta = notFound ? '<meta name="robots" content="noindex">' : `
+<meta name="description" content="${escapeHtml(desc)}">
+<meta property="og:title" content="${escapeHtml(heading)}">
+<meta property="og:description" content="${escapeHtml(desc)}">
+<meta property="og:type" content="website">
+<meta property="og:url" content="${url}">
+<meta name="twitter:card" content="summary">
+<meta name="twitter:title" content="${escapeHtml(heading)}">
+<meta name="twitter:description" content="${escapeHtml(desc)}">`;
+  const rowsHtml = rows?.length
+    ? `<table>${rows.map(([k, v]) => `<tr><th>${escapeHtml(k)}</th><td>${escapeHtml(v)}</td></tr>`).join('')}</table>`
+    : '';
+  return `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>${escapeHtml(title)}</title>${meta}`
+    + '<style>body{margin:0;background:#050a12;color:#d7e6f2;font:16px/1.5 system-ui,sans-serif}main{max-width:560px;margin:0 auto;padding:32px 20px}.kicker{color:#42f5e6;font-size:12px;letter-spacing:.15em}h1{font-size:26px;margin:8px 0 12px}.desc{color:#9fc3da}table{width:100%;border-collapse:collapse;margin:18px 0}th,td{text-align:left;padding:8px;border-bottom:1px solid #16283a}th{color:#7fa3bd;font-weight:600;width:38%}.code{font-size:20px;letter-spacing:.12em;color:#42f5e6}.play{display:inline-block;margin-top:12px;padding:12px 20px;background:#42f5e6;color:#050a12;text-decoration:none;border-radius:6px;font-weight:700}.fine{color:#7fa3bd;font-size:12px}</style></head>'
+    + `<body><main><p class="kicker">DEEP DESCENT // SHARED</p><h1>${escapeHtml(heading)}</h1><p class="desc">${escapeHtml(desc)}</p>${rowsHtml}`
+    + (seedCode ? `<p class="code">SEED CODE: ${escapeHtml(seedCode)}</p><p>Open Deep Descent, open Share a seed, and enter this code.</p>` : '')
+    + '<p><a class="play" href="/">Play Deep Descent</a></p><p class="fine">Free browser co-op mine run. No download.</p></main></body></html>';
+}
+async function handleSharePage(request, env, url) {
+  const origin = String(env.APP_ORIGIN || url.origin).replace(/\/+$/, '');
+  const fallbackTitle = 'Deep Descent';
+  const notFound = (code = '') => htmlResponse(sharePageHtml({
+    title: `Share link not found — ${fallbackTitle}`, heading: 'Share link not found',
+    desc: 'This share link is missing or has expired. Open Deep Descent to play a run and make a new link.',
+    rows: [], seedCode: '', code, origin, notFound: true,
+  }), 404, { 'Cache-Control': 'no-store' });
+  if (request.method !== 'GET' && request.method !== 'HEAD') return htmlResponse('<!doctype html><meta charset="utf-8"><p>Method not allowed.</p>', 405);
+  const m = url.pathname.match(/^\/s\/([A-Za-z0-9]{6})$/);
+  if (!m) return notFound();
+  const code = m[1].toUpperCase();
+  let row = null;
+  try {
+    await ensureSchema(env);
+    row = await env.DB.prepare('SELECT code, kind, payload, created_at FROM share_cards WHERE code = ?').bind(code).first();
+  } catch { row = null; }
+  if (!row) return notFound(code);
+  let p = {};
+  try { p = JSON.parse(row.payload || '{}') || {}; } catch { p = {}; }
+  const kind = SHARE_KINDS.includes(row.kind) ? row.kind : 'offline';
+  const who = p.name || 'A pilot';
+  const mapName = MAP_NAMES[p.mapId] || 'Mine';
+  const modeLabel = p.mode === 'coop' ? 'Mine Run' : p.mode === 'team' ? 'Team Anarchy' : p.mode === 'anarchy' ? 'Anarchy' : '';
+  let heading, desc, rows = [], seedCode = '';
+  if (kind === 'seed') {
+    seedCode = String(p.code || '');
+    heading = `${who} shared a seed challenge`;
+    desc = `${mapName} · ${p.difficulty || 'pilot'} · ${p.objective || 'core'} objective${p.modifier && p.modifier !== 'none' ? ` · ${p.modifier}` : ''}${seedCode ? ` · code ${seedCode}` : ''}. Can you beat it?`;
+    rows = [['Creator', who], ['Map', mapName], ['Difficulty', p.difficulty || 'pilot'], ['Objective', p.objective || 'core'], ['Modifier', p.modifier || 'none'], ['Seed', String(Number(p.seed) || 0)], ['Seed code', seedCode || '—']];
+  } else {
+    heading = `${who} shared a ${shareKindLabel(kind).toLowerCase()}`;
+    desc = `${shareOutcomeLabel(p.outcome)}${modeLabel ? ` · ${modeLabel}` : ''} · ${mapName} · ${Number(p.score) || 0} pts · ${shareDurationText(p.duration)}`;
+    rows = [['Pilot', who], ['Kind', shareKindLabel(kind)], ['Outcome', shareOutcomeLabel(p.outcome)]];
+    if (modeLabel) rows.push(['Mode', modeLabel]);
+    rows.push(['Map', mapName], ['Difficulty', p.difficulty || 'pilot']);
+    if (p.modifier && p.modifier !== 'none') rows.push(['Modifier', p.modifier]);
+    rows.push(['Score', `${Number(p.score) || 0} pts`], ['Duration', shareDurationText(p.duration)]);
+    if (Array.isArray(p.callsigns) && p.callsigns.length) rows.push(['Crew', p.callsigns.join(', ')]);
+    if (p.detail) rows.push(['Detail', p.detail]);
+  }
+  const title = `${heading} — Deep Descent`;
+  return htmlResponse(sharePageHtml({ title, heading, desc, rows, seedCode, code, origin }), 200, { 'Cache-Control': 'public, max-age=300' });
+}
+
+async function handleApi(request, env, user, ctx = null) {
   const url = new URL(request.url);
   const path = url.pathname;
   const method = request.method.toUpperCase();
@@ -1289,9 +1914,10 @@ async function handleApi(request, env, user) {
   }
 
   if (path === '/api/metrics' && method === 'POST') return handleClientMetric(request, env, now);
+  if (path === '/api/client-errors' && method === 'POST') return handleClientError(request, env, user, now);
 
   if (path === '/admin/reports' || path.startsWith('/admin/reports/') || path.startsWith('/admin/users/')) {
-    return handleAdminReports(request, env, user, url, path, method, now);
+    return handleAdminReports(request, env, user, url, path, method, now, ctx);
   }
 
   if (!path.startsWith('/api/')) return env.ASSETS.fetch(request);
@@ -1678,6 +2304,7 @@ async function handleApi(request, env, user) {
     await env.DB.prepare("INSERT INTO friendships (requester_sub, addressee_sub, status, created_at, updated_at) VALUES (?, ?, 'pending', ?, ?)")
       .bind(user.sub, target.sub, now, now).run();
     await rateRecord(env, user.sub, 'friend_request', now);
+    await sendPushToUser(env, target.sub, { title: 'New crew request', body: `${cleanCallsign(user.name) || 'A pilot'} wants to be your crew.`, url: '/', tag: 'friend' }, ctx);
     return json({ ok: true, status: 'pending' });
   }
 
@@ -1723,6 +2350,7 @@ async function handleApi(request, env, user) {
     await env.DB.prepare('INSERT OR IGNORE INTO room_invites (from_sub, to_sub, room_code, created_at) VALUES (?, ?, ?, ?)')
       .bind(user.sub, sub, mine.room_code, now).run();
     await rateRecord(env, user.sub, 'invite', now);
+    await sendPushToUser(env, sub, { title: 'Room invite', body: `${defaultCallsign(user, '')} invited you to room ${mine.room_code}.`, url: '/', tag: `invite-${mine.room_code}` }, ctx);
     return json({ ok: true });
   }
 
@@ -1759,6 +2387,382 @@ async function handleApi(request, env, user) {
       }
     }
     return json({ daily, weekly, dayKey: conf.dayKey, weekKey: conf.weekKey, dailyResetAt: conf.dailyEnd, weeklyResetAt: conf.weeklyEnd });
+  }
+
+  if (path === '/api/reports/mine' && method === 'GET') {
+    const rows = await safeAll(env, 'SELECT id, target_name, reason, room_code, status, admin_note, created_at, reviewed_at FROM reports WHERE reporter_sub = ? ORDER BY id DESC LIMIT 10', user.sub);
+    return json({ reports: rows.map((r) => {
+      const st = cleanReportStatus(r.status) || 'new';
+      return {
+        id: r.id, targetName: r.target_name, reason: r.reason, roomCode: r.room_code || '', status: st,
+        note: st !== 'new' ? String(r.admin_note || '').slice(0, 300) : '', createdAt: r.created_at, reviewedAt: r.reviewed_at || null,
+      };
+    }) });
+  }
+
+  // ----- Parties -----------------------------------------------------------
+  if (path === '/api/party' && method === 'GET') {
+    await upsertUser(env, user, now);
+    await pruneParties(env, now);
+    const code = await partyCodeForUser(env, user.sub);
+    return json({ party: code ? await partyView(env, code, user) : null });
+  }
+
+  if (path === '/api/party/create' && method === 'POST') {
+    await upsertUser(env, user, now);
+    const suspended = await suspendGuard(env, user, now);
+    if (suspended) return suspended;
+    if (await throttle(env, user.sub, 'party_create', now)) return fail('rate_limited', 429);
+    await leavePartyInternal(env, user.sub);
+    let code = '';
+    for (let i = 0; i < 12; i++) {
+      const c = makeLongCode(6);
+      const exists = await env.DB.prepare('SELECT 1 AS ok FROM parties WHERE code = ?').bind(c).first();
+      if (!exists) { code = c; break; }
+    }
+    if (!code) return fail('party_exists', 503);
+    const callsign = defaultCallsign(user, '');
+    const name = cleanCallsign(user.name) || 'Pilot';
+    await env.DB.batch([
+      env.DB.prepare('INSERT INTO parties (code, leader_sub, room_code, created_at) VALUES (?, ?, ?, ?)').bind(code, user.sub, '', now),
+      env.DB.prepare('INSERT INTO party_members (party_code, user_sub, name, callsign, joined_at) VALUES (?, ?, ?, ?, ?)').bind(code, user.sub, name, callsign, now),
+    ]);
+    await bumpMetric(env, 'party_created', now);
+    return json({ party: await partyView(env, code, user) });
+  }
+
+  if (path === '/api/party/join' && method === 'POST') {
+    await upsertUser(env, user, now);
+    const suspended = await suspendGuard(env, user, now);
+    if (suspended) return suspended;
+    const parsed = await readJson(request);
+    if (parsed.error) return fail(parsed.error, 400);
+    const code = String(parsed.value.code || '').trim().toUpperCase();
+    if (!PARTY_CODE_RE.test(code)) return fail('bad_request', 400);
+    if (await throttle(env, user.sub, 'party_join', now)) return fail('rate_limited', 429);
+    const party = await env.DB.prepare('SELECT code, leader_sub FROM parties WHERE code = ?').bind(code).first();
+    if (!party) return fail('party_not_found', 404);
+    const existing = await env.DB.prepare('SELECT 1 AS ok FROM party_members WHERE party_code = ? AND user_sub = ?').bind(code, user.sub).first();
+    if (!existing) {
+      const others = (await env.DB.prepare('SELECT user_sub FROM party_members WHERE party_code = ?').bind(code).all()).results || [];
+      for (const o of others) {
+        if (o.user_sub !== user.sub && await blockBetween(env, user.sub, o.user_sub)) return fail('party_not_found', 404);
+      }
+      const countRow = await env.DB.prepare('SELECT COUNT(*) AS c FROM party_members WHERE party_code = ?').bind(code).first();
+      if ((Number(countRow?.c) || 0) >= PARTY_MAX) return fail('party_full', 409);
+      await leavePartyInternal(env, user.sub);
+      const callsign = defaultCallsign(user, '');
+      const name = cleanCallsign(user.name) || 'Pilot';
+      await env.DB.prepare('INSERT INTO party_members (party_code, user_sub, name, callsign, joined_at) VALUES (?, ?, ?, ?, ?)').bind(code, user.sub, name, callsign, now).run();
+      await bumpMetric(env, 'party_joined', now);
+    }
+    return json({ party: await partyView(env, code, user) });
+  }
+
+  if (path === '/api/party/leave' && method === 'POST') {
+    await leavePartyInternal(env, user.sub);
+    return json({ party: null });
+  }
+
+  if (path === '/api/party/kick' && method === 'POST') {
+    const parsed = await readJson(request);
+    if (parsed.error) return fail(parsed.error, 400);
+    const sub = String(parsed.value.sub || '').slice(0, 200);
+    const code = await partyCodeForUser(env, user.sub);
+    if (!code) return fail('not_in_party', 404);
+    const party = await env.DB.prepare('SELECT leader_sub FROM parties WHERE code = ?').bind(code).first();
+    if (!party || party.leader_sub !== user.sub) return fail('not_leader', 403);
+    if (!sub || sub === user.sub) return fail('not_in_party', 404);
+    const target = await env.DB.prepare('SELECT 1 AS ok FROM party_members WHERE party_code = ? AND user_sub = ?').bind(code, sub).first();
+    if (!target) return fail('not_in_party', 404);
+    await env.DB.prepare('DELETE FROM party_members WHERE party_code = ? AND user_sub = ?').bind(code, sub).run();
+    return json({ party: await partyView(env, code, user) });
+  }
+
+  if (path === '/api/party/queue' && method === 'POST') {
+    await upsertUser(env, user, now);
+    const suspended = await suspendGuard(env, user, now);
+    if (suspended) return suspended;
+    const pcode = await partyCodeForUser(env, user.sub);
+    if (!pcode) return fail('not_in_party', 404);
+    const party = await env.DB.prepare('SELECT code, leader_sub, room_code FROM parties WHERE code = ?').bind(pcode).first();
+    if (!party || party.leader_sub !== user.sub) return fail('not_leader', 403);
+    const members = (await env.DB.prepare('SELECT user_sub, name, callsign FROM party_members WHERE party_code = ? ORDER BY joined_at ASC, user_sub ASC').bind(pcode).all()).results || [];
+    if (!members.length) return fail('not_in_party', 404);
+    let code = '';
+    if (party.room_code) {
+      const existing = await env.DB.prepare("SELECT code FROM rooms WHERE code = ? AND status = 'lobby' AND updated_at > ?").bind(party.room_code, now - ROOM_KEEP_MS).first();
+      if (existing) code = existing.code;
+    }
+    if (code) return json({ room: await roomView(env, code, user) });
+    // Do not pull a party member out of a match that is still running.
+    for (const m of members) {
+      const playing = await env.DB.prepare("SELECT 1 AS ok FROM room_members rm JOIN rooms r ON r.code = rm.room_code WHERE rm.user_sub = ? AND r.status = 'playing' LIMIT 1").bind(m.user_sub).first();
+      if (playing) return fail('party_busy', 409);
+    }
+    await cleanOldRooms(env, now);
+    for (const m of members) await leaveOtherRooms(env, m.user_sub, '____');
+    for (let i = 0; i < 12; i++) {
+      const c = makeCode();
+      const exists = await env.DB.prepare('SELECT 1 AS ok FROM rooms WHERE code = ?').bind(c).first();
+      if (!exists) { code = c; break; }
+    }
+    if (!code) return fail('room_exists', 503);
+    const leader = members.find((m) => m.user_sub === user.sub) || members[0];
+    const leaderName = cleanCallsign(leader?.callsign) || cleanCallsign(user.name) || 'Pilot';
+    const roomName = cleanRoomName(`${leaderName}'s Party`) || `${leaderName}'s Party`;
+    const seed = makeSeed();
+    const stmts = [
+      env.DB.prepare('INSERT INTO rooms (code, name, mode, difficulty, max_players, host_sub, status, seed, match_id, map, is_private, kill_limit, round_minutes, bot_count, fill_bots, relays, auto_start, auto_rematch, objective, boss, hazards, modifier, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)')
+        .bind(code, roomName, 'coop', 'pilot', MAX_PLAYERS, user.sub, 'lobby', seed, 0, 'abyss', 0, KILL_LIMIT, DEFAULT_ROUND_MINUTES, 0, 0, 1, 0, 0, 'core', 1, 1, 'none', now, now),
+      ...members.map((m, i) => env.DB.prepare('INSERT OR IGNORE INTO room_members (room_code, user_sub, callsign, joined_at, last_seen, team, ready) VALUES (?, ?, ?, ?, ?, 0, 0)')
+        .bind(code, m.user_sub, cleanCallsign(m.callsign) || 'Pilot', now + i, now)),
+      env.DB.prepare('UPDATE parties SET room_code = ? WHERE code = ?').bind(code, pcode),
+    ];
+    await env.DB.batch(stmts);
+    const memberSubs = members.map((m) => m.user_sub);
+    try {
+      await env.DB.prepare(`DELETE FROM match_queue WHERE user_sub IN (${memberSubs.map(() => '?').join(',')})`).bind(...memberSubs).run();
+    } catch { /* queue cleanup is optional */ }
+    await bumpMetric(env, 'rooms_created', now);
+    await bumpMetric(env, 'party_queued', now);
+    await safePublish(env, `room:${code}`, 'room', { type: 'member' });
+    for (const m of members) {
+      if (m.user_sub === user.sub) continue;
+      await sendPushToUser(env, m.user_sub, { title: 'Party ready', body: `Your party has a room. Code ${code}.`, url: '/', tag: `party-${code}` }, ctx);
+    }
+    return json({ room: await roomView(env, code, user) });
+  }
+
+  // ----- Weekly community mine ---------------------------------------------
+  if (path === '/api/weekly' && method === 'GET') {
+    await upsertUser(env, user, now);
+    return json(await weeklyView(env, user, now));
+  }
+
+  if (path === '/api/weekly/start' && method === 'POST') {
+    await upsertUser(env, user, now);
+    const suspended = await suspendGuard(env, user, now);
+    if (suspended) return suspended;
+    if (await throttle(env, user.sub, 'weekly_start', now)) return fail('rate_limited', 429);
+    const conf = weeklyConfig(now);
+    const token = randomToken();
+    await env.DB.prepare('INSERT INTO weekly_starts (user_sub, week_key, token, created_at) VALUES (?, ?, ?, ?) ON CONFLICT(user_sub) DO UPDATE SET week_key = excluded.week_key, token = excluded.token, created_at = excluded.created_at')
+      .bind(user.sub, conf.weekKey, token, now).run();
+    await bumpMetric(env, 'weekly_started', now);
+    return json({ token, weekKey: conf.weekKey, config: conf, startedAt: now, serverNow: now, endsAt: conf.endsAt });
+  }
+
+  if (path === '/api/weekly/finish' && method === 'POST') {
+    await upsertUser(env, user, now);
+    const suspended = await suspendGuard(env, user, now);
+    if (suspended) return suspended;
+    const parsed = await readJson(request);
+    if (parsed.error) return fail(parsed.error, 400);
+    const b = parsed.value;
+    const conf = weeklyConfig(now);
+    const startRow = await env.DB.prepare('SELECT * FROM weekly_starts WHERE user_sub = ?').bind(user.sub).first();
+    if (!startRow || startRow.week_key !== conf.weekKey || String(startRow.token || '') !== String(b.token || '')) return fail('weekly_expired', 409);
+    const attempts = await env.DB.prepare('SELECT COUNT(*) AS c FROM weekly_runs WHERE week_key = ? AND user_sub = ?').bind(conf.weekKey, user.sub).first();
+    if ((Number(attempts?.c) || 0) >= 30) return fail('rate_limited', 429);
+    const outcome = b.outcome === 'complete' ? 'complete' : b.outcome === 'failed' ? 'failed' : '';
+    if (!outcome) return fail('bad_request', 400);
+    const score = clampInt(b.score, 10000000);
+    const kills = clampInt(b.kills, 999);
+    const deaths = clampInt(b.deaths, 999);
+    const duration = clampInt(b.duration, 7200);
+    const escaped = outcome === 'complete' && (b.escaped === true || b.escaped === 1 || b.escaped === '1');
+    const elapsedSec = Math.max(0, (now - (Number(startRow.created_at) || now)) / 1000);
+    const callsign = defaultCallsign(user, b.callsign);
+    const check = validateRunResult(
+      { mode: 'coop', outcome, duration, players: [{ pid: 'weekly', callsign, kills, deaths, score, escaped }] },
+      { elapsedSec, killLimit: 0, roundMinutes: 0 },
+    );
+    if (!check.ok) return json({ error: 'invalid_result', reason: check.reason || 'rejected' }, 422);
+    const claim = await env.DB.prepare('DELETE FROM weekly_starts WHERE user_sub = ? AND token = ?').bind(user.sub, startRow.token).run();
+    if (!claim?.meta?.changes) return fail('weekly_expired', 409);
+    const inserted = await env.DB.prepare('INSERT INTO weekly_runs (week_key, user_sub, name, outcome, score, kills, deaths, duration, escaped, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)')
+      .bind(conf.weekKey, user.sub, callsign, outcome, score, kills, deaths, duration, escaped ? 1 : 0, now).run();
+    const runId = inserted?.meta?.last_row_id || 0;
+    const rank = await boardRank(env, 'weekly_runs', 'week_key', conf.weekKey, user.sub);
+    const best = await boardBest(env, 'weekly_runs', 'week_key', conf.weekKey, user.sub);
+    await bumpMetric(env, 'weekly_finished', now);
+    return json({ ok: true, runId, rank, best });
+  }
+
+  // ----- Share-a-seed challenges -------------------------------------------
+  if (path === '/api/seeds' && method === 'POST') {
+    await upsertUser(env, user, now);
+    const suspended = await suspendGuard(env, user, now);
+    if (suspended) return suspended;
+    if (await throttle(env, user.sub, 'seed_create', now)) return fail('rate_limited', 429);
+    const parsed = await readJson(request);
+    if (parsed.error) return fail(parsed.error, 400);
+    const b = parsed.value;
+    const rules = normalizeSeedRules(b);
+    if (!rules) return fail('bad_request', 400);
+    const seed = cleanSeed(b.seed) || makeSeed();
+    const title = cleanSeedTitle(b.title) || `${MAP_NAMES[rules.mapId] || 'Mine'} ${rules.difficulty}`;
+    let code = '';
+    for (let i = 0; i < 12; i++) {
+      const c = makeLongCode(6);
+      const exists = await env.DB.prepare('SELECT 1 AS ok FROM seed_challenges WHERE code = ?').bind(c).first();
+      if (!exists) { code = c; break; }
+    }
+    if (!code) return fail('seed_exists', 503);
+    const creatorName = cleanCallsign(user.name) || 'Pilot';
+    await env.DB.prepare('INSERT INTO seed_challenges (code, creator_sub, creator_name, title, map_id, difficulty, objective, modifier, seed, plays, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?)')
+      .bind(code, user.sub, creatorName, title, rules.mapId, rules.difficulty, rules.objective, rules.modifier, seed, now).run();
+    await bumpMetric(env, 'seed_created', now);
+    const row = { code, title, ...rules, seed, creator_name: creatorName, plays: 0, created_at: now };
+    return json({ code, title, config: seedConfig(row, seed) }, 201);
+  }
+
+  const seedMatch = path.match(/^\/api\/seeds\/([A-Za-z0-9]{6})(?:\/(start|finish))?$/);
+  if (seedMatch) {
+    const scode = seedMatch[1].toUpperCase();
+    const action = seedMatch[2] || '';
+    if (!action && method === 'GET') {
+      await upsertUser(env, user, now);
+      const row = await env.DB.prepare('SELECT * FROM seed_challenges WHERE code = ?').bind(scode).first();
+      if (!row) return fail('seed_not_found', 404);
+      return json(await seedView(env, row, user));
+    }
+    if (action === 'start' && method === 'POST') {
+      await upsertUser(env, user, now);
+      const suspended = await suspendGuard(env, user, now);
+      if (suspended) return suspended;
+      const row = await env.DB.prepare('SELECT * FROM seed_challenges WHERE code = ?').bind(scode).first();
+      if (!row) return fail('seed_not_found', 404);
+      if (await throttle(env, user.sub, 'seed_start', now)) return fail('rate_limited', 429);
+      const token = randomToken();
+      await env.DB.prepare('INSERT INTO seed_starts (code, user_sub, token, created_at) VALUES (?, ?, ?, ?) ON CONFLICT(code, user_sub) DO UPDATE SET token = excluded.token, created_at = excluded.created_at')
+        .bind(scode, user.sub, token, now).run();
+      await bumpMetric(env, 'seed_started', now);
+      return json({ token, code: scode, title: row.title, config: seedConfig(row, row.seed), startedAt: now });
+    }
+    if (action === 'finish' && method === 'POST') {
+      await upsertUser(env, user, now);
+      const suspended = await suspendGuard(env, user, now);
+      if (suspended) return suspended;
+      const parsed = await readJson(request);
+      if (parsed.error) return fail(parsed.error, 400);
+      const b = parsed.value;
+      const row = await env.DB.prepare('SELECT * FROM seed_challenges WHERE code = ?').bind(scode).first();
+      if (!row) return fail('seed_not_found', 404);
+      const startRow = await env.DB.prepare('SELECT * FROM seed_starts WHERE code = ? AND user_sub = ?').bind(scode, user.sub).first();
+      if (!startRow || String(startRow.token || '') !== String(b.token || '')) return fail('seed_expired', 409);
+      const outcome = b.outcome === 'complete' ? 'complete' : b.outcome === 'failed' ? 'failed' : '';
+      if (!outcome) return fail('bad_request', 400);
+      const score = clampInt(b.score, 10000000);
+      const kills = clampInt(b.kills, 999);
+      const deaths = clampInt(b.deaths, 999);
+      const duration = clampInt(b.duration, 7200);
+      const escaped = outcome === 'complete' && (b.escaped === true || b.escaped === 1 || b.escaped === '1');
+      const elapsedSec = Math.max(0, (now - (Number(startRow.created_at) || now)) / 1000);
+      const callsign = defaultCallsign(user, b.callsign);
+      const check = validateRunResult(
+        { mode: 'coop', outcome, duration, players: [{ pid: 'seed', callsign, kills, deaths, score, escaped }] },
+        { elapsedSec, killLimit: 0, roundMinutes: 0 },
+      );
+      if (!check.ok) return json({ error: 'invalid_result', reason: check.reason || 'rejected' }, 422);
+      const claim = await env.DB.prepare('DELETE FROM seed_starts WHERE code = ? AND user_sub = ? AND token = ?').bind(scode, user.sub, startRow.token).run();
+      if (!claim?.meta?.changes) return fail('seed_expired', 409);
+      const inserted = await env.DB.prepare('INSERT INTO seed_runs (code, user_sub, name, outcome, score, kills, deaths, duration, escaped, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)')
+        .bind(scode, user.sub, callsign, outcome, score, kills, deaths, duration, escaped ? 1 : 0, now).run();
+      const runId = inserted?.meta?.last_row_id || 0;
+      await env.DB.prepare('UPDATE seed_challenges SET plays = plays + 1 WHERE code = ?').bind(scode).run();
+      const rank = await boardRank(env, 'seed_runs', 'code', scode, user.sub);
+      const best = await boardBest(env, 'seed_runs', 'code', scode, user.sub);
+      await bumpMetric(env, 'seed_finished', now);
+      return json({ ok: true, runId, rank, best });
+    }
+    return fail('not_found', 404);
+  }
+
+  // ----- Share links --------------------------------------------------------
+  if (path === '/api/share' && method === 'POST') {
+    const suspended = await suspendGuard(env, user, now);
+    if (suspended) return suspended;
+    const parsed = await readJson(request);
+    if (parsed.error) return fail(parsed.error, 400);
+    const b = parsed.value;
+    const kind = String(b.kind || '');
+    if (!SHARE_KINDS.includes(kind)) return fail('bad_request', 400);
+    if (await throttle(env, user.sub, 'share_create', now)) return fail('rate_limited', 429);
+    const mode = ['coop', 'anarchy', 'team'].includes(b.mode) ? b.mode : 'coop';
+    const payload = {
+      kind, mode,
+      mapId: MAP_IDS.has(b.mapId) ? b.mapId : 'abyss',
+      difficulty: DIFFICULTIES[b.difficulty] ? b.difficulty : 'pilot',
+      modifier: normalizeModifier(b.modifier, mode),
+      outcome: ['complete', 'failed', 'anarchy'].includes(b.outcome) ? b.outcome : 'complete',
+      score: clampInt(b.score, 10000000),
+      duration: clampInt(b.duration, 7200),
+      callsigns: Array.isArray(b.callsigns) ? b.callsigns.slice(0, 8).map((c) => cleanCallsign(String(c || '').slice(0, 24)) || 'Pilot') : [],
+      seed: clampInt(b.seed, 4294967295),
+      detail: cleanControl(b.detail, 60),
+      code: SHARE_CODE_RE.test(String(b.code || '').toUpperCase()) ? String(b.code).toUpperCase() : '',
+      name: cleanCallsign(user.name) || 'Pilot',
+    };
+    let code = '';
+    for (let i = 0; i < 12; i++) {
+      const c = makeLongCode(6);
+      const exists = await env.DB.prepare('SELECT 1 AS ok FROM share_cards WHERE code = ?').bind(c).first();
+      if (!exists) { code = c; break; }
+    }
+    if (!code) return fail('share_exists', 503);
+    await env.DB.prepare('INSERT INTO share_cards (code, kind, payload, user_sub, created_at) VALUES (?, ?, ?, ?, ?)')
+      .bind(code, kind, JSON.stringify(payload), user.sub, now).run();
+    await bumpMetric(env, 'share_created', now);
+    return json({ code, url: `/s/${code}` }, 201);
+  }
+
+  // ----- Web Push -----------------------------------------------------------
+  if (path === '/api/push/status' && method === 'GET') {
+    const keys = await getPushKeys(env);
+    const cnt = await env.DB.prepare('SELECT COUNT(*) AS c FROM push_subscriptions WHERE user_sub = ?').bind(user.sub).first();
+    return json({ enabled: true, publicKey: keys.publicKey, subscribed: (Number(cnt?.c) || 0) > 0 });
+  }
+
+  if (path === '/api/push/subscribe' && method === 'POST') {
+    if (await throttle(env, user.sub, 'push_subscribe', now)) return fail('rate_limited', 429);
+    const parsed = await readJson(request);
+    if (parsed.error) return fail(parsed.error, 400);
+    const sub = parsed.value?.subscription && typeof parsed.value.subscription === 'object' ? parsed.value.subscription : null;
+    const endpoint = String(sub?.endpoint || '').trim();
+    const p256dh = String(sub?.keys?.p256dh || '').trim();
+    const auth = String(sub?.keys?.auth || '').trim();
+    if (!endpoint || endpoint.length > 1024 || !p256dh || !auth) return fail('bad_request', 400);
+    let ep;
+    try { ep = new URL(endpoint); } catch { return fail('bad_request', 400); }
+    const localHttp = ep.protocol === 'http:' && (ep.hostname === 'localhost' || ep.hostname === '127.0.0.1');
+    if (ep.protocol !== 'https:' && !localHttp) return fail('bad_request', 400);
+    try {
+      const p = base64UrlDecode(p256dh); const a = base64UrlDecode(auth);
+      if (p.length !== 65 || p[0] !== 4 || a.length !== 16) return fail('bad_request', 400);
+    } catch { return fail('bad_request', 400); }
+    await env.DB.prepare('INSERT INTO push_subscriptions (user_sub, endpoint, p256dh, auth, created_at) VALUES (?, ?, ?, ?, ?) ON CONFLICT(endpoint) DO UPDATE SET user_sub = excluded.user_sub, p256dh = excluded.p256dh, auth = excluded.auth')
+      .bind(user.sub, endpoint, p256dh, auth, now).run();
+    try {
+      await env.DB.prepare('DELETE FROM push_subscriptions WHERE user_sub = ? AND id NOT IN (SELECT id FROM push_subscriptions WHERE user_sub = ? ORDER BY created_at DESC, id DESC LIMIT 5)').bind(user.sub, user.sub).run();
+    } catch { /* cap is best effort */ }
+    return json({ ok: true });
+  }
+
+  if (path === '/api/push/unsubscribe' && method === 'POST') {
+    const parsed = await readJson(request);
+    if (parsed.error) return fail(parsed.error, 400);
+    const endpoint = String(parsed.value.endpoint || '').trim().slice(0, 1024);
+    if (!endpoint) return fail('bad_request', 400);
+    await env.DB.prepare('DELETE FROM push_subscriptions WHERE user_sub = ? AND endpoint = ?').bind(user.sub, endpoint).run();
+    return json({ ok: true });
+  }
+
+  if (path === '/api/push/test' && method === 'POST') {
+    if (await throttle(env, user.sub, 'push_test', now)) return fail('rate_limited', 429);
+    const sent = await sendPushToUser(env, user.sub, { title: 'Deep Descent', body: 'Test notification. See you in the mine.', url: '/', tag: 'test' }, null);
+    return json({ ok: true, sent });
   }
 
   if (path === '/api/reports' && method === 'POST') {
@@ -1836,6 +2840,56 @@ async function handleApi(request, env, user) {
     await bumpMetric(env, 'rooms_created', now);
     const view = await roomView(env, code, user);
     return json({ room: view }, 201);
+  }
+
+  const replayMatch = path.match(/^\/api\/rooms\/([A-Za-z0-9]{4})\/replay$/);
+  if (replayMatch) {
+    const code = cleanCode(replayMatch[1]);
+    if (!code) return fail('room_not_found', 404);
+    if (method === 'POST') {
+      const access = await requireMember(env, code, user);
+      if (access.error) return access.error;
+      if (await throttle(env, user.sub, 'replay', now)) return fail('rate_limited', 429);
+      const parsed = await readJson(request, REPLAY_MAX_CHARS + 4096);
+      if (parsed.error === 'bad_json' && parsed.tooLarge) return fail('replay_too_large', 413);
+      if (parsed.error) return fail(parsed.error, 400);
+      const room = access.room;
+      const b = parsed.value;
+      const matchId = Math.floor(Number(b.matchId));
+      if (!Number.isFinite(matchId) || matchId < 1) return fail('bad_request', 400);
+      // Accept replays while the match is still playing (uploaded just before finish) or after it finished.
+      if ((room.status !== 'playing' && room.status !== 'finished') || room.match_id !== matchId) return fail('bad_match', 409);
+      const shape = validateReplayShape(b.replay);
+      if (!shape.ok) return fail(shape.reason === 'replay_too_large' ? 'replay_too_large' : 'replay_invalid', shape.reason === 'replay_too_large' ? 413 : 400);
+      // If the run is already logged, check the replay against it right away.
+      try {
+        const run = await env.DB.prepare('SELECT players, summary FROM runs WHERE room_code = ? AND match_id = ? ORDER BY id DESC LIMIT 1').bind(code, matchId).first();
+        if (run) {
+          let summary = {}; let players = [];
+          try { summary = JSON.parse(run.summary || '{}') || {}; } catch { summary = {}; }
+          try { players = JSON.parse(run.players || '[]') || []; } catch { players = []; }
+          const check = checkReplayAgainstResult(b.replay, { mode: room.mode, duration: Number(summary.duration) || 0, players: Array.isArray(players) ? players : [] });
+          if (!check.ok) return json({ error: 'invalid_result', reason: check.reason || 'replay_mismatch' }, 422);
+        }
+      } catch { /* the run check is best effort when the runs table is unavailable */ }
+      const insertedReplay = await env.DB.prepare('INSERT INTO match_replays (room_code, match_id, user_sub, payload, created_at) VALUES (?, ?, ?, ?, ?) ON CONFLICT(room_code, match_id) DO NOTHING')
+        .bind(code, matchId, user.sub, JSON.stringify(b.replay), now).run();
+      if (!insertedReplay?.meta || insertedReplay.meta.changes !== 0) await bumpMetric(env, 'replay_saved', now);
+      return json({ ok: true });
+    }
+    if (method === 'GET') {
+      const access = await requireMember(env, code, user);
+      if (access.error) return access.error;
+      const matchId = Math.floor(Number(url.searchParams.get('matchId')));
+      if (!Number.isFinite(matchId) || matchId < 1) return fail('bad_request', 400);
+      const row = await env.DB.prepare('SELECT payload FROM match_replays WHERE room_code = ? AND match_id = ?').bind(code, matchId).first();
+      if (!row?.payload) return fail('replay_not_found', 404);
+      let replay = null;
+      try { replay = JSON.parse(row.payload); } catch { replay = null; }
+      if (!replay) return fail('replay_not_found', 404);
+      return json({ matchId, replay });
+    }
+    return fail('not_found', 404);
   }
 
   const roomMatch = path.match(/^\/api\/rooms\/([A-Za-z0-9]{4})(?:\/(join|leave|start|finish|ping|settings|ready|team|kick|state|vote-kick|confirm))?$/);
@@ -2091,6 +3145,19 @@ async function handleApi(request, env, user) {
         { elapsedSec, killLimit: cleanKillLimit(room.kill_limit), roundMinutes: cleanRoundMinutes(room.round_minutes) },
       );
       if (!check.ok) return json({ error: 'invalid_result', reason: check.reason || 'rejected' }, 422);
+      // A saved replay must agree with the reported result rows before the run is logged.
+      const replayRow = await env.DB.prepare('SELECT payload FROM match_replays WHERE room_code = ? AND match_id = ?').bind(code, matchId).first();
+      if (replayRow?.payload) {
+        let savedReplay = null;
+        try { savedReplay = JSON.parse(replayRow.payload); } catch { savedReplay = null; }
+        const replayCheck = savedReplay ? checkReplayAgainstResult(savedReplay, { mode: room.mode, duration, players }) : { ok: false, reason: 'replay_invalid' };
+        if (!replayCheck.ok) {
+          // Remove a bad stored replay so one pilot's upload cannot block the room's finish forever.
+          // Any later upload is checked against the logged run.
+          try { await env.DB.prepare('DELETE FROM match_replays WHERE room_code = ? AND match_id = ?').bind(code, matchId).run(); } catch { /* best effort */ }
+          return json({ error: 'invalid_result', reason: replayCheck.reason || 'replay_mismatch' }, 422);
+        }
+      }
       const mapId = cleanMap(b.mapId || room.map, room.mode);
       const objective = cleanObjective(room.objective, room.mode);
       const boss = !!room.boss && room.mode === 'coop';
@@ -2350,8 +3417,12 @@ async function proxyRealtimeSocket(request, env) {
 }
 
 export default {
-  async fetch(request, env) {
+  async fetch(request, env, ctx) {
     const url = new URL(request.url);
+    // Public share pages render before auth so shared links work when signed out.
+    if ((request.method === 'GET' || request.method === 'HEAD') && (url.pathname === '/s' || url.pathname.startsWith('/s/'))) {
+      return handleSharePage(request, env, url);
+    }
     const dev = devGuestEnabled(env);
 
     const run = async (req) => {
@@ -2365,7 +3436,7 @@ export default {
       else {
         try { user = await authFor(env).getUser(req); } catch { user = null; }
       }
-      const response = await handleApi(req, env, user);
+      const response = await handleApi(req, env, user, ctx);
       if (dev && url.pathname === '/api/session' && user) {
         const headers = new Headers(response.headers);
         headers.append('Set-Cookie', `dd_dev_user=${encodeURIComponent(user.name)}; Path=/; SameSite=Lax; Max-Age=86400`);
@@ -2383,5 +3454,5 @@ export default {
 export {
   MAP_IDS, cleanMap, cleanBots, cleanCoopBots, cleanModifier, cleanFillBots, effectiveBotCount, roomBotCount, RATE_LIMITS, rateCutoff, rateExceeded,
   offlineImportXp, REPORT_STATUSES, cleanReportStatus, escapeHtml, isAdminUser, adminReportsHtml,
-  SUSPEND_HOURS, METRIC_EVENTS, METRIC_LABELS, clampAwardStats, clampInt,
+  SUSPEND_HOURS, METRIC_EVENTS, METRIC_LABELS, clampAwardStats, clampInt, buildFunnel,
 };
