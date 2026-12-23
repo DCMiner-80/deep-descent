@@ -59,19 +59,22 @@ export class HostSim {
     this.newEnemyShots = [];
     this.pendingEvents = [];
     this.bots = world.bots.map((def) => this.makeBot(def));
-    this.aliveCount = this.bots.length;
+    // Only hostile robots count toward the live enemy total; wingmen are allies.
+    this.aliveCount = this.bots.filter((b) => !b.ally).length;
   }
 
   makeBot(def) {
     const bt = BOT_TYPES[def.kind];
     const modeScale = this.world.mode === 'coop' ? 1 : 0.88;
     const boss = !!def.boss;
+    const ally = !!def.ally;
     const bot = {
       id: def.id, def, kind: def.kind, home: [...def.home], pos: [...def.home],
       quat: [0, 0, 0, 1], hp: def.maxHp, maxHp: def.maxHp, alive: true,
-      radius: boss ? BOSS.radius : bt.radius, speed: bt.speed * this.diff.speed * modeScale * (boss ? BOSS.speedMult : 1),
-      boss, bossPhase: 0, target: null,
-      path: [], pathIdx: 0, think: this.rng() * 0.7, fireCd: 1.0 + this.rng() * 2.4,
+      radius: boss ? BOSS.radius : bt.radius,
+      speed: ally ? 20 : bt.speed * this.diff.speed * modeScale * (boss ? BOSS.speedMult : 1),
+      boss, ally, bossPhase: 0, target: null,
+      path: [], pathIdx: 0, think: this.rng() * 0.7, fireCd: 0.6 + this.rng() * 1.2,
       strafeSign: this.rng() < 0.5 ? -1 : 1, strafeTimer: 1.5 + this.rng() * 2.8,
       phase: this.rng() * TAU, respawnAt: 0, flash: 0, los: false, dist: 999, aggroUntil: 0,
     };
@@ -141,7 +144,7 @@ export class HostSim {
     if (seen) {
       for (const b of this.bots) if (!seen.has(b.id)) { b.alive = false; b.hp = 0; }
     }
-    this.aliveCount = this.bots.filter((b) => b.alive).length;
+    this.aliveCount = this.bots.filter((b) => !b.ally && b.alive).length;
   }
 
   applyMeta(meta) {
@@ -175,7 +178,7 @@ export class HostSim {
 
   applyHit(botId, dmg, byPid, now) {
     const b = this.bots[botId];
-    if (!b || !b.alive) return [];
+    if (!b || !b.alive || b.ally) return [];
     const amount = Math.max(0, Math.min(200, Number(dmg) || 0));
     if (!amount) return [];
     b.hp = Math.max(0, b.hp - amount);
@@ -303,10 +306,135 @@ export class HostSim {
         continue;
       }
       b.flash = Math.max(0, b.flash - dt * 4);
-      this.updateBot(b, dt, now);
+      if (b.ally) this.updateAlly(b, dt, now);
+      else this.updateBot(b, dt, now);
     }
     this.aliveCount = alive;
     return this.pendingEvents.splice(0);
+  }
+
+  // Wingman drone: hunts the nearest hostile robot and supports the crew. It cannot be hurt.
+  updateAlly(b, dt, now) {
+    let targetId = -1, target = null, bestD = Infinity;
+    for (let i = 0; i < this.bots.length; i++) {
+      const o = this.bots[i];
+      if (!o || !o.alive || o.ally) continue;
+      const d = dist3(b.pos, o.pos);
+      // Stay with the crew: only engage robots within 110 m; otherwise escort a pilot.
+      if (d <= 110 && d < bestD) { bestD = d; targetId = i; target = o; }
+    }
+    b.fireCd -= dt;
+    if (!target) {
+      // No robots left nearby: escort the nearest living pilot (or hold near home).
+      let nearPid = null, nearPos = null, nearD = Infinity;
+      for (const [pid, pl] of this.players) {
+        if (!pl.alive) continue;
+        const d = dist3(b.pos, pl.p);
+        if (d < nearD) { nearD = d; nearPid = pid; nearPos = pl.p; }
+      }
+      b.target = nearPid;
+      b.los = false;
+      if (nearPos && nearD > 14) this.moveAllyToward(b, nearPos, dt, 12);
+      if (nearPos) quatLookAt(b.pos, nearPos, b.quat);
+      return;
+    }
+    b.target = targetId;
+    const dist = bestD;
+    const los = dist < 105 && segmentInsideCells(b.pos, target.pos, this.cells, 0.28);
+    b.los = los;
+    if (los && dist < 38) {
+      b.strafeTimer -= dt;
+      if (b.strafeTimer <= 0) { b.strafeSign *= -1; b.strafeTimer = 1.4 + this.rng() * 2.2; }
+      const dx = target.pos[0] - b.pos[0], dy = target.pos[1] - b.pos[1], dz = target.pos[2] - b.pos[2];
+      const inv = 1 / Math.max(0.001, dist);
+      const ux = dx * inv, uy = dy * inv, uz = dz * inv;
+      let rx = uz, rz = -ux; const rl = Math.hypot(rx, rz) || 1; rx /= rl; rz /= rl;
+      const radial = Math.max(-0.8, Math.min(1, (dist - 26) / 10));
+      const amp = 0.7 + 0.3 * Math.sin(this.time * 0.9 + b.phase);
+      let mx = ux * radial + rx * b.strafeSign * amp;
+      let my = uy * radial * 0.6 + Math.sin(this.time * 1.3 + b.phase) * 0.3;
+      let mz = uz * radial + rz * b.strafeSign * amp;
+      const ml = Math.hypot(mx, my, mz) || 1;
+      const step = b.speed * dt;
+      this.moveBot(b, (mx / ml) * step, (my / ml) * step, (mz / ml) * step);
+      this.keepAllyOffReactor(b);
+      quatLookAt(b.pos, target.pos, b.quat);
+      if (b.fireCd <= 0) {
+        b.fireCd = 1.1 + this.rng() * 0.6;
+        // applyHit drains pendingEvents, so put its events back for update() to return.
+        const fired = this.applyHit(targetId, Math.round(14 + this.rng() * 8), 'ally', now);
+        if (fired.length) this.pendingEvents.push(...fired);
+      }
+    } else {
+      b.think -= dt;
+      if (b.think <= 0 || b.pathIdx >= b.path.length) {
+        b.think = 0.6 + this.rng() * 0.5;
+        const fromId = cellAtPoint(b.pos, this.cells).id;
+        const toId = cellAtPoint(target.pos, this.cells).id;
+        const cp = findCellPath(this.nav, fromId, toId);
+        b.path = cellPathToWaypoints(this.nav, cp, target.pos).slice(0, 9);
+        b.pathIdx = 0;
+      }
+      let moved = false;
+      while (b.pathIdx < b.path.length) {
+        const wp = b.path[b.pathIdx];
+        const wx = wp[0] - b.pos[0], wy = wp[1] - b.pos[1], wz = wp[2] - b.pos[2];
+        const wd = Math.hypot(wx, wy, wz);
+        if (wd < 2.7) { b.pathIdx++; continue; }
+        const step = b.speed * dt;
+        this.moveBot(b, (wx / wd) * step, (wy / wd) * step, (wz / wd) * step);
+        this.keepAllyOffReactor(b);
+        quatLookAt(b.pos, wp, b.quat);
+        moved = true;
+        break;
+      }
+      if (!moved) quatLookAt(b.pos, target.pos, b.quat);
+    }
+  }
+
+  // Walk a wingman toward a point, using room paths when the target is not in sight.
+  moveAllyToward(b, point, dt, stopDist = 12) {
+    const dist = dist3(b.pos, point);
+    if (dist <= stopDist) return;
+    if (dist < 60 && segmentInsideCells(b.pos, point, this.cells, 0.28)) {
+      const step = Math.min(b.speed * dt, dist - stopDist + 1.5);
+      const k = step / Math.max(0.001, dist);
+      this.moveBot(b, (point[0] - b.pos[0]) * k, (point[1] - b.pos[1]) * k, (point[2] - b.pos[2]) * k);
+      this.keepAllyOffReactor(b);
+      return;
+    }
+    b.think -= dt;
+    if (b.think <= 0 || b.pathIdx >= b.path.length) {
+      b.think = 0.6 + this.rng() * 0.5;
+      const fromId = cellAtPoint(b.pos, this.cells).id;
+      const toId = cellAtPoint(point, this.cells).id;
+      const cp = findCellPath(this.nav, fromId, toId);
+      b.path = cellPathToWaypoints(this.nav, cp, point).slice(0, 9);
+      b.pathIdx = 0;
+    }
+    while (b.pathIdx < b.path.length) {
+      const wp = b.path[b.pathIdx];
+      const wx = wp[0] - b.pos[0], wy = wp[1] - b.pos[1], wz = wp[2] - b.pos[2];
+      const wd = Math.hypot(wx, wy, wz);
+      if (wd < 2.7) { b.pathIdx++; continue; }
+      const step = b.speed * dt;
+      this.moveBot(b, (wx / wd) * step, (wy / wd) * step, (wz / wd) * step);
+      this.keepAllyOffReactor(b);
+      break;
+    }
+  }
+
+  keepAllyOffReactor(b) {
+    if (this.world.mode !== 'coop') return;
+    const rp = this.world.reactorPos;
+    const rx = b.pos[0] - rp[0], ry = b.pos[1] - rp[1], rz = b.pos[2] - rp[2];
+    const rd = Math.hypot(rx, ry, rz);
+    const keep = 9.8 + b.radius;
+    if (rd < keep && rd > 0.01) {
+      const s = keep / rd;
+      const np = [rp[0] + rx * s, rp[1] + ry * s, rp[2] + rz * s];
+      if (insideBoxes(this.boxes, np[0], np[1], np[2])) b.pos = np;
+    }
   }
 
   chooseTarget(b, now) {
@@ -439,7 +567,8 @@ export class HostSim {
         : spread === 3 ? [-1, 0, 1] : spread === 2 ? [-1, 1] : [0];
     const speed = bt.shotSpeed;
     const modeDmg = this.world.mode === 'coop' ? 1 : 0.82;
-    const dmg = Math.round(bt.dmg * this.diff.dmg * modeDmg * 10) / 10;
+    const crewDmg = this.world.mode === 'coop' ? (this.world.crewScale?.robotDmg || 1) : 1;
+    const dmg = Math.round(bt.dmg * this.diff.dmg * modeDmg * crewDmg * 10) / 10;
     const style = SHOT_STYLE[b.kind] ?? 0;
     for (const off of offsets) {
       const ang = off * 0.075;

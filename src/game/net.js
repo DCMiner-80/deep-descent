@@ -56,6 +56,10 @@ async function request(path, { method = 'GET', body = undefined, timeoutMs = 150
         invite_not_found: 'That crew invite expired.',
         already_imported: 'Offline progress was already imported to this account.',
         nothing_to_import: 'No offline runs to import.',
+        suspended: 'This account is suspended from online play.',
+        cannot_join: 'You cannot join that room.',
+        pilot_not_found: 'That pilot could not be found. Try again from the crew list.',
+        daily_expired: 'That daily run expired. Start today\'s run again.',
       };
       throw new ApiError(messages[code] || `Request failed (${res.status}).`, res.status, code);
     }
@@ -85,9 +89,22 @@ export const api = {
     const q = new URLSearchParams();
     if (params && params.map) q.set('map', params.map);
     if (params && params.mode) q.set('mode', params.mode);
+    if (params && params.season) q.set('season', params.season);
     const qs = q.toString();
     return request(`/api/leaderboard${qs ? `?${qs}` : ''}`);
   },
+  queueJoin: (payload = {}) => request('/api/queue/join', { method: 'POST', body: payload }),
+  queueStatus: () => request('/api/queue'),
+  queueLeave: () => request('/api/queue/leave', { method: 'POST', body: {} }),
+  daily: () => request('/api/daily'),
+  dailyStart: () => request('/api/daily/start', { method: 'POST', body: {} }),
+  dailyFinish: (payload) => request('/api/daily/finish', { method: 'POST', body: payload }),
+  blocks: () => request('/api/blocks'),
+  blockPilot: (payload) => request('/api/blocks', { method: 'POST', body: payload }),
+  unblockPilot: (sub) => request('/api/blocks/remove', { method: 'POST', body: { sub } }),
+  profile: () => request('/api/me/profile'),
+  confirmRoom: (code, payload) => request(`/api/rooms/${encodeURIComponent(code)}/confirm`, { method: 'POST', body: payload }),
+  metric: (event) => request('/api/metrics', { method: 'POST', body: { event } }),
   social: () => request('/api/social'),
   sendFriendRequest: (payload) => request('/api/social/request', { method: 'POST', body: typeof payload === 'string' ? { code: payload } : payload }),
   respondFriend: (sub, accept) => request('/api/social/respond', { method: 'POST', body: { sub, accept: !!accept } }),

@@ -32,6 +32,7 @@ export const POWERUP_TYPES = {
   repair: { id: 'repair', name: 'Repair Kit', short: 'FULL RESTORE', css: '#8fd3ff', hex: 0x8fd3ff, duration: 0 },
 };
 export const MAX_BOTS = 6;
+export const MAX_WINGMEN = 4;
 export const DEFAULT_ROUND_MINUTES = 6;
 export const KILL_LIMIT_MIN = 3;
 export const KILL_LIMIT_MAX = 30;
@@ -42,6 +43,25 @@ export const DIFFICULTIES = {
   ace: { id: 'ace', name: 'Ace', hp: 1.28, dmg: 1.22, speed: 1.12, reactor: 760 },
 };
 
+// Host-selected match modifiers. One modifier can be active per room or offline sortie.
+export const MODIFIERS = {
+  none: {
+    id: 'none', name: 'Standard rules', short: 'STANDARD',
+    desc: 'No modifier. Use the standard mission rules.',
+  },
+  hazard: {
+    id: 'hazard', name: 'Hazard surge', short: 'HAZARD SURGE',
+    desc: 'Mine hazards hit 1.5x as hard and appear twice as often.',
+  },
+  shield: {
+    id: 'shield', name: 'Thin shields', short: 'THIN SHIELDS',
+    desc: 'Pilot shields start and cap at 55 instead of 100.',
+  },
+  meltdown: {
+    id: 'meltdown', name: 'Fast meltdown', short: 'FAST MELTDOWN',
+    desc: 'The meltdown escape timer is 45 seconds instead of 90.', coopOnly: true,
+  },
+};
 export const KILL_LIMIT = 15;
 export const ESCAPE_SECONDS = 90;
 export const MAX_PLAYERS = 8;

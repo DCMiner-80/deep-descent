@@ -8,7 +8,10 @@ import {
   validateRunResult, cleanChat, KEY_ACTIONS, DEFAULT_KEYBINDS, normalizeKeybinds, keyLabel,
   normalizeFriendCode, OBJECTIVES, OBJECTIVE_IDS, HAZARD_TYPES, BOSS, PALETTES, SAFETY_REASONS,
   pickOpenRoom, offlineImportRuns,
+  crewScale, normalizeModifier, dailyConfig, dailyKey, dayNumber, dailyEndsAt, DAILY_MAPS, DAILY_OBJECTIVES, DAILY_DIFFICULTIES, DAILY_MODIFIERS,
+  seasonKey, isSeasonKey, seasonRange, seasonLabel, recentSeasonKeys,
 } from '../src/shared/features.js';
+import { MODIFIERS, MAX_WINGMEN, ESCAPE_SECONDS } from '../src/shared/config.js';
 
 test('ship classes have finite balanced multipliers', () => {
   const ids = Object.keys(SHIP_CLASSES);
@@ -241,9 +244,10 @@ test('validateRunResult rejects impossible or contradictory results', () => {
 });
 
 test('validateRunResult checks anarchy and team win conditions', () => {
+  // Every PvP kill needs a pilot death in the same match, so deaths >= kills in valid fixtures.
   const anarchyPlayers = [
-    { pid: 'p1', kills: 15, deaths: 3, score: 4200 },
-    { pid: 'p2', kills: 9, deaths: 4, score: 2100 },
+    { pid: 'p1', kills: 15, deaths: 14, score: 4200 },
+    { pid: 'p2', kills: 9, deaths: 12, score: 2100 },
   ];
   const ok = validateRunResult({ mode: 'anarchy', outcome: 'anarchy', duration: 240, winner: 'p1', players: anarchyPlayers }, { elapsedSec: 250, killLimit: 15, roundMinutes: 6 });
   assert.equal(ok.ok, true);
@@ -251,26 +255,26 @@ test('validateRunResult checks anarchy and team win conditions', () => {
   assert.equal(noWinner.reason, 'missing_winner');
   const below = validateRunResult({
     mode: 'anarchy', outcome: 'anarchy', duration: 120, winner: 'p1',
-    players: [{ pid: 'p1', kills: 10 }, { pid: 'p2', kills: 5 }],
+    players: [{ pid: 'p1', kills: 10, deaths: 10 }, { pid: 'p2', kills: 5, deaths: 6 }],
   }, { elapsedSec: 130, killLimit: 15, roundMinutes: 0 });
   assert.equal(below.reason, 'winner_below_kill_limit');
   const timed = validateRunResult({
     mode: 'anarchy', outcome: 'anarchy', duration: 360, winner: 'p1',
-    players: [{ pid: 'p1', kills: 10 }, { pid: 'p2', kills: 5 }],
+    players: [{ pid: 'p1', kills: 10, deaths: 10 }, { pid: 'p2', kills: 5, deaths: 6 }],
   }, { elapsedSec: 370, killLimit: 15, roundMinutes: 6 });
   assert.equal(timed.ok, true, 'timer expiry can decide a match below the kill limit');
 
   const teamPlayers = [
-    { pid: 'a', team: 0, kills: 5, deaths: 3, score: 1000 },
-    { pid: 'b', team: 0, kills: 10, deaths: 2, score: 3000 },
-    { pid: 'c', team: 1, kills: 6, deaths: 5, score: 1500 },
+    { pid: 'a', team: 0, kills: 5, deaths: 4, score: 1000 },
+    { pid: 'b', team: 0, kills: 10, deaths: 6, score: 3000 },
+    { pid: 'c', team: 1, kills: 6, deaths: 12, score: 1500 },
   ];
   const teamOk = validateRunResult({ mode: 'team', outcome: 'anarchy', duration: 300, winner: 'team:0', winnerTeam: 0, players: teamPlayers }, { elapsedSec: 310, killLimit: 15, roundMinutes: 6 });
   assert.equal(teamOk.ok, true);
   const teamShortPlayers = [
-    { pid: 'a', team: 0, kills: 3, deaths: 2, score: 600 },
-    { pid: 'b', team: 0, kills: 4, deaths: 1, score: 900 },
-    { pid: 'c', team: 1, kills: 2, deaths: 3, score: 500 },
+    { pid: 'a', team: 0, kills: 3, deaths: 3, score: 600 },
+    { pid: 'b', team: 0, kills: 4, deaths: 4, score: 900 },
+    { pid: 'c', team: 1, kills: 2, deaths: 6, score: 500 },
   ];
   const teamShort = validateRunResult({ mode: 'team', outcome: 'anarchy', duration: 120, winner: 'team:0', winnerTeam: 0, players: teamShortPlayers }, { elapsedSec: 130, killLimit: 15, roundMinutes: 0 });
   assert.equal(teamShort.reason, 'winner_below_kill_limit');
@@ -278,6 +282,37 @@ test('validateRunResult checks anarchy and team win conditions', () => {
   assert.equal(teamMissing.reason, 'missing_winner_team');
   const teamBadOutcome = validateRunResult({ mode: 'team', outcome: 'complete', winnerTeam: 0, duration: 300, players: teamPlayers }, {});
   assert.equal(teamBadOutcome.reason, 'bad_outcome');
+});
+
+test('validateRunResult rejects PvP results where kills exceed deaths', () => {
+  const ctx = { elapsedSec: 250, killLimit: 15, roundMinutes: 6 };
+  const inflated = validateRunResult({
+    mode: 'anarchy', outcome: 'anarchy', duration: 240, winner: 'p1',
+    players: [{ pid: 'p1', kills: 15, deaths: 3, score: 4200 }, { pid: 'p2', kills: 9, deaths: 4, score: 2100 }],
+  }, ctx);
+  assert.equal(inflated.ok, false);
+  assert.equal(inflated.reason, 'kills_exceed_deaths');
+  const oneOver = validateRunResult({
+    mode: 'anarchy', outcome: 'anarchy', duration: 240, winner: 'p1',
+    players: [{ pid: 'p1', kills: 11, deaths: 10, score: 1000 }, { pid: 'p2', kills: 2, deaths: 2, score: 200 }],
+  }, ctx);
+  assert.equal(oneOver.reason, 'kills_exceed_deaths');
+  const equal = validateRunResult({
+    mode: 'anarchy', outcome: 'anarchy', duration: 240, winner: 'p1',
+    players: [{ pid: 'p1', kills: 15, deaths: 15, score: 1000 }, { pid: 'p2', kills: 2, deaths: 2, score: 200 }],
+  }, ctx);
+  assert.equal(equal.ok, true, 'kills equal to deaths is allowed');
+  const teamInflated = validateRunResult({
+    mode: 'team', outcome: 'anarchy', duration: 300, winner: 'team:0', winnerTeam: 0,
+    players: [{ pid: 'a', team: 0, kills: 5, deaths: 1 }, { pid: 'b', team: 0, kills: 10, deaths: 2 }, { pid: 'c', team: 1, kills: 6, deaths: 5 }],
+  }, { elapsedSec: 310, killLimit: 15, roundMinutes: 6 });
+  assert.equal(teamInflated.reason, 'kills_exceed_deaths');
+  // Co-op kills are robots, so the PvP cross-check must not apply there.
+  const coop = validateRunResult({
+    mode: 'coop', outcome: 'complete', duration: 120,
+    players: [{ pid: 'p1', callsign: 'Ace', kills: 30, deaths: 0, score: 2400, escaped: true }],
+  }, { elapsedSec: 130 });
+  assert.equal(coop.ok, true);
 });
 
 test('cleanChat strips markup, collapses space, truncates and masks profanity', () => {
@@ -378,4 +413,118 @@ test('offlineImportRuns builds a sanitized import payload', () => {
   const many = Array.from({ length: 40 }, (_, i) => ({ mode: 'anarchy', mapId: 'arena', outcome: 'anarchy', score: i }));
   assert.equal(offlineImportRuns(many).length, 30);
   assert.deepEqual(offlineImportRuns(undefined), []);
+});
+
+test('crewScale grows with crew size, clamps to 1..8 and stays linear', () => {
+  assert.deepEqual(crewScale(1), { crew: 1, reactor: 1, robotHp: 1, robotDmg: 1 });
+  assert.deepEqual(crewScale(0), { crew: 1, reactor: 1, robotHp: 1, robotDmg: 1 });
+  assert.deepEqual(crewScale(-4), { crew: 1, reactor: 1, robotHp: 1, robotDmg: 1 });
+  assert.deepEqual(crewScale(undefined), { crew: 1, reactor: 1, robotHp: 1, robotDmg: 1 });
+  assert.deepEqual(crewScale('nope'), { crew: 1, reactor: 1, robotHp: 1, robotDmg: 1 });
+  for (let n = 1; n <= 8; n++) {
+    const s = crewScale(n);
+    assert.equal(s.crew, n);
+    assert.ok(Math.abs(s.reactor - (1 + 0.35 * (n - 1))) < 1e-9, `reactor at crew ${n}`);
+    assert.ok(Math.abs(s.robotHp - (1 + 0.1 * (n - 1))) < 1e-9, `robotHp at crew ${n}`);
+    assert.ok(Math.abs(s.robotDmg - (1 + 0.06 * (n - 1))) < 1e-9, `robotDmg at crew ${n}`);
+    if (n > 1) {
+      const prev = crewScale(n - 1);
+      assert.ok(s.reactor > prev.reactor && s.robotHp > prev.robotHp && s.robotDmg > prev.robotDmg, 'monotonic');
+    }
+  }
+  const eight = crewScale(8);
+  assert.ok(Math.abs(eight.reactor - 3.45) < 1e-9);
+  assert.ok(Math.abs(eight.robotHp - 1.7) < 1e-9);
+  assert.ok(Math.abs(eight.robotDmg - 1.42) < 1e-9);
+  assert.deepEqual(crewScale(99), eight, 'clamped at 8');
+  assert.equal(crewScale(3.9).crew, 3, 'floored');
+});
+
+test('normalizeModifier keeps known values and limits meltdown to Mine Run', () => {
+  assert.equal(MAX_WINGMEN, 4);
+  assert.ok(MODIFIERS.meltdown.coopOnly);
+  for (const id of ['none', 'hazard', 'shield']) {
+    for (const mode of ['coop', 'anarchy', 'team']) assert.equal(normalizeModifier(id, mode), id, `${id} in ${mode}`);
+  }
+  assert.equal(normalizeModifier('meltdown', 'coop'), 'meltdown');
+  assert.equal(normalizeModifier('meltdown', 'anarchy'), 'none');
+  assert.equal(normalizeModifier('meltdown', 'team'), 'none');
+  for (const bad of ['', null, undefined, 'HAZARD', 'storm', 'toString', '__proto__', 7]) {
+    assert.equal(normalizeModifier(bad, 'coop'), 'none', `bad modifier ${String(bad)}`);
+  }
+});
+
+test('dailyConfig is deterministic per UTC day and picks valid rules', () => {
+  const morning = Date.UTC(2026, 11, 23, 0, 0, 5);
+  const evening = Date.UTC(2026, 11, 23, 23, 59, 55);
+  const a = dailyConfig(morning);
+  const b = dailyConfig(evening);
+  assert.deepEqual(a, b, 'same UTC day gives the same seed, map and rules');
+  assert.equal(dailyKey(morning), '2026-12-23');
+  assert.equal(a.dayKey, '2026-12-23');
+  assert.equal(a.mode, 'coop');
+  assert.ok(DAILY_MAPS.includes(a.mapId));
+  assert.ok(DAILY_OBJECTIVES.includes(a.objective));
+  assert.ok(DAILY_DIFFICULTIES.includes(a.difficulty));
+  assert.ok(DAILY_MODIFIERS.includes(a.modifier));
+  assert.equal(a.relays, true);
+  assert.equal(a.boss, true);
+  assert.equal(a.hazards, true);
+  assert.ok(Number.isInteger(a.seed) && a.seed > 0 && a.seed <= 0xffffffff);
+  assert.equal(a.escapeSeconds, a.modifier === 'meltdown' ? 45 : ESCAPE_SECONDS);
+  assert.equal(a.endsAt, Date.UTC(2026, 11, 24));
+  assert.equal(dailyEndsAt(morning), Date.UTC(2026, 11, 24));
+  assert.equal(dayNumber('2026-12-23') - dayNumber('2026-12-22'), 1);
+  assert.equal(dayNumber('bogus'), 0);
+
+  const next = dailyConfig(morning + 86400000);
+  assert.equal(next.dayKey, '2026-12-24');
+  assert.notEqual(next.seed, a.seed, 'seed rotates each day');
+  assert.equal(dailyConfig(0).dayKey, '1970-01-01');
+  assert.equal(dailyConfig(0).endsAt, 86400000);
+
+  // Over five days the board rotates through every map and never leaves the allowed pools.
+  const maps = new Set();
+  for (let i = 0; i < 5; i++) {
+    const c = dailyConfig(Date.UTC(2026, 11, 20 + i, 12));
+    assert.ok(DAILY_MAPS.includes(c.mapId));
+    assert.ok(DAILY_OBJECTIVES.includes(c.objective));
+    assert.ok('none hazard shield meltdown'.split(' ').includes(c.modifier));
+    assert.ok(['cadet', 'pilot', 'ace'].includes(c.difficulty));
+    assert.ok(c.seed > 0);
+    assert.equal(c.endsAt, Date.UTC(2026, 11, 21 + i));
+    maps.add(c.mapId);
+  }
+  assert.equal(maps.size, 5, 'each of the five mines hosts a daily run inside five days');
+  assert.deepEqual(DAILY_MAPS.slice().sort(), ['abyss', 'arena', 'circuit', 'spire', 'trench']);
+});
+
+test('leaderboard season helpers use UTC calendar months', () => {
+  const now = Date.UTC(2026, 11, 23, 10, 0, 0);
+  assert.equal(seasonKey(now), '2026-12');
+  assert.equal(seasonKey(Date.UTC(2026, 0, 1, 0, 0, 0)), '2026-01');
+  assert.equal(seasonKey(Date.UTC(2025, 11, 31, 23, 59, 59)), '2025-12');
+
+  for (const ok of ['2026-01', '2026-09', '2026-10', '2026-11', '2026-12', '2025-12']) assert.equal(isSeasonKey(ok), true, ok);
+  for (const bad of ['', 'all', '2026-00', '2026-13', '2026-1', '2026-012', '26-12', '2026/12', ' 2026-12', null, undefined, 202612]) assert.equal(isSeasonKey(bad), false, String(bad));
+
+  const dec = seasonRange('2026-12');
+  assert.deepEqual(dec, { key: '2026-12', start: Date.UTC(2026, 11, 1), end: Date.UTC(2027, 0, 1), label: 'December 2026' });
+  const jan = seasonRange('2026-01');
+  assert.deepEqual(jan, { key: '2026-01', start: Date.UTC(2026, 0, 1), end: Date.UTC(2026, 1, 1), label: 'January 2026' });
+  assert.ok(dec.end - dec.start === 31 * 86400000);
+  assert.ok(jan.end - jan.start === 31 * 86400000);
+  assert.equal(seasonRange('2026-02').end - seasonRange('2026-02').start, 28 * 86400000, '2026 is not a leap year');
+  assert.equal(seasonRange('2024-02').end - seasonRange('2024-02').start, 29 * 86400000, '2024 is a leap year');
+  assert.equal(seasonRange('all'), null);
+  assert.equal(seasonRange('2026-13'), null);
+  assert.equal(seasonLabel('2026-12'), 'December 2026');
+  assert.equal(seasonLabel('2026-01'), 'January 2026');
+  assert.equal(seasonLabel('all'), 'all');
+
+  assert.deepEqual(recentSeasonKeys(now, 6), ['2026-11', '2026-10', '2026-09', '2026-08', '2026-07', '2026-06']);
+  assert.deepEqual(recentSeasonKeys(Date.UTC(2026, 0, 15), 3), ['2025-12', '2025-11', '2025-10'], 'crosses the year boundary');
+  assert.deepEqual(recentSeasonKeys(Date.UTC(2026, 2, 31), 1), ['2026-02']);
+  assert.deepEqual(recentSeasonKeys(now, 0), []);
+  assert.deepEqual(recentSeasonKeys(now, -2), []);
 });

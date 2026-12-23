@@ -33,7 +33,7 @@
 
     <main class="hero-main">
       <div class="hero-copy">
-        <div class="eyebrow"><span></span> SIX-AXIS COMBAT SIMULATION // BUILD 2.6</div>
+        <div class="eyebrow"><span></span> SIX-AXIS COMBAT SIMULATION // BUILD 2.7</div>
         <h1>DESCEND<br /><em>DEEPER.</em></h1>
         <p class="lede">Pilot a six-degree-of-freedom attack ship through a live, hostile mine. Break the reactor core with your crew, fight through the meltdown, or go free-for-all in Anarchy.</p>
         <div class="hero-actions">
@@ -44,7 +44,7 @@
         </div>
         <div class="feature-row">
           <div class="feature"><b>8</b><span>pilots per mine</span></div>
-          <div class="feature"><b>4</b><span>mine layouts</span></div>
+          <div class="feature"><b>5</b><span>mine layouts</span></div>
           <div class="feature"><b>6DOF</b><span>full 3D flight</span></div>
           <div class="feature"><b>3</b><span>online modes</span></div>
         </div>
@@ -52,7 +52,7 @@
       </div>
 
       <aside class="manual-card" id="manual-card">
-        <div class="manual-head"><span>FLIGHT MANUAL</span><span class="mono dim">v2.6 / QUICK REFERENCE</span></div>
+        <div class="manual-head"><span>FLIGHT MANUAL</span><span class="mono dim">v2.7 / QUICK REFERENCE</span></div>
         <div class="manual-grid">
           <div><kbd>W</kbd><kbd>A</kbd><kbd>S</kbd><kbd>D</kbd><span>Thrust · Strafe</span></div>
           <div><kbd>Space</kbd><kbd>C</kbd><span>Ascend · Descend</span></div>
@@ -137,6 +137,7 @@
               <button id="practice-btn" class="btn btn-secondary btn-sm" type="button"><span class="btn-ico">▸</span> Practice range (solo, no rankings)</button>
               <button id="tutorial-btn" class="btn btn-secondary btn-sm" type="button">Flight school</button>
               <button id="pilot-bay-btn" class="btn btn-secondary btn-sm" type="button">Pilot bay</button>
+              <button id="pilot-record-btn" class="btn btn-secondary btn-sm" type="button">Pilot record</button>
               <button id="home-offline-btn" class="btn btn-ghost btn-sm" type="button">Play offline</button>
             </div>
           </div>
@@ -148,6 +149,22 @@
               <button id="offline-import-btn" class="btn btn-primary btn-sm" type="button">Import XP to account</button>
               <button id="offline-dismiss-btn" class="btn btn-ghost btn-sm" type="button">Not now</button>
             </div>
+          </div>
+
+          <div id="daily-panel" class="panel daily-panel">
+            <div class="panel-head panel-head-row">
+              <div><span class="panel-kicker">DAILY</span><h3>MINE OF THE DAY</h3></div>
+              <span class="mono dim" id="daily-timer"></span>
+            </div>
+            <div class="daily-grid">
+              <div class="daily-info">
+                <p id="daily-rules" class="hint">Loading today's run…</p>
+                <p id="daily-me" class="hint"></p>
+                <button id="daily-play-btn" class="btn btn-primary btn-sm" type="button"><span class="btn-ico">▸</span> Start daily run</button>
+              </div>
+              <div class="daily-board"><h4>TODAY'S TOP PILOTS</h4><div id="daily-top" class="records-list"></div></div>
+            </div>
+            <div id="daily-past" class="daily-past"></div>
           </div>
 
           <form id="create-form" class="panel create-panel" autocomplete="off">
@@ -172,6 +189,7 @@
                   <option value="arena">Foundry Ring — compact</option>
                   <option value="circuit">Crossfire — compact</option>
                   <option value="trench">Glass Trench — 6 rooms</option>
+                  <option value="spire">Cinder Spire — 8 rooms</option>
                 </select>
               </label>
               <label class="field">
@@ -180,6 +198,15 @@
                   <option value="cadet">Cadet — lighter resistance</option>
                   <option value="pilot" selected>Pilot — standard</option>
                   <option value="ace">Ace — vicious</option>
+                </select>
+              </label>
+              <label class="field">
+                <span>Match modifier</span>
+                <select id="create-modifier" class="modifier-select">
+                  <option value="none" selected>Standard rules</option>
+                  <option value="hazard">Hazard surge — 2x hazards, 1.5x damage</option>
+                  <option value="shield">Thin shields — shields cap at 55</option>
+                  <option value="meltdown">Fast meltdown — 45s escape timer (Mine Run)</option>
                 </select>
               </label>
               <label class="field field-small">
@@ -206,6 +233,13 @@
                   <option value="15">15 minutes</option>
                 </select>
               </label>
+              <label class="field coop-field" id="create-wingmen-field">
+                <span>Wingman bots (Mine Run)</span>
+                <select id="create-wingmen">
+                  <option value="0" selected>0 wingmen</option><option value="1">1 wingman</option>
+                  <option value="2">2 wingmen</option><option value="3">3 wingmen</option><option value="4">4 wingmen</option>
+                </select>
+              </label>
               <label class="field pvp-field hidden" id="create-bots-field">
                 <span>Anarchy bots</span>
                 <select id="create-bots">
@@ -213,8 +247,8 @@
                   <option value="4">4 bots</option><option value="6">6 bots</option>
                 </select>
               </label>
-              <label class="setting-check field-wide pvp-field hidden" id="create-fillbots-field">
-                <input id="create-fillbots" type="checkbox" /><span>Fill empty slots with bots at launch (up to 6)</span>
+              <label class="setting-check field-wide" id="create-fillbots-field">
+                <input id="create-fillbots" type="checkbox" /><span>Fill empty slots with bots at launch (up to 6; wingman drones in Mine Run)</span>
               </label>
               <label class="setting-check field-wide" id="create-private-field">
                 <input id="create-private" type="checkbox" /><span>Private room — only pilots with the code can join, and it is hidden from Open Mines</span>
@@ -252,6 +286,10 @@
               </div>
             </div>
             <div id="room-list" class="room-list"><div class="empty-state">Scanning for open mines…</div></div>
+            <div id="queue-box" class="queue-box hidden">
+              <div class="queue-info"><span class="queue-dot"></span><span id="queue-text">Searching for a crew…</span></div>
+              <button id="queue-cancel-btn" class="btn btn-ghost btn-sm" type="button">Cancel</button>
+            </div>
           </div>
           <div class="panel social-panel">
             <div class="panel-head panel-head-row">
@@ -266,6 +304,7 @@
             <div id="social-requests" class="social-list"></div>
             <div id="social-friends" class="social-list"></div>
             <div id="social-recent" class="social-list"></div>
+            <div id="social-blocked" class="social-list"></div>
             <div id="social-error" class="app-error hidden"></div>
           </div>
           <div class="panel records-panel">
@@ -273,9 +312,11 @@
               <div><span class="panel-kicker">RECORDS</span><h3>SECTOR RECORDS</h3></div>
               <span class="mono dim" id="records-updated"></span>
             </div>
+            <p class="hint" id="records-season-note"></p>
             <div class="record-filters">
-              <label class="field field-small"><span>Map</span><select id="rec-map"><option value="">All maps</option><option value="abyss">Abyss Mine</option><option value="arena">Foundry Ring</option><option value="circuit">Crossfire</option><option value="trench">Glass Trench</option></select></label>
+              <label class="field field-small"><span>Map</span><select id="rec-map"><option value="">All maps</option><option value="abyss">Abyss Mine</option><option value="arena">Foundry Ring</option><option value="circuit">Crossfire</option><option value="trench">Glass Trench</option><option value="spire">Cinder Spire</option></select></label>
               <label class="field field-small"><span>Mode</span><select id="rec-mode"><option value="">All modes</option><option value="coop">Mine Run</option><option value="anarchy">Anarchy</option><option value="team">Team Anarchy</option></select></label>
+              <label class="field field-small"><span>Season</span><select id="rec-season"><option value="">This season</option><option value="all">All time</option></select></label>
             </div>
             <div id="records-awards" class="awards-row"></div>
             <div class="records-grid">
@@ -283,6 +324,7 @@
               <div><h4>FASTEST ESCAPES</h4><div id="records-fastest" class="records-list"></div></div>
             </div>
             <div class="records-runs-wrap"><h4>RECENT RUNS</h4><div id="records-runs" class="records-list"></div></div>
+            <div class="records-seasons-wrap"><h4>PAST SEASON WINNERS</h4><div id="records-seasons" class="records-list"></div></div>
           </div>
           <div class="panel tips-panel">
             <div class="panel-head"><span class="panel-kicker">FIELD NOTES</span><h3>BEFORE YOU LAUNCH</h3></div>
@@ -342,6 +384,7 @@
               <option value="arena">Foundry Ring — compact</option>
               <option value="circuit">Crossfire — compact</option>
               <option value="trench">Glass Trench — 6 rooms</option>
+              <option value="spire">Cinder Spire — 8 rooms</option>
             </select>
           </label>
           <label class="field"><span>Difficulty</span>
@@ -356,6 +399,17 @@
           </label>
           <label class="field pvp-field"><span>Pilot bots</span>
             <select id="solo-bots"><option value="1">1 bot</option><option value="2">2 bots</option><option value="3" selected>3 bots</option><option value="4">4 bots</option><option value="6">6 bots</option></select>
+          </label>
+          <label class="field coop-field"><span>Wingman bots (Mine Run)</span>
+            <select id="solo-wingmen"><option value="0" selected>0 wingmen</option><option value="1">1 wingman</option><option value="2">2 wingmen</option><option value="3">3 wingmen</option><option value="4">4 wingmen</option></select>
+          </label>
+          <label class="field"><span>Match modifier</span>
+            <select id="solo-modifier" class="modifier-select">
+              <option value="none" selected>Standard rules</option>
+              <option value="hazard">Hazard surge — 2x hazards, 1.5x damage</option>
+              <option value="shield">Thin shields — shields cap at 55</option>
+              <option value="meltdown">Fast meltdown — 45s escape timer (Mine Run)</option>
+            </select>
           </label>
         </div>
         <div class="settings-checks">
@@ -413,6 +467,7 @@
               <div><span>OBJECTIVE</span><b id="room-brief-objective">Destroy the reactor, escape the meltdown</b></div>
               <div><span>CREW</span><b id="room-brief-crew">0 / 8 pilots</b></div>
               <div><span>MODE</span><b id="room-brief-mode">Co-op</b></div>
+              <div><span>MODIFIER</span><b id="room-brief-modifier">Standard rules</b></div>
             </div>
           </div>
 
@@ -437,11 +492,20 @@
                   <option value="arena">Foundry Ring — compact</option>
                   <option value="circuit">Crossfire — compact</option>
                   <option value="trench">Glass Trench — 6 rooms</option>
+                  <option value="spire">Cinder Spire — 8 rooms</option>
                 </select>
               </label>
               <label class="field"><span>Robots</span>
                 <select id="rs-diff">
                   <option value="cadet">Cadet</option><option value="pilot">Pilot</option><option value="ace">Ace</option>
+                </select>
+              </label>
+              <label class="field"><span>Match modifier</span>
+                <select id="rs-modifier" class="modifier-select">
+                  <option value="none">Standard rules</option>
+                  <option value="hazard">Hazard surge — 2x hazards, 1.5x damage</option>
+                  <option value="shield">Thin shields — shields cap at 55</option>
+                  <option value="meltdown">Fast meltdown — 45s escape timer (Mine Run)</option>
                 </select>
               </label>
               <label class="field"><span>Max pilots</span>
@@ -460,6 +524,12 @@
                 <select id="rs-round">
                   <option value="0">No limit</option><option value="4">4 minutes</option><option value="6">6 minutes</option>
                   <option value="10">10 minutes</option><option value="15">15 minutes</option>
+                </select>
+              </label>
+              <label class="field coop-field" id="rs-wingmen-field"><span>Wingman bots (Mine Run)</span>
+                <select id="rs-wingmen">
+                  <option value="0">0 wingmen</option><option value="1">1 wingman</option><option value="2">2 wingmen</option>
+                  <option value="3">3 wingmen</option><option value="4">4 wingmen</option>
                 </select>
               </label>
               <label class="field pvp-field" id="rs-bots-field"><span>Anarchy bots</span>
@@ -486,7 +556,7 @@
               <label class="setting-check"><input id="rs-private" type="checkbox" /><span>Private room (code only)</span></label>
               <label class="setting-check"><input id="rs-autostart" type="checkbox" /><span>Auto-start in lobby when every pilot is ready</span></label>
               <label class="setting-check"><input id="rs-rematch" type="checkbox" /><span>Auto-rematch after a run when every pilot is ready</span></label>
-              <label class="setting-check pvp-field"><input id="rs-fillbots" type="checkbox" /><span>Fill empty slots with bots at launch (up to 6)</span></label>
+              <label class="setting-check"><input id="rs-fillbots" type="checkbox" /><span>Fill empty slots with bots at launch (up to 6; wingman drones in Mine Run)</span></label>
               <label class="setting-check coop-field"><input id="rs-boss" type="checkbox" /><span>Core Warden Prime boss (3 phases)</span></label>
               <label class="setting-check"><input id="rs-hazards" type="checkbox" /><span>Environmental hazards (plasma vents, cryo leaks, shock fields)</span></label>
             </div>
@@ -728,6 +798,21 @@
       <div class="pilot-section"><h4>COSMETICS</h4><div id="pilot-cosmetics" class="pilot-cosmetics"></div></div>
       <div class="results-actions">
         <button id="pilot-close-btn" class="btn btn-primary btn-lg" type="button"><span class="btn-ico">▸</span> Save &amp; close</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- ================================================================ -->
+  <!-- PILOT RECORD (career + match history)                            -->
+  <!-- ================================================================ -->
+  <div id="record-overlay" class="modal-layer hidden">
+    <div class="modal-card record-card">
+      <div class="modal-kicker">PILOT RECORD // CAREER &amp; MATCH HISTORY</div>
+      <h2 id="record-title">PILOT RECORD</h2>
+      <p class="modal-sub" id="record-sub"></p>
+      <div id="record-body"><div class="record-empty">Loading your record…</div></div>
+      <div class="results-actions">
+        <button id="record-close-btn" class="btn btn-primary btn-lg" type="button"><span class="btn-ico">▸</span> Close</button>
       </div>
     </div>
   </div>

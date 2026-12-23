@@ -1,6 +1,7 @@
 // Shared v3 feature rules: ship classes, loadouts, cosmetics, progression,
 // challenges, objectives, hazards, run validation and chat safety.
 // Imported by both the browser client and the Cloudflare Worker.
+import { ESCAPE_SECONDS, MODIFIERS } from './config.js';
 
 // ---------------------------------------------------------------------------
 // Ship classes and loadouts
@@ -354,6 +355,7 @@ export function validateRunResult(input = {}, context = {}) {
   const roundMinutes = clampNum(Math.floor(Number(context.roundMinutes ?? 0) || 0), 0, 30);
   const timerLikelyExpired = roundMinutes > 0 && duration >= roundMinutes * 60 - 8;
   let totalKills = 0;
+  let totalDeaths = 0;
   const killsPerPlayerCap = Math.max(8, Math.ceil(duration * 0.75) + 4);
   for (const p of players) {
     const kills = Math.floor(Number(p?.kills) || 0);
@@ -363,8 +365,12 @@ export function validateRunResult(input = {}, context = {}) {
     if (kills > killsPerPlayerCap) return { ok: false, reason: 'impossible_kills' };
     if (score > 60000 + duration * 260 + kills * 2000) return { ok: false, reason: 'impossible_score' };
     totalKills += kills;
+    totalDeaths += deaths;
   }
   if (totalKills > Math.max(12, Math.ceil(duration * 1.5) + 8)) return { ok: false, reason: 'impossible_total_kills' };
+  // PvP cross-check: every pilot kill comes from a pilot death in the same match.
+  // Deaths can be higher (hazards, crashes), but kills can never be higher than deaths.
+  if (mode !== 'coop' && totalKills > totalDeaths) return { ok: false, reason: 'kills_exceed_deaths' };
   if (mode === 'coop') {
     const escaped = players.filter((p) => p?.escaped).length;
     if (outcome === 'complete' && escaped < 1) return { ok: false, reason: 'complete_without_escape' };
@@ -510,6 +516,82 @@ export function offlineImportRuns(runs, pid = '') {
       won: !coop && !!entry.won,
     });
     if (out.length >= 30) break;
+  }
+  return out;
+}
+
+// ---------------------------------------------------------------------------
+// Crew scaling, match modifiers, daily seeded run and leaderboard seasons
+// ---------------------------------------------------------------------------
+// Co-op scales with every crew member (human pilots plus wingman bots).
+export function crewScale(crew) {
+  const n = Math.max(1, Math.min(8, Math.floor(Number(crew) || 1)));
+  return { crew: n, reactor: 1 + 0.35 * (n - 1), robotHp: 1 + 0.1 * (n - 1), robotDmg: 1 + 0.06 * (n - 1) };
+}
+
+// Unknown modifiers fall back to none. Meltdown only applies to Mine Run.
+export function normalizeModifier(value, mode = 'coop') {
+  const v = String(value || '');
+  if (!Object.hasOwn(MODIFIERS, v)) return 'none';
+  if (v === 'meltdown' && mode !== 'coop') return 'none';
+  return v;
+}
+
+// Mine of the Day: same seed, map and rules for every pilot in a UTC day.
+export const DAILY_MAPS = ['abyss', 'arena', 'circuit', 'trench', 'spire'];
+export const DAILY_OBJECTIVES = ['core', 'blackbox', 'drill'];
+export const DAILY_DIFFICULTIES = ['pilot', 'ace', 'pilot', 'cadet'];
+export const DAILY_MODIFIERS = ['none', 'none', 'hazard', 'shield', 'meltdown'];
+const DAY_MS = 24 * 60 * 60 * 1000;
+
+export function dailyKey(now = Date.now()) { return new Date(now).toISOString().slice(0, 10); }
+export function dayNumber(dayKey) {
+  const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(String(dayKey || ''));
+  if (!m) return 0;
+  return Math.floor(Date.UTC(+m[1], +m[2] - 1, +m[3]) / DAY_MS);
+}
+export function dailyEndsAt(now = Date.now()) {
+  const d = new Date(now);
+  return Date.UTC(d.getUTCFullYear(), d.getUTCMonth(), d.getUTCDate() + 1);
+}
+export function dailyConfig(now = Date.now()) {
+  const dayKey = dailyKey(now);
+  const n = dayNumber(dayKey);
+  const idx = ((n % 5000) + 5000) % 5000;
+  const modifier = normalizeModifier(DAILY_MODIFIERS[idx % DAILY_MODIFIERS.length], 'coop');
+  return {
+    dayKey,
+    mode: 'coop',
+    mapId: DAILY_MAPS[idx % DAILY_MAPS.length],
+    difficulty: DAILY_DIFFICULTIES[idx % DAILY_DIFFICULTIES.length],
+    objective: DAILY_OBJECTIVES[idx % DAILY_OBJECTIVES.length],
+    modifier,
+    seed: (hashString(`dd-daily-v1|${dayKey}`) || 1) >>> 0,
+    relays: true, boss: true, hazards: true,
+    escapeSeconds: modifier === 'meltdown' ? 45 : ESCAPE_SECONDS,
+    endsAt: dailyEndsAt(now),
+  };
+}
+
+// Leaderboard seasons are UTC calendar months: YYYY-MM.
+const MONTH_NAMES = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December'];
+export function seasonKey(now = Date.now()) {
+  const d = new Date(now);
+  return `${d.getUTCFullYear()}-${String(d.getUTCMonth() + 1).padStart(2, '0')}`;
+}
+export function isSeasonKey(value) { return /^\d{4}-(0[1-9]|1[0-2])$/.test(String(value || '')); }
+export function seasonRange(key) {
+  if (!isSeasonKey(key)) return null;
+  const [y, m] = String(key).split('-').map(Number);
+  return { key, start: Date.UTC(y, m - 1, 1), end: Date.UTC(y, m, 1), label: `${MONTH_NAMES[m - 1]} ${y}` };
+}
+export function seasonLabel(key) { return seasonRange(key)?.label || String(key || ''); }
+export function recentSeasonKeys(now = Date.now(), count = 6) {
+  const d = new Date(now);
+  const out = [];
+  for (let i = 1; i <= Math.max(0, Math.floor(count)); i++) {
+    const dt = new Date(Date.UTC(d.getUTCFullYear(), d.getUTCMonth() - i, 1));
+    out.push(`${dt.getUTCFullYear()}-${String(dt.getUTCMonth() + 1).padStart(2, '0')}`);
   }
   return out;
 }

@@ -7,6 +7,7 @@ import { OutputPass } from 'three/addons/postprocessing/OutputPass.js';
 import {
   MODES, DIFFICULTIES, WEAPONS, BOT_TYPES, PLAYER_COLORS, FLARE, SHIP_MAX_SHIELD, SHIP_MAX_ENERGY,
   SHIP_MAX_BOOST, KILL_LIMIT, ESCAPE_SECONDS, POWERUP_TYPES, TEAM_COLORS, TEAM_NAMES, TEAM_SHORT,
+  MODIFIERS, MAX_WINGMEN,
 } from '../shared/config.js';
 import {
   createWorld, makeCollisionBoxes, insideBoxes, cellAtPoint, cellPathToWaypoints, findCellPath,
@@ -25,6 +26,7 @@ import { drawRadar, drawMap } from './hud.js';
 import {
   SHIP_CLASSES, LOADOUTS, COSMETICS, cosmeticById, resolveSelection, cleanChat, normalizeKeybinds,
   DEFAULT_KEYBINDS, KEY_ACTION_IDS, OBJECTIVE_IDS, BLACKBOX_RADIUS, PALETTES, MAX_LEVEL,
+  normalizeModifier,
 } from '../shared/features.js';
 
 const TAU = Math.PI * 2;
@@ -393,8 +395,9 @@ export class Game {
   }
 
   identityClass() { return SHIP_CLASSES[this.identity?.shipClass] || SHIP_CLASSES.vanguard; }
-
   loadoutDef() { return LOADOUTS[this.identity?.loadout] || LOADOUTS.skirmisher; }
+  // Shield cap for this match. Thin Shields lowers it from 100 to 55 for every pilot.
+  maxShield() { return this.world?.maxShield || SHIP_MAX_SHIELD; }
 
   setIdentity(selection) {
     this.identity = resolveSelection(selection || this.identity || {}, MAX_LEVEL);
@@ -526,10 +529,11 @@ export class Game {
         if (def.boss) group.scale.setScalar(1.85);
         group.visible = false;
         this.worldRoot.add(group);
+        if (def.ally) group.scale.setScalar(0.82);
         this.botRender[def.id] = {
           id: def.id, kind: def.kind, cell: def.cell, group, bar: group.userData.bar,
           pos: new THREE.Vector3(...def.home), quat: new THREE.Quaternion(), flash: 0,
-          lastFrac: 1, forceSnap: true, boss: !!def.boss,
+          lastFrac: 1, forceSnap: true, boss: !!def.boss, ally: !!def.ally,
         };
       }
     }
@@ -837,6 +841,8 @@ export class Game {
       ? (this.world.relaysEnabled ? 'MISSION START — BREAK THE RELAYS, DESTROY THE REACTOR' : 'MISSION START — DESTROY THE REACTOR, THEN EXTRACT')
       : this.matchMode === 'team' ? `${TEAM_NAMES[this.team] || TEAM_NAMES[0]} DEPLOYED — NO FRIENDLY FIRE` : 'ANARCHY PROTOCOL ACTIVE — ALL WEAPONS HOT', 'info');
     if (this.matchMode === 'coop' && this.world.relaysEnabled) this.addFeed('SHIELD RELAYS CUT REACTOR DAMAGE TO 35% — DESTROY THEM FIRST', 'info');
+    if (this.world.modifier && this.world.modifier !== 'none') this.addFeed(`MODIFIER — ${MODIFIERS[this.world.modifier]?.short || String(this.world.modifier).toUpperCase()}`, 'warn');
+    if (this.world.mode === 'coop' && this.world.wingmen > 0) this.addFeed(`${this.world.wingmen} WINGMAN DRONE${this.world.wingmen === 1 ? '' : 'S'} LAUNCHED — THEY HUNT ROBOTS FOR YOU`, 'good');
   }
 
   joinInProgress(info) {
@@ -950,7 +956,7 @@ export class Game {
     rec.targetQuat.set(+p[3] || 0, +p[4] || 0, +p[5] || 0, Number.isFinite(+p[6]) ? +p[6] : 1);
     if (rec.targetQuat.lengthSq() < 1e-6) rec.targetQuat.identity(); else rec.targetQuat.normalize();
     rec.vel.set(+p[7] || 0, +p[8] || 0, +p[9] || 0);
-    rec.shield = clamp(+p[10] || 0, 0, 100);
+    rec.shield = clamp(+p[10] || 0, 0, this.maxShield());
     rec.energy = clamp(+p[11] || 0, 0, 100);
     rec.boost = clamp(+p[12] || 0, 0, 100);
     rec.alive = +p[13] ? 1 : 0;
@@ -1139,7 +1145,11 @@ export class Game {
     const data = {
       t: 'sync', i: this.pid, j: this.joinOrder, to: toPid, m: this.matchId,
       el: Math.round(this.elapsed * 10) / 10, b: this.hostSim.fullSnapshot(), g: this.hostSim.meta(), sc, pk, p: players, tm,
-      mapId: this.world?.mapId, rules: this.world ? { killLimit: this.world.killLimit, roundMinutes: this.world.roundMinutes, botCount: this.world.botCount, relays: this.world.relaysEnabled } : null,
+      mapId: this.world?.mapId, rules: this.world ? {
+        killLimit: this.world.killLimit, roundMinutes: this.world.roundMinutes, relays: this.world.relaysEnabled,
+        botCount: this.world.mode === 'coop' ? (this.world.wingmen || 0) : this.world.botCount,
+        crew: this.world.crewScale?.crew || 1, modifier: this.world.modifier || 'none',
+      } : null,
     };
     this.transport?.broadcast('sync', data);
   }
@@ -1316,7 +1326,7 @@ export class Game {
         online: true, joined: false, offlineAt: 0, rejoinedAt: 0, lastRecv: 0, metaAt: 0,
         pos: new THREE.Vector3(), targetPos: new THREE.Vector3(), vel: new THREE.Vector3(),
         quat: new THREE.Quaternion(), targetQuat: new THREE.Quaternion(),
-        shield: 100, energy: 100, boost: 100, alive: 1, flags: 0, shipShield: 100,
+        shield: this.maxShield(), energy: 100, boost: 100, alive: 1, flags: 0, shipShield: this.maxShield(),
         hasRender: false, ship: null, shipColor: '', label: null, labelBar: null, labelName: null,
         identity: resolveSelection(info.identity || {}, MAX_LEVEL), bot: !!info.bot,
         botAi: null, respawnAt: 0,
@@ -1512,12 +1522,12 @@ export class Game {
     const spawn = { p: [this.deathPos.x, this.deathPos.y, this.deathPos.z], q: [this.deathQuat.x, this.deathQuat.y, this.deathQuat.z, this.deathQuat.w] };
     const invuln = now + 2600;
     this.resetMe(spawn, invuln, true);
-    this.me.shield = 65; this.me.energy = Math.max(this.me.energy, 70); this.me.invulnUntil = invuln;
+    this.me.shield = Math.min(this.maxShield(), 65); this.me.energy = Math.max(this.me.energy, 70); this.me.invulnUntil = invuln;
     this.me.respawnAt = 0;
     this.extracted = false;
     this.setVisible('respawn-overlay', false);
     this.spawnSparkBurst(this.me.p, '#7dff7a', 18, 5);
-    this.addToast('SHIP REVIVED — SHIELDS AT 65', 'good');
+    this.addToast(`SHIP REVIVED — SHIELDS AT ${Math.round(this.me.shield)}`, 'good');
     this.addFeed(`${reviverPid && reviverPid !== this.pid ? this.nameOf(reviverPid) : 'AN ALLY'} REVIVED ${this.name}`, 'good');
     this.audio.escape();
     this.netAcc = NET_TICK;
@@ -1809,9 +1819,8 @@ export class Game {
     if (b) { b.alive = false; b.hp = 0; }
     const h = this.botRender[botId];
     if (h) { h.group.visible = false; }
-    const sc = this.ensureScore(byPid);
-    sc.score += score;
     const bt = BOT_TYPES[kind] || { name: 'Robot', color: 0xff8a4d };
+    if (byPid !== 'ally') this.ensureScore(byPid).score += score;
     const dist = this.me ? this.me.p.distanceTo(_v1.set(pos[0], pos[1], pos[2])) : 50;
     this.effects.explosion(pos, 1.9, bt.color, this.camera);
     this.audio.explosion(1.7, dist);
@@ -1955,6 +1964,7 @@ export class Game {
       duration: Math.max(0, Math.round(this.elapsed)), score: Math.max(0, Math.round(selfScore.score)),
       killLimit: this.world?.killLimit || 0,
       objective: this.world?.objective || 'core', boss: !!this.world?.bossEnabled, hazards: !!this.world?.hazardsEnabled,
+      modifier: this.world?.modifier || 'none',
       players,
     };
   }
@@ -1979,6 +1989,7 @@ export class Game {
 
   nameOf(pid) {
     if (pid === this.pid) return this.name;
+    if (pid === 'ally') return 'WINGMAN';
     return this.players.get(pid)?.name || (pid ? 'PILOT' : 'MINE');
   }
 
@@ -2079,7 +2090,7 @@ export class Game {
       p: new THREE.Vector3(spawn.p[0], spawn.p[1], spawn.p[2]),
       q: new THREE.Quaternion(spawn.q[0], spawn.q[1], spawn.q[2], spawn.q[3]).normalize(),
       v: new THREE.Vector3(),
-      shield: SHIP_MAX_SHIELD, energy: SHIP_MAX_ENERGY, boost: SHIP_MAX_BOOST,
+      shield: this.maxShield(), energy: SHIP_MAX_ENERGY, boost: SHIP_MAX_BOOST,
       alive: true, flags: 0, invulnUntil: now + 2600, lastDamageAt: -99999,
       weapon: clamp(startPrimary, 0, 2), secondary: clamp(startSec, 0, 1),
       ammo: [8, 3], flares: FLARE.max, flareCharge: 0,
@@ -2168,7 +2179,7 @@ export class Game {
       for (const h of this.botRender) {
         if (!h) continue;
         const b = this.hostSim?.bots[h.id];
-        if (!b || !b.alive) continue;
+        if (!b || !b.alive || b.ally) continue;
         _v2.copy(h.pos).sub(origin);
         const d = _v2.length();
         if (d > 150) continue;
@@ -2296,7 +2307,8 @@ export class Game {
       const dx = p.pos[0] - this.me.p.x, dy = p.pos[1] - this.me.p.y, dz = p.pos[2] - this.me.p.z;
       if (dx * dx + dy * dy + dz * dz > 12.5) continue;
       let apply = false, label = '', color = 0xffe066;
-      if (p.type === 'shield' && this.me.shield < 99.5) { this.me.shield = Math.min(100, this.me.shield + 45); apply = true; label = 'SHIELD +45'; color = 0x58f0d5; }
+      const shieldCap = this.maxShield();
+      if (p.type === 'shield' && this.me.shield < shieldCap - 0.5) { this.me.shield = Math.min(shieldCap, this.me.shield + 45); apply = true; label = 'SHIELD +45'; color = 0x58f0d5; }
       else if (p.type === 'energy' && this.me.energy < 98) { this.me.energy = 100; apply = true; label = 'ENERGY RESTORED'; color = 0xffe066; }
       else if (p.type === 'ammo' && (this.me.ammo[0] < 12 || this.me.ammo[1] < 6)) { this.addAmmo(3, 1); apply = true; label = 'ORDNANCE +3 / +1'; color = 0xff9a4d; }
       else if (p.type === 'quad') {
@@ -2305,8 +2317,8 @@ export class Game {
       } else if (p.type === 'haste') {
         this.buffs.hasteUntil = now + POWERUP_TYPES.haste.duration; apply = true;
         label = 'AFTERBURNER — FLIGHT SPEED UP FOR 14s'; color = POWERUP_TYPES.haste.hex;
-      } else if (p.type === 'repair' && (this.me.shield < 99.5 || this.me.energy < 98 || this.me.ammo[0] < 12 || this.me.ammo[1] < 6)) {
-        this.me.shield = 100; this.me.energy = 100; this.addAmmo(4, 2); apply = true;
+      } else if (p.type === 'repair' && (this.me.shield < shieldCap - 0.5 || this.me.energy < 98 || this.me.ammo[0] < 12 || this.me.ammo[1] < 6)) {
+        this.me.shield = shieldCap; this.me.energy = 100; this.addAmmo(4, 2); apply = true;
         label = 'REPAIR KIT — FULL RESTORE'; color = POWERUP_TYPES.repair.hex;
       }
       if (!apply) continue;
@@ -2373,7 +2385,7 @@ export class Game {
     if (key[0] === 'b') {
       const id = parseInt(key.slice(1), 10);
       const h = this.botRender[id]; const b = this.hostSim?.bots[id];
-      return h && b && b.alive ? h.pos : null;
+      return h && b && b.alive && !b.ally ? h.pos : null;
     }
     if (key[0] === 'p') {
       const pid = key.slice(1);
@@ -2453,7 +2465,7 @@ export class Game {
     for (const h of this.botRender) {
       if (!h) continue;
       const b = this.hostSim?.bots[h.id];
-      if (!b || !b.alive) continue;
+      if (!b || !b.alive || b.ally) continue;
       const rr = b.radius + s.radius;
       if (segmentDistanceSq(pA, pB, [h.pos.x, h.pos.y, h.pos.z]) <= rr * rr) {
         this.impactLocalShot(s, pos, 'bot', h.id, now);
@@ -2521,7 +2533,7 @@ export class Game {
         for (const other of this.botRender) {
           if (!other || other.id === directId) continue;
           const ob = this.hostSim?.bots[other.id];
-          if (!ob || !ob.alive) continue;
+          if (!ob || !ob.alive || ob.ally) continue;
           const dx = other.pos.x - pos.x, dy = other.pos.y - pos.y, dz = other.pos.z - pos.z;
           const rr = s.splash + ob.radius;
           if (dx * dx + dy * dy + dz * dz <= rr * rr) {
@@ -2570,6 +2582,7 @@ export class Game {
 
   dealBotDamage(botId, dmg, pos, w, direct) {
     if (!this.matchActive || this.ended) return;
+    if (this.hostSim?.bots[botId]?.ally) return;
     const amount = Math.max(0.1, Math.round(dmg * 10) / 10);
     if (this.isHost && this.hostSim) {
       const events = this.hostSim.applyHit(botId, amount, this.pid, performance.now());
@@ -2710,7 +2723,7 @@ export class Game {
       h.group.quaternion.copy(h.quat);
       const frac = clamp(b.hp / Math.max(1, b.maxHp), 0, 1);
       if (Math.abs(frac - h.lastFrac) > 0.002) { h.lastFrac = frac; h.bar.set(frac); }
-      const baseScale = h.boss ? 1.85 : 1;
+      const baseScale = h.boss ? 1.85 : h.ally ? 0.82 : 1;
       if (h.flash > 0) {
         h.flash = Math.max(0, h.flash - dt * 5);
         h.group.scale.setScalar(baseScale * (1 + h.flash * 0.09));
@@ -3250,6 +3263,8 @@ export class Game {
     this.screenMode = 'match';
     this.offline = true;
     const pilotBots = mode === 'coop' ? 0 : clamp(Math.floor(Number(opts.bots ?? 3) || 0), 0, 6);
+    const wingmen = mode === 'coop' ? clamp(Math.floor(Number(opts.wingmen) || 0), 0, MAX_WINGMEN) : 0;
+    const modifier = normalizeModifier(opts.modifier, mode);
     const rules = {
       relays: opts.relays !== false,
       objective: mode === 'coop' && OBJECTIVE_IDS.includes(opts.objective) ? opts.objective : 'core',
@@ -3257,7 +3272,9 @@ export class Game {
       hazards: opts.hazards !== false,
       killLimit: Math.floor(Number(opts.killLimit) || KILL_LIMIT),
       roundMinutes: Math.floor(Number(opts.roundMinutes === undefined ? 6 : opts.roundMinutes) || 0),
-      botCount: 0,
+      botCount: mode === 'coop' ? wingmen : 0,
+      crew: mode === 'coop' ? 1 + wingmen : 1,
+      modifier,
     };
     const world = createWorld(this.worldSeed, mode, difficulty, { mapId, rules });
     this.setupWorldVisuals(world, { hero: false });
@@ -3280,8 +3297,12 @@ export class Game {
     if (pilotBots) this.spawnOfflineBots(pilotBots, mode, this.team);
     const modeLabel = mode === 'coop' ? 'MINE RUN' : mode === 'team' ? 'TEAM ANARCHY' : 'ANARCHY';
     const sub = mode === 'coop' ? `${String(world.mapName || '').toUpperCase()} // OFFLINE SOLO` : `OFFLINE VS ${pilotBots} PILOT BOT${pilotBots === 1 ? '' : 'S'}`;
-    this.showBanner(`SOLO // ${modeLabel}`, sub, 3.0);
+    const bannerTitle = opts.bannerTitle ? String(opts.bannerTitle) : `SOLO // ${modeLabel}`;
+    const bannerSub = opts.bannerSub ? String(opts.bannerSub) : sub;
+    this.showBanner(bannerTitle, bannerSub, 3.0);
     this.addFeed(mode === 'coop' ? 'OFFLINE SORTIE — PROGRESS IS SAVED ON THIS DEVICE' : `OFFLINE ${modeLabel} — FIRST TO ${world.killLimit} KILLS`, 'info');
+    if (world.modifier !== 'none') this.addFeed(`MODIFIER — ${MODIFIERS[world.modifier]?.short || world.modifier.toUpperCase()}`, 'warn');
+    if (wingmen > 0) this.addFeed(`${wingmen} WINGMAN DRONE${wingmen === 1 ? '' : 'S'} LAUNCHED — THEY HUNT ROBOTS FOR YOU`, 'good');
     if (mode === 'coop' && world.objective === 'blackbox') this.addFeed('RECOVER THE BLACK BOX BEFORE ATTACKING THE REACTOR', 'info');
     if (mode === 'coop' && world.objective === 'drill') this.addFeed('GUARD THE MINING DRILL UNTIL IT CORES THE REACTOR', 'info');
     if (mode === 'coop' && world.bossEnabled) this.addFeed('CORE WARDEN PRIME GUARDS THE REACTOR — THREE PHASES', 'danger');
@@ -3306,7 +3327,7 @@ export class Game {
       const pl = this.ensurePlayer(pid, { joinOrder: 99, name: this.botNames[i % this.botNames.length], color: PLAYER_COLORS[(i + 1) % PLAYER_COLORS.length], team, identity, bot: true });
       if (!pl) continue;
       pl.joined = true; pl.online = true; pl.lastRecv = now; pl.metaAt = now;
-      pl.alive = 1; pl.shield = 100; pl.energy = 100; pl.boost = 100; pl.flags = 0; pl.hasRender = false;
+      pl.alive = 1; pl.shield = this.maxShield(); pl.energy = 100; pl.boost = 100; pl.flags = 0; pl.hasRender = false;
       pl.pos.set(spawn.p[0], spawn.p[1], spawn.p[2]); pl.targetPos.copy(pl.pos);
       pl.vel.set(0, 0, 0);
       pl.quat.identity(); pl.targetQuat.identity();
@@ -3346,7 +3367,7 @@ export class Game {
               spawn = spawnPointForMatch(this.world, this.matchMode, idx + 1 + k * 3, rec.team);
             }
           }
-          rec.alive = 1; rec.shield = 100; rec.energy = 100; rec.boost = 100; rec.flags = 0;
+          rec.alive = 1; rec.shield = this.maxShield(); rec.energy = 100; rec.boost = 100; rec.flags = 0;
           rec.pos.set(spawn.p[0], spawn.p[1], spawn.p[2]); rec.targetPos.copy(rec.pos); rec.vel.set(0, 0, 0);
           rec.quat.identity(); rec.targetQuat.identity(); rec.hasRender = false;
           ai.respawnAt = 0; ai.fireCd = 1.3; ai.path = []; ai.pathIdx = 0; ai.think = 0;
@@ -3474,7 +3495,7 @@ export class Game {
       if (h.slow) me.v.multiplyScalar(Math.max(0.2, 1 - h.slow * dt));
       if (this.hazardTick <= 0) {
         this.hazardTick = 0.5;
-        this.applyLocalDamage(h.dps * 0.5, null, null, now);
+        this.applyLocalDamage(h.dps * 0.5 * (this.world?.hazardDamageMult || 1), null, null, now);
         if (now > this.nextHazardToastAt) {
           this.nextHazardToastAt = now + 3600;
           this.addToast(`${String(h.name || 'HAZARD').toUpperCase()} — HULL DAMAGE`, 'warn');
@@ -3671,13 +3692,14 @@ export class Game {
     }
     this.updatePingMarkers(now);
 
-    if (dom.shieldFill) dom.shieldFill.style.width = `${clamp(me.shield, 0, 100)}%`;
+    const shieldCap = Math.max(1, this.maxShield());
+    if (dom.shieldFill) dom.shieldFill.style.width = `${clamp((me.shield / shieldCap) * 100, 0, 100)}%`;
     if (dom.energyFill) dom.energyFill.style.width = `${clamp(me.energy, 0, 100)}%`;
     if (dom.boostFill) dom.boostFill.style.width = `${clamp(me.boost, 0, 100)}%`;
     if (dom.shieldValue) dom.shieldValue.textContent = String(Math.round(me.shield));
     if (dom.energyValue) dom.energyValue.textContent = String(Math.round(me.energy));
     if (dom.boostValue) dom.boostValue.textContent = String(Math.round(me.boost));
-    if (dom.shieldFill) dom.shieldFill.classList.toggle('low', me.shield < 30);
+    if (dom.shieldFill) dom.shieldFill.classList.toggle('low', me.shield < shieldCap * 0.3);
 
     const pSpec = WEAPONS[me.weapon];
     const sSpec = WEAPONS[3 + me.secondary];
@@ -3741,7 +3763,8 @@ export class Game {
       const b = this.hostSim.bots[h.id];
       if (!b || !b.alive) continue;
       const bt = BOT_TYPES[h.kind] || { color: 0xff5a45 };
-      add([h.pos.x, h.pos.y, h.pos.z], cssColor(bt.color), 'enemy', h.kind === 'bomber' || h.kind === 'warden');
+      if (b.ally) add([h.pos.x, h.pos.y, h.pos.z], '#42f5e6', 'ally');
+      else add([h.pos.x, h.pos.y, h.pos.z], cssColor(bt.color), 'enemy', h.kind === 'bomber' || h.kind === 'warden');
     }
     if (this.matchMode === 'coop') {
       const rp = this.world.reactorPos, ep = this.world.exitPos;
@@ -3774,7 +3797,7 @@ export class Game {
     const me = this.me;
     const fwd = _v1.set(0, 0, -1).applyQuaternion(me.q);
     const bots = this.world.bots.length ? this.hostSim.bots.map((b, i) => ({
-      alive: b.alive, pos: b.pos, cell: this.world.bots[i]?.cell || this.world.cells[0].id, big: b.kind === 'bomber' || b.kind === 'warden',
+      alive: b.alive, pos: b.pos, cell: this.world.bots[i]?.cell || this.world.cells[0].id, big: b.kind === 'bomber' || b.kind === 'warden', ally: !!this.world.bots[i]?.ally,
     })) : [];
     const players = [];
     for (const pl of this.players.values()) {

@@ -226,7 +226,7 @@ export function drawMap(canvas, data) {
       if (!b.alive) continue;
       const c = cellById[b.cell];
       if (!c || !list.includes(c)) continue;
-      drawDot(b.pos, b.big ? '#ff8a4d' : '#ff4f5e', b.big ? 3.4 : 2.4);
+      drawDot(b.pos, b.ally ? '#42f5e6' : b.big ? '#ff8a4d' : '#ff4f5e', b.ally ? 2.6 : b.big ? 3.4 : 2.4);
     }
     // other players
     if (data.players) for (const p of data.players) {

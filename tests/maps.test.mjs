@@ -34,9 +34,10 @@ function uniqueEdges(cells) {
   return set;
 }
 
-test('map registry lists four layouts', () => {
-  assert.deepEqual(MAP_IDS, ['abyss', 'arena', 'circuit', 'trench']);
+test('map registry lists five layouts', () => {
+  assert.deepEqual(MAP_IDS, ['abyss', 'arena', 'circuit', 'trench', 'spire']);
   assert.equal(getMapDef('trench')?.name, 'Glass Trench');
+  assert.equal(getMapDef('spire')?.name, 'Cinder Spire');
   assert.equal(getMapDef('missing'), null);
 });
 
@@ -174,8 +175,8 @@ for (const mapId of MAP_IDS) {
             for (const b of world.bots) {
               const cell = world.cellById[b.cell];
               assert.ok(cell, `${mapId}: robot in unknown cell ${b.cell}`);
-              // The Glass Trench spawns are verified strictly. Older maps keep their shipped offsets.
-              if (mapId === 'trench') assert.ok(inside(cell, b.home, BOT_MARGIN), `${mapId}: robot ${b.kind} home ${b.home} too close to ${b.cell} wall`);
+              // The Glass Trench and Cinder Spire spawns are verified strictly. Older maps keep their shipped offsets.
+              if (mapId === 'trench' || mapId === 'spire') assert.ok(inside(cell, b.home, BOT_MARGIN), `${mapId}: robot ${b.kind} home ${b.home} too close to ${b.cell} wall`);
               const rd = Math.hypot(b.home[0] - map.reactorPos[0], b.home[1] - map.reactorPos[1], b.home[2] - map.reactorPos[2]);
               assert.ok(rd > 8, `${mapId}: robot ${b.kind} spawns inside the reactor housing`);
               if (difficulty === 'cadet' && !b.boss) assert.ok(!b.optional && BOT_TYPES[b.kind].optional === false, `${mapId}: only optional robots must not spawn on cadet`);
@@ -254,4 +255,29 @@ test('Glass Trench is a six-room loop with its own identity', () => {
   assert.equal(Object.keys(hub.portals).length, 3);
   assert.ok(map.arenaSpawns.length >= 20);
   assert.ok(map.pickups.length >= 10);
+});
+
+test('Cinder Spire is an eight-room loop with its own identity', () => {
+  const map = getMapDef('spire');
+  assert.equal(map.name, 'Cinder Spire');
+  assert.equal(map.cells.length, 8);
+  assert.deepEqual(map.cells.map((c) => c.kind).sort(), ['ante', 'gallery', 'hall', 'reactor', 'start', 'tunnel', 'vault', 'workshop']);
+  const edges = uniqueEdges(map.cells);
+  assert.ok(edges.size >= map.cells.length, 'needs at least one loop');
+  assert.equal(edges.size, 8);
+  assert.ok(edges.has('hall|works') && edges.has('glass|vault'), 'the hall joins the workshop wing and the vault joins the gallery');
+  assert.ok(edges.has('bay|run') && edges.has('ante|glass') && edges.has('ante|reactor'));
+  const nav = buildNav(map.cells);
+  assert.equal(Object.keys(nav.cellMap.hall.portals).length, 3);
+  assert.equal(Object.keys(nav.cellMap.glass.portals).length, 3);
+  assert.equal(map.reactorCell, 'reactor');
+  assert.equal(map.exitCell, 'bay');
+  assert.ok(map.arenaSpawns.length >= 20);
+  assert.ok(map.teamSpawns.length >= 8);
+  assert.ok(map.pickups.length >= 10);
+  const world = createWorld(99, 'coop', 'pilot', { mapId: 'spire', rules: { objective: 'core', boss: true, hazards: true } });
+  assert.equal(world.mapId, 'spire');
+  assert.equal(world.mapName, 'Cinder Spire');
+  assert.equal(world.cells.length, 8);
+  assert.equal(world.bots.filter((b) => b.boss).length, 1);
 });

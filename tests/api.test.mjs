@@ -2,8 +2,9 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import worker, {
-  MAP_IDS, cleanMap, cleanBots, cleanFillBots, effectiveBotCount, roomBotCount, RATE_LIMITS, rateCutoff, rateExceeded,
+  MAP_IDS, cleanMap, cleanBots, cleanCoopBots, cleanModifier, cleanFillBots, effectiveBotCount, roomBotCount, RATE_LIMITS, rateCutoff, rateExceeded,
   offlineImportXp, REPORT_STATUSES, cleanReportStatus, escapeHtml, isAdminUser, adminReportsHtml,
+  SUSPEND_HOURS, METRIC_EVENTS, METRIC_LABELS, clampAwardStats, clampInt,
 } from '../src/worker.js';
 import { runXp } from '../src/shared/features.js';
 
@@ -63,11 +64,13 @@ test('new map id trench is accepted for every mode and bad ids still fall back',
   assert.equal(cleanMap('', 'team'), 'arena');
 });
 
-test('cleanFillBots forces zero for coop and accepts truthy flags for PvP modes', () => {
-  assert.equal(cleanFillBots(true, 'coop'), 0);
+test('cleanFillBots accepts truthy flags for every mode including coop', () => {
+  assert.equal(cleanFillBots(true, 'coop'), 1);
   assert.equal(cleanFillBots(true, 'anarchy'), 1);
   assert.equal(cleanFillBots('on', 'team'), 1);
   assert.equal(cleanFillBots('1', 'anarchy'), 1);
+  assert.equal(cleanFillBots('true', 'coop'), 1);
+  assert.equal(cleanFillBots(false, 'coop'), 0);
   assert.equal(cleanFillBots(false, 'anarchy'), 0);
   assert.equal(cleanFillBots(undefined, 'anarchy'), 0);
   assert.equal(cleanFillBots('bogus', 'team'), 0);
@@ -84,8 +87,22 @@ test('effectiveBotCount uses the stored count unless fill_bots fills empty pilot
   assert.equal(effectiveBotCount(fill, 12), 0);
   assert.equal(effectiveBotCount({ ...fill, max_players: 4 }, 0), 4);
   assert.equal(effectiveBotCount({ mode: 'team', bot_count: 1, fill_bots: 1, max_players: 6 }, 2), 4);
-  assert.equal(effectiveBotCount({ mode: 'coop', bot_count: 0, fill_bots: 1, max_players: 8 }, 1), 0, 'coop never gets fill bots');
+
+  // Co-op bots are wingman drones (0..4) and fill empty pilot slots up to that cap.
+  const coop = { mode: 'coop', bot_count: 2, fill_bots: 0, max_players: 8 };
+  assert.equal(effectiveBotCount(coop, 1), 2);
+  assert.equal(effectiveBotCount({ ...coop, bot_count: 99 }, 1), 4, 'capped at MAX_WINGMEN');
+  const coopFill = { mode: 'coop', bot_count: 0, fill_bots: 1, max_players: 8 };
+  assert.equal(effectiveBotCount(coopFill, 1), 4, 'coop fill is capped at four wingmen');
+  assert.equal(effectiveBotCount(coopFill, 5), 3);
+  assert.equal(effectiveBotCount(coopFill, 8), 0);
+  assert.equal(effectiveBotCount(coopFill, 12), 0);
+  assert.equal(effectiveBotCount({ ...coopFill, max_players: 4 }, 0), 4);
   assert.equal(cleanBots(77), 6);
+  assert.equal(cleanCoopBots(77), 4);
+  assert.equal(cleanCoopBots(2), 2);
+  assert.equal(cleanCoopBots(-3), 0);
+  assert.equal(cleanCoopBots('bogus'), 0);
 });
 
 test('roomBotCount reports the launched count for live fill-bots matches', () => {
@@ -94,7 +111,10 @@ test('roomBotCount reports the launched count for live fill-bots matches', () =>
   assert.equal(roomBotCount({ ...live, mode: 'team', launch_bots: 2 }), 2);
   assert.equal(roomBotCount({ ...live, launch_bots: 0 }), 0, 'a full crew gets zero bots');
   assert.equal(roomBotCount({ ...live, status: 'lobby' }), 0, 'stored count is used outside a live match');
-  assert.equal(roomBotCount({ ...live, mode: 'coop', bot_count: 0 }), 0);
+  assert.equal(roomBotCount({ ...live, mode: 'coop', bot_count: 0 }), 3, 'coop fill reports the launched wingmen');
+  assert.equal(roomBotCount({ ...live, mode: 'coop', launch_bots: 7 }), 4, 'coop launch count is clamped to MAX_WINGMEN');
+  assert.equal(roomBotCount({ status: 'playing', mode: 'coop', fill_bots: 0, bot_count: 3, launch_bots: 0 }), 3);
+  assert.equal(roomBotCount({ status: 'playing', mode: 'coop', fill_bots: 0, bot_count: 9, launch_bots: 0 }), 4);
   assert.equal(roomBotCount({ status: 'playing', mode: 'anarchy', fill_bots: 0, bot_count: 4, launch_bots: 4 }), 4);
   assert.equal(roomBotCount(null), 0);
 
@@ -105,7 +125,7 @@ test('roomBotCount reports the launched count for live fill-bots matches', () =>
 });
 
 test('rate limit table and boundary checks', () => {
-  assert.deepEqual(Object.keys(RATE_LIMITS).sort(), ['friend_request', 'invite', 'report', 'room_create', 'room_join']);
+  assert.deepEqual(Object.keys(RATE_LIMITS).sort(), ['friend_request', 'invite', 'metric', 'queue_join', 'report', 'room_create', 'room_join']);
   for (const conf of Object.values(RATE_LIMITS)) assert.ok(conf.limit > 0 && conf.windowMs > 0);
   assert.equal(RATE_LIMITS.room_create.limit, 10);
   assert.equal(RATE_LIMITS.room_create.windowMs, 10 * 60 * 1000);
@@ -114,6 +134,10 @@ test('rate limit table and boundary checks', () => {
   assert.equal(RATE_LIMITS.friend_request.limit, 20);
   assert.equal(RATE_LIMITS.invite.limit, 20);
   assert.equal(RATE_LIMITS.report.limit, 20);
+  assert.equal(RATE_LIMITS.queue_join.limit, 60);
+  assert.equal(RATE_LIMITS.queue_join.windowMs, 10 * 60 * 1000);
+  assert.equal(RATE_LIMITS.metric.limit, 120);
+  assert.equal(RATE_LIMITS.metric.windowMs, 60 * 60 * 1000);
   const now = 1_000_000_000;
   assert.equal(rateCutoff('room_create', now), now - 600_000);
   assert.equal(rateCutoff('invite', now), now - 3_600_000);
@@ -348,4 +372,102 @@ test('health route still answers without auth', async () => {
   assert.equal(res.status, 200);
   assert.match(res.headers.get('Content-Type'), /application\/json/);
   assert.deepEqual(await res.json(), { ok: true });
+});
+
+test('new map id spire is accepted for every mode and bad ids still fall back', () => {
+  assert.ok(MAP_IDS.has('spire'));
+  for (const mode of ['coop', 'anarchy', 'team']) assert.equal(cleanMap('spire', mode), 'spire');
+  assert.equal(cleanMap('nope', 'coop'), 'abyss');
+  assert.equal(cleanMap('nope', 'team'), 'arena');
+});
+
+test('cleanModifier normalizes values and drops meltdown outside Mine Run', () => {
+  assert.equal(cleanModifier('none', 'coop'), 'none');
+  assert.equal(cleanModifier('hazard', 'coop'), 'hazard');
+  assert.equal(cleanModifier('shield', 'anarchy'), 'shield');
+  assert.equal(cleanModifier('hazard', 'team'), 'hazard');
+  assert.equal(cleanModifier('meltdown', 'coop'), 'meltdown');
+  assert.equal(cleanModifier('meltdown', 'anarchy'), 'none');
+  assert.equal(cleanModifier('meltdown', 'team'), 'none');
+  assert.equal(cleanModifier(undefined, 'coop'), 'none');
+  assert.equal(cleanModifier('bogus', 'coop'), 'none');
+  assert.equal(cleanModifier('HAZARD', 'coop'), 'none', 'matching is exact');
+  assert.equal(cleanModifier('meltdown'), 'meltdown', 'defaults to coop');
+});
+
+test('suspend durations, metric allowlist and labels are exported', () => {
+  assert.deepEqual(SUSPEND_HOURS, [0, 1, 24, 168, 720]);
+  assert.ok(METRIC_EVENTS instanceof Set);
+  assert.deepEqual([...METRIC_EVENTS].sort(), ['install_click', 'offline_finish', 'offline_launch', 'tutorial_done']);
+  assert.equal(METRIC_EVENTS.has('active_pilots'), false, 'server-only counters cannot be posted by clients');
+  for (const name of ['active_pilots', 'rooms_created', 'rooms_started', 'rooms_finished', 'queue_joined', 'daily_started', 'daily_finished', 'reports_sent', 'offline_imported', 'offline_launch', 'offline_finish', 'install_click', 'tutorial_done']) {
+    assert.ok(typeof METRIC_LABELS[name] === 'string' && METRIC_LABELS[name].length > 2, `label for ${name}`);
+  }
+});
+
+test('clampInt and clampAwardStats keep only sane confirmed stats', () => {
+  assert.equal(clampInt(5.9, 10), 5);
+  assert.equal(clampInt(-3, 10), 0);
+  assert.equal(clampInt('7', 10), 7);
+  assert.equal(clampInt('abc', 10), 0);
+  assert.equal(clampInt(null, 10), 0);
+  assert.equal(clampInt(999, 10), 10);
+
+  const coop = { mode: 'coop' };
+  const reported = { pid: 'p2', team: 0, score: 9000, kills: 6, deaths: 2, escaped: 1 };
+  assert.deepEqual(clampAwardStats(coop, reported, 'complete', '', -1, null), { pid: 'p2', team: 0, score: 9000, kills: 6, deaths: 2, escaped: 1, won: 1 });
+  // A confirmation can only lower the reported numbers; the pilot cannot raise them.
+  const lowered = clampAwardStats(coop, reported, 'complete', '', -1, { score: 3000, kills: 99, deaths: 1, escaped: 1 });
+  assert.deepEqual(lowered, { pid: 'p2', team: 0, score: 3000, kills: 6, deaths: 1, escaped: 1, won: 1 });
+  const denied = clampAwardStats(coop, reported, 'complete', '', -1, { score: 4000, kills: 6, deaths: 2, escaped: 0 });
+  assert.equal(denied.escaped, 0);
+  assert.equal(denied.won, 0, 'no escape means no coop win');
+  const failed = clampAwardStats(coop, reported, 'failed', '', -1, null);
+  assert.equal(failed.won, 0, 'a failed run is never a win');
+  const garbage = clampAwardStats(coop, { score: -10, kills: -2, deaths: 'x', escaped: 0 }, 'complete', '', -1, { score: -5, kills: -1, deaths: -1, escaped: 1 });
+  assert.deepEqual(garbage, { pid: '', team: 0, score: 0, kills: 0, deaths: 0, escaped: 0, won: 0 });
+
+  const teamRoom = { mode: 'team' };
+  const teamRow = clampAwardStats(teamRoom, { pid: 'p3', team: 1, score: 100, kills: 1, deaths: 3, escaped: 0 }, 'anarchy', 'team:1', 1, null);
+  assert.equal(teamRow.won, 1);
+  assert.equal(clampAwardStats(teamRoom, { pid: 'p3', team: 0, score: 100, kills: 1, deaths: 3 }, 'anarchy', 'team:1', 1, null).won, 0);
+  const anarchyRoom = { mode: 'anarchy' };
+  assert.equal(clampAwardStats(anarchyRoom, { pid: 'p1', score: 100, kills: 1, deaths: 2 }, 'anarchy', 'p1', -1, null).won, 1);
+  assert.equal(clampAwardStats(anarchyRoom, { pid: 'p2', score: 100, kills: 1, deaths: 2 }, 'anarchy', 'p1', -1, null).won, 0);
+});
+
+test('adminReportsHtml shows target account, suspend forms, suspended accounts and play counts', () => {
+  const html = adminReportsHtml({
+    status: '', admin: 'dev:alice<', counts: {},
+    reports: [{ id: 9, reporter_sub: 'dev:alice', target_name: 'Bob<', target_sub: 'dev:bob', target_account_name: 'Bobby', target_suspended_until: Date.UTC(2026, 11, 24, 12, 0), reason: 'cheat', room_code: 'ABCD', match_id: 3, status: 'new', created_at: 1700000000000, reviewed_by: null }],
+    suspensions: [{ sub: 'dev:<bob>', name: 'B<ob', suspended_until: Date.UTC(2026, 11, 24, 12, 0), suspend_reason: 'abuse<i>' }],
+    days: ['2026-12-22', '2026-12-23'],
+    metrics: [{ name: 'active_pilots', day: '2026-12-23', count: 4 }, { name: 'rooms_started', day: '2026-12-22', count: 2 }],
+  });
+  assert.ok(!html.includes('<script>'));
+  assert.ok(html.includes('action="/admin/users/dev%3Abob/suspend"'), 'encoded sub in suspend form');
+  for (const v of ['24', '168', '720', '1', '0']) assert.ok(html.includes(`<option value="${v}">`), `hours option ${v}`);
+  assert.ok(html.includes('Lift suspension'));
+  assert.ok(html.includes('Bobby'));
+  assert.ok(html.includes('ABCD #3'));
+  assert.ok(html.includes('SUSPENDED ACCOUNTS'));
+  assert.ok(html.includes('&lt;bob&gt;'), 'suspended sub is escaped');
+  assert.ok(html.includes('abuse&lt;i&gt;'), 'suspend reason is escaped');
+  assert.ok(html.includes('PLAY COUNTS — LAST 7 DAYS'));
+  assert.ok(html.includes('Signed-in pilots'));
+  assert.ok(html.includes('Rooms started'));
+  assert.ok(html.includes('>12-22<') && html.includes('>12-23<'), 'day columns');
+  assert.ok(html.includes('<td>4</td>') && html.includes('<td>2</td>'), 'counts per metric');
+  const plain = adminReportsHtml({ reports: [{ id: 1, reporter_sub: 'a', target_name: 'Old', reason: 'other', room_code: '', match_id: 0, status: 'new', created_at: 0 }], counts: {} });
+  assert.ok(plain.includes('Account not linked'), 'legacy rows without target_sub are tolerated');
+  assert.ok(!plain.includes('/suspend"'), 'no suspend form without a linked account');
+  assert.ok(!plain.includes('SUSPENDED ACCOUNTS'));
+  assert.ok(!plain.includes('PLAY COUNTS'));
+});
+
+test('adminReportsHtml shows zero counters for silent metrics when a day exists', () => {
+  const html = adminReportsHtml({ reports: [], counts: {}, days: ['2026-12-23'], metrics: [] });
+  assert.ok(html.includes('PLAY COUNTS — LAST 7 DAYS'));
+  assert.ok(html.includes('Signed-in pilots'));
+  assert.ok(html.includes('<td>0</td>'));
 });

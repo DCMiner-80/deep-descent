@@ -9,12 +9,12 @@ import '@fontsource/rajdhani/700.css';
 import './styles.css';
 import { Game } from '../game/game.js';
 import { api, RoomSocket } from '../game/net.js';
-import { MODES, DIFFICULTIES, PLAYER_COLORS, KILL_LIMIT, cleanCallsign, cleanRoomName, TEAM_COLORS, TEAM_NAMES, TEAM_SHORT } from '../shared/config.js';
+import { MODES, DIFFICULTIES, PLAYER_COLORS, KILL_LIMIT, MODIFIERS, MAX_WINGMEN, cleanCallsign, cleanRoomName, TEAM_COLORS, TEAM_NAMES, TEAM_SHORT } from '../shared/config.js';
 import { getMapDef } from '../game/level.js';
 import {
   SHIP_CLASSES, LOADOUTS, COSMETICS, COSMETIC_KINDS, resolveSelection, cleanChat, KEY_ACTIONS, DEFAULT_KEYBINDS,
   keyLabel, normalizeFriendCode, getChallenges, challengeProgress, OBJECTIVES, PALETTES, runXp, newUnlocks,
-  levelFromXp, xpProgress, isKeyCode, pickOpenRoom, offlineImportRuns,
+  levelFromXp, xpProgress, isKeyCode, offlineImportRuns,
 } from '../shared/features.js';
 import { Tutorial, tutorialDone, advancedTutorialDone } from './tutorial.js';
 import { TouchControls, isTouchDevice } from './touch.js';
@@ -32,8 +32,10 @@ const state = {
   pauseOpen: false, inGameChat: false, finishSent: new Set(), homeTimer: null, pingTimer: null,
   busy: false, returnRoom: '', homeLoading: false, lastRoomRefresh: 0, ignoreLockFailureUntil: 0,
   practice: false, offline: false, team: 0, records: null,
-  identity: resolveSelection({}), profile: null, offlineProfile: null, recordFilter: { map: '', mode: '' },
+  identity: resolveSelection({}), profile: null, offlineProfile: null, recordFilter: { map: '', mode: '', season: '' },
   social: null, challenges: null, muted: new Set(), rebindAction: null, invited: new Set(),
+  daily: null, dailyInfo: null, dailyTimer: null, queue: { active: false, timer: null },
+  blocked: new Set(), confirmSent: new Set(), recordOpen: false,
 };
 
 const modeName = (mode) => (MODES[mode] || MODES.coop).name;
@@ -126,6 +128,27 @@ function toggleMuteName(name) {
   appToast(state.muted.has(key) ? `${name} muted locally.` : `${name} unmuted.`, 'info');
 }
 
+// Account-level blocks: apply on every device and hide blocked pilots' chat.
+function isNameBlocked(name) { return state.blocked.has(String(name || '').toLowerCase()); }
+function setBlockedList(list) {
+  const rows = Array.isArray(list) ? list : [];
+  state.blocked = new Set(rows.flatMap((b) => [b?.name, ...(Array.isArray(b?.names) ? b.names : [])]).map((n) => String(n || '').toLowerCase()).filter(Boolean));
+  if (state.social) state.social.blocked = rows;
+}
+function setBlockedFromSocial(data) { setBlockedList(data?.blocked || []); }
+function applyBlockedResponse(res) { if (Array.isArray(res?.blocked)) setBlockedList(res.blocked); }
+async function blockPilot(payload, name) {
+  try {
+    const res = await api.blockPilot(payload);
+    applyBlockedResponse(res);
+    appToast(`Blocked ${name || 'pilot'}. Their chat is hidden and they cannot join your room.`, 'warn');
+    return true;
+  } catch (err) {
+    appToast(err.message || 'Could not block that pilot.', 'error');
+    return false;
+  }
+}
+
 function syncIdentityToGame() {
   if (state.offline && state.offlineProfile) game.setIdentity(resolveSelection(state.offlineProfile.identity, levelFromXp(state.offlineProfile.xp)));
   else if (state.profile) game.setIdentity(resolveSelection(profileSelection(state.profile)));
@@ -202,7 +225,8 @@ function showScreen(name) {
     state.pauseOpen = false; state.inGameChat = false;
     state.touch?.resetInputs?.();
   }
-  if (name === 'home' && state.user) startHomeRefresh(); else stopHomeRefresh();
+  if (name === 'home' && state.user) { startHomeRefresh(); startDailyTimer(); } else { stopHomeRefresh(); stopDailyTimer(); }
+  if (name !== 'home') stopQueuePolling(false);
   state.touch?.setVisible(name === 'game' && game.screenMode === 'match');
 }
 
@@ -229,7 +253,7 @@ const game = new Game($('gl'), {
 window.__deepDescent = game;
 window.__ddApp = state;
 state.tutorial = new Tutorial(game, {
-  onDone: () => { appToast('Flight School complete. Controls unlocked.', 'good'); },
+  onDone: () => { appToast('Flight School complete. Controls unlocked.', 'good'); api.metric('tutorial_done').catch(() => {}); },
 });
 state.touch = new TouchControls(game, {
   onPause: () => { if (state.screen === 'game' && !game.ended && !state.resultsOpen) showPause(); },
@@ -309,7 +333,7 @@ function handleBroadcast(msg) {
   if (event === 'room') { handleServerRoomEvent(data); return; }
   if (event === 'chat') {
     if (!data || data.i === state.pid || own) return;
-    if (isNameMuted(data.n)) return;
+    if (isNameMuted(data.n) || isNameBlocked(data.n)) return;
     const inMatch = state.screen === 'game' && game.screenMode === 'match';
     if (data.ch === 'team') {
       const myTeam = inMatch ? (game.team || 0) : (state.team || 0);
@@ -329,7 +353,7 @@ function handleBroadcast(msg) {
 function addLobbyChat(data) {
   const log = $('lobby-chat-log');
   if (!log || !data) return;
-  if (isNameMuted(data.n)) return;
+  if (isNameMuted(data.n) || isNameBlocked(data.n)) return;
   const empty = log.querySelector('.chat-empty'); if (empty) empty.remove();
   const row = el('div', 'lobby-chat-line');
   const nm = el('span', 'chat-name', `${String(data.n || 'PILOT').slice(0, 16)}:`);
@@ -387,6 +411,15 @@ function stopHomeRefresh() {
   if (state.homeTimer) { clearInterval(state.homeTimer); state.homeTimer = null; }
 }
 
+function startDailyTimer() {
+  if (state.dailyTimer) return;
+  state.dailyTimer = setInterval(() => { if (state.screen === 'home') renderDailyTimer(); }, 1000);
+}
+
+function stopDailyTimer() {
+  if (state.dailyTimer) { clearInterval(state.dailyTimer); state.dailyTimer = null; }
+}
+
 async function refreshHome() {
   if (state.homeLoading) return;
   state.homeLoading = true;
@@ -394,8 +427,9 @@ async function refreshHome() {
   const lbParams = {};
   if (filter.map) lbParams.map = filter.map;
   if (filter.mode) lbParams.mode = filter.mode;
-  const [roomsRes, meRes, lbRes, socialRes, chRes] = await Promise.allSettled([
-    api.listRooms(), api.me(), api.leaderboard(Object.keys(lbParams).length ? lbParams : undefined), api.social(), api.challenges(),
+  if (filter.season) lbParams.season = filter.season;
+  const [roomsRes, meRes, lbRes, socialRes, chRes, dailyRes] = await Promise.allSettled([
+    api.listRooms(), api.me(), api.leaderboard(Object.keys(lbParams).length ? lbParams : undefined), api.social(), api.challenges(), api.daily(),
   ]);
   state.homeLoading = false;
   if (roomsRes.status === 'fulfilled') { state.rooms = roomsRes.value.rooms || []; renderRoomList(); }
@@ -422,6 +456,8 @@ async function refreshHome() {
   }
   if (socialRes.status === 'fulfilled') { state.social = socialRes.value || null; renderSocial(); }
   if (chRes.status === 'fulfilled') { state.challenges = chRes.value || null; renderChallenges(); }
+  if (dailyRes.status === 'fulfilled') { state.dailyInfo = dailyRes.value || null; renderDaily(); }
+  else if (!state.dailyInfo) renderDaily();
   refreshOfflineImport();
 }
 
@@ -439,6 +475,7 @@ function renderProfile() {
 
 function renderSocial() {
   const data = state.social; if (!data) return;
+  setBlockedFromSocial(data);
   const codeBtn = $('friend-code-btn');
   if (codeBtn) { codeBtn.textContent = `CODE ${data.friendCode || '------'}`; codeBtn.title = 'Copy your friend code'; }
   const invRoot = $('social-invites');
@@ -495,9 +532,13 @@ function renderSocial() {
         const join = el('button', 'btn btn-secondary btn-sm', 'JOIN'); join.type = 'button'; join.addEventListener('click', () => joinRoom(f.room.code));
         actions.append(join);
       }
+      const blk = el('button', 'icon-btn', 'BLOCK'); blk.type = 'button'; blk.title = `Block ${f.callsign || f.name}`;
+      blk.addEventListener('click', async () => {
+        if (await blockPilot({ sub: f.sub }, f.callsign || f.name)) refreshHome();
+      });
       const rm = el('button', 'icon-btn', '×'); rm.type = 'button'; rm.title = 'Remove friend';
       rm.addEventListener('click', async () => { try { await api.removeFriend(f.sub); appToast(`${f.callsign || f.name} removed.`, 'info'); refreshHome(); } catch (err) { appToast(err.message || 'Could not remove friend.', 'error'); } });
-      actions.append(rm); row.append(dot, info, actions); frRoot.append(row);
+      actions.append(blk, rm); row.append(dot, info, actions); frRoot.append(row);
     }
   }
   const recRoot = $('social-recent');
@@ -510,7 +551,27 @@ function renderSocial() {
       row.append(el('span', 'social-main', r.name || 'Pilot'));
       const add = el('button', 'icon-btn', 'ADD FRIEND'); add.type = 'button';
       add.addEventListener('click', async () => { try { await api.sendFriendRequest({ sub: r.sub }); appToast(`Friend request sent to ${r.name || 'pilot'}.`, 'good'); refreshHome(); } catch (err) { showError(err.message || 'Could not send the request.', 'social-error'); } });
-      row.append(add); recRoot.append(row);
+      const blk = el('button', 'icon-btn', 'BLOCK'); blk.type = 'button'; blk.title = `Block ${r.name || 'pilot'}`;
+      blk.addEventListener('click', async () => { if (await blockPilot({ sub: r.sub }, r.name || 'pilot')) refreshHome(); });
+      row.append(add, blk); recRoot.append(row);
+    }
+  }
+  const blkRoot = $('social-blocked');
+  if (blkRoot) {
+    blkRoot.replaceChildren();
+    const blocked = Array.isArray(data.blocked) ? data.blocked : [];
+    if (blocked.length) {
+      blkRoot.append(el('div', 'social-label', 'BLOCKED PILOTS'));
+      for (const b of blocked.slice(0, 12)) {
+        const row = el('div', 'social-row');
+        row.append(el('span', 'social-main', b.name || 'Pilot'));
+        const un = el('button', 'icon-btn', 'UNBLOCK'); un.type = 'button';
+        un.addEventListener('click', async () => {
+          try { const res = await api.unblockPilot(b.sub); applyBlockedResponse(res); appToast(`${b.name || 'Pilot'} unblocked.`, 'info'); refreshHome(); }
+          catch (err) { appToast(err.message || 'Could not unblock that pilot.', 'error'); }
+        });
+        row.append(un); blkRoot.append(row);
+      }
     }
   }
 }
@@ -536,6 +597,190 @@ function renderChallenges() {
     const ms = Math.max(0, data.dailyResetAt - Date.now());
     reset.textContent = `RESET ${Math.floor(ms / 3600000)}H ${Math.floor((ms % 3600000) / 60000)}M`;
   }
+}
+
+// ---------------------------------------------------------------------------
+// Mine of the Day (same seed and rules for every pilot in a UTC day)
+// ---------------------------------------------------------------------------
+function renderDailyTimer() {
+  const timer = $('daily-timer');
+  if (!timer) return;
+  const endsAt = state.dailyInfo?.endsAt ?? state.dailyInfo?.config?.endsAt;
+  if (!endsAt) { timer.textContent = ''; return; }
+  const s = Math.floor(Math.max(0, endsAt - Date.now()) / 1000);
+  timer.textContent = `ENDS IN ${pad2(Math.floor(s / 3600))}:${pad2(Math.floor((s % 3600) / 60))}:${pad2(s % 60)} UTC`;
+}
+
+function renderDaily() {
+  const data = state.dailyInfo;
+  const rules = $('daily-rules'), me = $('daily-me'), top = $('daily-top'), past = $('daily-past'), btn = $('daily-play-btn');
+  if (!data?.config) {
+    if (rules) rules.textContent = "Today's mine is not available right now.";
+    if (me) me.textContent = '';
+    if (top) top.replaceChildren(el('div', 'record-empty', 'Come back in a moment.'));
+    if (past) past.textContent = '';
+    if (btn) btn.disabled = true;
+    const timer = $('daily-timer'); if (timer) timer.textContent = '';
+    return;
+  }
+  const c = data.config;
+  const mod = MODIFIERS[c.modifier] || MODIFIERS.none;
+  const diff = DIFFICULTIES[c.difficulty] || DIFFICULTIES.pilot;
+  const obj = OBJECTIVES[c.objective] || OBJECTIVES.core;
+  const rulesText = `${mapName(c.mapId)} · ${diff.name} · ${obj.name}${c.modifier && c.modifier !== 'none' ? ` · ${mod.name}` : ''}`;
+  if (rules) rules.textContent = `Same seed, map and rules for every pilot today: ${rulesText}. Solo sortie; best score decides the board.`;
+  if (btn) btn.disabled = !state.user;
+  if (me) {
+    const mine = data.me || {};
+    me.textContent = mine.played
+      ? `Your best today: ${mine.bestScore ?? 0} pts${mine.bestDuration ? ` · ${fmtTime(mine.bestDuration)}` : ''} · ${mine.runs} run${Number(mine.runs) === 1 ? '' : 's'}`
+      : "You have not played today's mine yet.";
+  }
+  if (top) {
+    top.replaceChildren();
+    const list = Array.isArray(data.top) ? data.top : [];
+    if (!list.length) top.append(el('div', 'record-empty', 'No runs yet today. Be the first.'));
+    list.slice(0, 5).forEach((r) => top.append(recordRow(r.rank || 0, `${r.name || 'Pilot'}${r.you ? ' (YOU)' : ''}`, String(r.score ?? 0), `${r.outcome === 'complete' ? 'ESCAPED' : 'MELTDOWN'} · ${fmtTime(r.duration)}`)));
+  }
+  if (past) {
+    const list = Array.isArray(data.past) ? data.past : [];
+    past.textContent = list.length ? `Past winners: ${list.map((p) => `${String(p.dayKey || '').slice(5)} — ${p.name || 'Pilot'} (${p.score ?? 0})`).join(' · ')}` : '';
+  }
+  renderDailyTimer();
+}
+
+async function startDailyRun() {
+  if (state.busy || !state.user) return;
+  state.busy = true;
+  const btn = $('daily-play-btn'); if (btn) btn.disabled = true;
+  try {
+    const res = await api.dailyStart();
+    const c = res?.config;
+    if (!c) throw new Error("Today's mine is not ready.");
+    const callsign = currentCallsign(); setCallsign(callsign);
+    closeResultsOverlay(); hidePause(); closeGameChat(false); state.inGameChat = false; state.results = null;
+    stopPing(); stopQueuePolling(true);
+    if (state.socket) { try { state.socket.close(); } catch { /* ignore */ } state.socket = null; }
+    state.socketStatus = 'idle'; state.presenceMembers = [];
+    state.room = null; state.practice = false; state.offline = false; state.team = 0; state.joinOrder = 0;
+    state.color = PLAYER_COLORS[0];
+    state.daily = { token: res.token, dayKey: res.dayKey, config: c };
+    syncIdentityToGame();
+    showScreen('game');
+    game.configureSession({ code: '', pid: state.pid, name: callsign, color: state.color, joinOrder: 0, team: 0, transport: null });
+    const mod = MODIFIERS[c.modifier] || MODIFIERS.none;
+    game.startOffline({
+      pid: state.pid, name: callsign, color: state.color, mode: 'coop', mapId: c.mapId, difficulty: c.difficulty,
+      seed: c.seed, bots: 0, wingmen: 0, objective: c.objective, boss: c.boss !== false, hazards: c.hazards !== false,
+      relays: c.relays !== false, modifier: c.modifier || 'none', killLimit: 0, roundMinutes: 0,
+      bannerTitle: 'MINE OF THE DAY',
+      bannerSub: `${mapName(c.mapId).toUpperCase()} // ${c.modifier && c.modifier !== 'none' ? mod.short : 'SAME SEED FOR EVERY PILOT'}`,
+    });
+    applyTouchSetting();
+    try { history.replaceState(null, '', location.pathname); } catch { /* ignore */ }
+    setTimeout(tryAutoLock, 140);
+  } catch (err) {
+    showError(err.message || 'Could not start the daily run.', 'app-error');
+  } finally {
+    state.busy = false;
+    if (btn) btn.disabled = false;
+  }
+}
+
+function handleDailyEnd(summary) {
+  const daily = state.daily;
+  if (!daily) return;
+  state.daily = null;
+  state.offline = false;
+  const rows = Array.isArray(summary.players) ? summary.players : [];
+  const meRow = rows.find((p) => p.pid === state.pid) || rows[0] || {};
+  const pending = { ...summary, dailyResult: true, xpGained: undefined, unlocks: [] };
+  state.results = pending; state.resultsOpen = true;
+  showResultsOverlay(pending);
+  api.dailyFinish({
+    token: daily.token, outcome: summary.outcome, callsign: state.callsign || currentCallsign(),
+    score: Math.max(0, Math.round(Number(meRow.score) || 0)),
+    kills: Math.max(0, Math.round(Number(meRow.kills) || 0)),
+    deaths: Math.max(0, Math.round(Number(meRow.deaths) || 0)),
+    duration: Math.max(0, Math.round(Number(summary.duration) || 0)),
+    escaped: !!meRow.escaped,
+  }).then((res) => {
+    if (res?.profile) { state.profile = res.profile; syncIdentityToGame(); renderProfile(); }
+    if (Array.isArray(res?.unlocks) && res.unlocks.length) appToast(`Level up! Unlocked: ${res.unlocks.map((u) => u.name).join(', ')}`, 'good');
+    if (res?.daily) { state.dailyInfo = res.daily; renderDaily(); }
+    if (res?.summary && state.resultsOpen) updateResults({ ...res.summary, xpGained: res.xpGained, unlocks: res.unlocks || [], dailyResult: true });
+  }).catch((err) => {
+    if (err?.code === 'invalid_result') appToast('The server rejected that daily run. Nothing was saved.', 'error');
+    else appToast(err?.message || 'Could not save the daily run.', 'error');
+  });
+}
+
+// ---------------------------------------------------------------------------
+// Pilot record (career totals, per-map bests and match history)
+// ---------------------------------------------------------------------------
+async function openPilotRecord() {
+  if (!state.user) return;
+  state.recordOpen = true;
+  $('record-overlay')?.classList.remove('hidden');
+  const body = $('record-body');
+  if (body) body.replaceChildren(el('div', 'record-empty', 'Loading your record…'));
+  try {
+    const data = await api.profile();
+    renderPilotRecord(data);
+  } catch (err) {
+    if (body) body.replaceChildren(el('div', 'record-empty', err.message || 'Could not load your record.'));
+  }
+}
+
+function renderPilotRecord(data) {
+  const body = $('record-body'); if (!body || !data) return;
+  body.replaceChildren();
+  const pilot = data.pilot || {};
+  const title = $('record-title');
+  if (title) title.textContent = `${pilot.name || state.callsign || 'PILOT'} // LVL ${pilot.level || 1}`;
+  const sub = $('record-sub');
+  if (sub) {
+    const cls = SHIP_CLASSES[pilot.shipClass]?.name || 'Vanguard';
+    const lo = LOADOUTS[pilot.loadout]?.name || 'Skirmisher';
+    const since = pilot.joinedAt ? ` · pilot since ${new Date(pilot.joinedAt).toISOString().slice(0, 10)}` : '';
+    sub.textContent = `${pilot.title || 'ROOKIE'} · ${pilot.xp ?? 0} XP · ${cls} · ${lo}${since}`;
+  }
+  const totals = data.totals || {};
+  const grid = el('div', 'record-totals');
+  const cells = [
+    ['MISSIONS', totals.missions ?? 0], ['ESCAPES', totals.escapes ?? 0], ['WINS', totals.wins ?? 0],
+    ['WIN RATE', `${totals.winRate ?? 0}%`], ['KILLS', totals.kills ?? 0], ['DEATHS', totals.deaths ?? 0],
+    ['BEST SCORE', totals.bestScore ?? 0], ['CAREER TIME', fmtTime(totals.playTime ?? 0)],
+  ];
+  for (const [label, value] of cells) {
+    const cell = el('div', 'record-total');
+    cell.append(el('span', '', label), el('b', '', String(value)));
+    grid.append(cell);
+  }
+  body.append(grid);
+  body.append(el('h4', '', 'PER-MAP RECORDS'));
+  const mapRoot = el('div', 'records-list');
+  const perMap = Array.isArray(data.perMap) ? data.perMap : [];
+  if (!perMap.length) mapRoot.append(el('div', 'record-empty', 'No logged runs yet. Finish a mission to start your record.'));
+  perMap.forEach((m, i) => {
+    const runs = Number(m.runs) || 0;
+    const info = `${runs} run${runs === 1 ? '' : 's'} · ${m.escapes ?? 0} escape${Number(m.escapes) === 1 ? '' : 's'}${m.bestTime ? ` · best escape ${fmtTime(m.bestTime)}` : ''}`;
+    mapRoot.append(recordRow(i + 1, mapName(m.mapId), String(m.bestScore ?? 0), info));
+  });
+  body.append(mapRoot);
+  body.append(el('h4', '', 'RECENT RUNS'));
+  const recentRoot = el('div', 'records-list');
+  const recent = Array.isArray(data.recent) ? data.recent : [];
+  if (!recent.length) recentRoot.append(el('div', 'record-empty', 'No recent runs yet.'));
+  recent.slice(0, 12).forEach((r) => {
+    const m = MODES[r.mode] || MODES.coop;
+    let result = '—';
+    if (r.mode === 'coop') result = r.escaped ? 'ESCAPED' : (r.outcome === 'complete' ? 'LEFT BEHIND' : 'MELTDOWN');
+    else result = r.won ? 'WIN' : 'LOSS';
+    const when = r.at ? new Date(r.at).toISOString().slice(5, 10) : '—';
+    recentRoot.append(recordRow(when, `${m.name} · ${mapName(r.mapId)}`, String(r.score ?? 0), `${result} · ${fmtTime(r.duration)}`));
+  });
+  body.append(recentRoot);
 }
 
 function renderPilotBay() {
@@ -599,11 +844,19 @@ function applyIdentityChange(patch) {
   }).catch((err) => { state.loadoutSaving = Math.max(0, (state.loadoutSaving || 0) - 1); appToast(err.message || 'Could not save loadout.', 'error'); });
 }
 
+function syncModifierSelect(select, mode) {
+  if (!select) return;
+  const melt = select.querySelector('option[value="meltdown"]');
+  if (melt) melt.disabled = mode !== 'coop';
+  if (mode !== 'coop' && select.value === 'meltdown') select.value = 'none';
+}
+
 function syncSoloFields() {
   const mode = $('solo-mode')?.value || 'coop';
   const pvp = mode !== 'coop';
   document.querySelectorAll('#solo-overlay .pvp-field').forEach((n) => n.classList.toggle('hidden', !pvp));
   document.querySelectorAll('#solo-overlay .coop-field').forEach((n) => n.classList.toggle('hidden', pvp));
+  syncModifierSelect($('solo-modifier'), mode);
   const mapSel = $('solo-map');
   if (mapSel) {
     if (pvp && mapSel.value === 'abyss') mapSel.value = 'arena';
@@ -661,6 +914,8 @@ function startOfflineGame() {
   const mapId = getMapDef($('solo-map')?.value) ? $('solo-map').value : (mode === 'coop' ? 'abyss' : 'arena');
   const difficulty = DIFFICULTIES[$('solo-diff')?.value] ? $('solo-diff').value : 'pilot';
   const bots = Math.max(0, Math.min(6, Math.floor(Number($('solo-bots')?.value) || 0)));
+  const wingmen = mode === 'coop' ? Math.max(0, Math.min(MAX_WINGMEN, Math.floor(Number($('solo-wingmen')?.value) || 0))) : 0;
+  const modifier = MODIFIERS[$('solo-modifier')?.value] ? $('solo-modifier').value : 'none';
   const objective = ['core', 'blackbox', 'drill'].includes($('solo-objective')?.value) ? $('solo-objective').value : 'core';
   const boss = !!$('solo-boss')?.checked; const hazards = !!$('solo-hazards')?.checked;
   const callsign = cleanCallsign($('solo-callsign')?.value || savedCallsign() || 'Pilot') || 'Pilot';
@@ -670,13 +925,14 @@ function startOfflineGame() {
   stopPing();
   if (state.socket) { try { state.socket.close(); } catch { /* ignore */ } state.socket = null; }
   state.socketStatus = 'idle'; state.presenceMembers = [];
-  state.room = null; state.practice = false; state.offline = true; state.team = 0; state.joinOrder = 0;
+  state.room = null; state.practice = false; state.offline = true; state.daily = null; state.team = 0; state.joinOrder = 0;
   state.color = PLAYER_COLORS[0];
   saveOffline(prof);
   syncIdentityToGame();
   showScreen('game');
   game.configureSession({ code: '', pid: state.pid, name: callsign, color: state.color, joinOrder: 0, team: 0, transport: null });
-  game.startOffline({ pid: state.pid, name: callsign, color: state.color, mode, mapId, difficulty, bots, objective, boss, hazards, killLimit: KILL_LIMIT, roundMinutes: 6 });
+  game.startOffline({ pid: state.pid, name: callsign, color: state.color, mode, mapId, difficulty, bots, wingmen, objective, boss, hazards, modifier, killLimit: KILL_LIMIT, roundMinutes: 6 });
+  api.metric('offline_launch').catch(() => {});
   applyTouchSetting();
   try { history.replaceState(null, '', location.pathname); } catch { /* ignore */ }
   setTimeout(tryAutoLock, 140);
@@ -775,6 +1031,41 @@ function renderRecords() {
     if (!list.length) awards.append(el('div', 'record-empty', 'Awards unlock when pilots log kills, escapes and high scores.'));
     list.forEach((a) => awards.append(awardChip(a)));
   }
+  // Seasons: monthly boards, all-time view and past champions.
+  const season = data.season || null;
+  const pastSeasons = Array.isArray(data.seasons) ? data.seasons : [];
+  const sel = $('rec-season');
+  if (sel && season?.current) {
+    const want = state.recordFilter?.season || '';
+    // Rebuild only when the season set changes, so an open picker is not reset every refresh.
+    const sig = [season.current.label, ...pastSeasons.map((p) => `${p.key}:${p.label || ''}`)].join('|');
+    if (sel.dataset.sig !== sig) {
+      sel.dataset.sig = sig;
+      sel.replaceChildren();
+      const addOpt = (value, label) => { const o = document.createElement('option'); o.value = value; o.textContent = label; sel.append(o); };
+      addOpt('', `${season.current.label} — this season`);
+      for (const p of pastSeasons) addOpt(p.key, p.label || p.key);
+      addOpt('all', 'All time');
+    }
+    sel.value = Array.from(sel.options).some((o) => o.value === want) ? want : '';
+  }
+  const note = $('records-season-note');
+  if (note) {
+    if (data.filters?.season === 'all') note.textContent = 'Showing all-time records.';
+    else if (season?.current) {
+      const ends = season.isCurrent ? season.current.endsAt : season.endsAt;
+      const endTxt = ends ? `${new Date(ends).toISOString().slice(0, 16).replace('T', ' ')} UTC` : '';
+      note.textContent = season.isCurrent
+        ? `${season.current.label} season · resets ${endTxt}`
+        : `${season.label} season`;
+    } else note.textContent = '';
+  }
+  const pastRoot = $('records-seasons');
+  if (pastRoot) {
+    pastRoot.replaceChildren();
+    if (!pastSeasons.length) pastRoot.append(el('div', 'record-empty', 'No past seasons with logged runs yet.'));
+    for (const p of pastSeasons.slice(0, 6)) pastRoot.append(recordRow('◆', `${p.label || p.key} — ${p.name || 'Pilot'}`, String(p.score ?? 0), 'CHAMPION'));
+  }
   const stamp = $('records-updated');
   if (stamp) stamp.textContent = 'LIVE';
 }
@@ -786,38 +1077,79 @@ function showHero() {
 }
 
 // ---------------------------------------------------------------------------
-// Room create / join / refresh
+// Quick play: join an open mine, wait for a partner, or open one after 35 s
 // ---------------------------------------------------------------------------
+function stopQueuePolling(leave = false) {
+  if (state.queue.timer) { clearInterval(state.queue.timer); state.queue.timer = null; }
+  const wasActive = state.queue.active;
+  state.queue.active = false;
+  $('queue-box')?.classList.add('hidden');
+  if (leave && wasActive) api.queueLeave().catch(() => {});
+}
+
+function updateQueueBox(res) {
+  $('queue-box')?.classList.remove('hidden');
+  const txt = $('queue-text');
+  if (!txt) return;
+  const count = Math.max(1, Number(res?.count) || 1);
+  const secs = res?.since ? Math.max(0, Math.floor((Date.now() - Number(res.since)) / 1000)) : 0;
+  txt.textContent = `Searching for a crew… (${count} pilot${count === 1 ? '' : 's'} waiting${secs >= 3 ? ` · ${secs}s` : ''})`;
+}
+
+async function enterQueuedRoom(res) {
+  stopQueuePolling(false);
+  const room = res?.room; if (!room) return;
+  if (res.matched) appToast(`Crew found! Joining room ${room.code}.`, 'good');
+  else if (res.opened) appToast('No open mines. Opened a new one — share the code!', 'good');
+  else appToast(`Joining crew in room ${room.code}.`, 'good');
+  state.room = room; state.results = null;
+  history.replaceState(null, '', `/?room=${room.code}`);
+  await enterRoom(room.status === 'playing');
+}
+
+function startQueuePolling(initial) {
+  state.queue.active = true;
+  updateQueueBox(initial);
+  if (state.queue.timer) clearInterval(state.queue.timer);
+  state.queue.timer = setInterval(async () => {
+    if (!state.queue.active) return;
+    if (state.screen !== 'home') { stopQueuePolling(false); return; }
+    try {
+      const res = await api.queueStatus();
+      if (!state.queue.active) return;
+      if (res?.room) { await enterQueuedRoom(res); return; }
+      if (res?.waiting === false) { stopQueuePolling(false); return; }
+      updateQueueBox(res);
+    } catch (err) {
+      stopQueuePolling(false);
+      if (err?.status === 401) { location.reload(); return; }
+      showError(err?.message || 'Could not search for a game.', 'app-error');
+    }
+  }, 2500);
+}
+
 async function findGame() {
   if (state.busy || !state.user) return;
+  if (state.queue.active) { appToast('Already searching for a crew…', 'info'); return; }
   state.busy = true;
   const btn = $('find-game-btn'); if (btn) { btn.disabled = true; btn.classList.add('loading'); }
   try {
-    const res = await api.listRooms();
-    const pick = pickOpenRoom(res?.rooms || []);
-    if (pick) {
-      state.busy = false;
-      if (btn) { btn.disabled = false; btn.classList.remove('loading'); }
-      appToast(`Joining ${pick.name || 'open mine'} (${pick.code}).`, 'info');
-      await joinRoom(pick.code);
-      return;
-    }
     const callsign = currentCallsign(); setCallsign(callsign);
-    const created = await api.createRoom({
-      name: `${callsign}'s Run`, mode: 'coop', difficulty: 'pilot', map: 'abyss', maxPlayers: 8,
-      killLimit: KILL_LIMIT, roundMinutes: 6, botCount: 0, fillBots: false, isPrivate: false, callsign,
-    });
-    state.room = created.room; state.results = null;
-    history.replaceState(null, '', `/?room=${state.room.code}`);
-    appToast('No open mines. Opened a new one — share the code!', 'good');
-    await enterRoom(false);
+    const res = await api.queueJoin({ callsign });
+    if (res?.room) { await enterQueuedRoom(res); return; }
+    startQueuePolling(res);
   } catch (err) {
+    stopQueuePolling(false);
     showError(err.message || 'Could not find a game.', state.screen === 'home' ? 'app-error' : 'room-error');
   } finally {
     state.busy = false;
     if (btn) { btn.disabled = false; btn.classList.remove('loading'); }
   }
 }
+
+// ---------------------------------------------------------------------------
+// Room create / join / refresh
+// ---------------------------------------------------------------------------
 
 async function createRoom(ev) {
   ev.preventDefault();
@@ -832,14 +1164,17 @@ async function createRoom(ev) {
   const map = getMapDef($('create-map')?.value) ? $('create-map').value : (mode === 'coop' ? 'abyss' : 'arena');
   const killLimit = Math.floor(Number($('create-kill')?.value) || KILL_LIMIT);
   const roundMinutes = Math.floor(Number($('create-round')?.value ?? 6));
-  const botCount = mode === 'coop' ? 0 : Math.floor(Number($('create-bots')?.value) || 0);
-  const fillBots = mode === 'coop' ? false : !!$('create-fillbots')?.checked;
+  const botCount = mode === 'coop'
+    ? Math.max(0, Math.min(MAX_WINGMEN, Math.floor(Number($('create-wingmen')?.value) || 0)))
+    : Math.floor(Number($('create-bots')?.value) || 0);
+  const fillBots = !!$('create-fillbots')?.checked;
+  const modifier = MODIFIERS[$('create-modifier')?.value] ? $('create-modifier').value : 'none';
   const isPrivate = !!$('create-private')?.checked;
   const btn = $('create-btn');
   state.busy = true; btn.disabled = true; btn.classList.add('loading');
   $('app-error')?.classList.add('hidden');
   try {
-    const res = await api.createRoom({ name, mode, difficulty, map, maxPlayers, killLimit, roundMinutes, botCount, fillBots, isPrivate, callsign });
+    const res = await api.createRoom({ name, mode, difficulty, map, maxPlayers, killLimit, roundMinutes, botCount, fillBots, modifier, isPrivate, callsign });
     state.room = res.room; state.results = null;
     history.replaceState(null, '', `/?room=${state.room.code}`);
     await enterRoom(false);
@@ -922,6 +1257,7 @@ function handleServerRoomEvent(data) {
     if (data.rules) Object.assign(state.room, {
       killLimit: data.rules.killLimit, roundMinutes: data.rules.roundMinutes, botCount: data.rules.botCount, relays: data.rules.relays,
       objective: data.rules.objective || state.room.objective || 'core', boss: data.rules.boss !== false, hazards: data.rules.hazards !== false,
+      modifier: data.rules.modifier || 'none', crew: data.rules.crew || 1,
     });
     startMatch(data);
   } else if (data.type === 'finished') {
@@ -939,6 +1275,7 @@ function handleServerRoomEvent(data) {
         state.results = summary;
         if (state.screen === 'room') { renderRoom(); }
       }
+      confirmOwnResult(summary);
     }
   } else if (data.type === 'deleted') {
     appToast('The room closed.', 'warn');
@@ -969,16 +1306,19 @@ function startMatch(info) {
   if (state.screen === 'game' && game.screenMode === 'match' && game.matchId === info.matchId) return;
   hidePause(); closeResultsOverlay(); closeGameChat(false); state.inGameChat = false; state.results = null;
   state.finishSent.delete(info.matchId);
+  state.confirmSent.delete(info.matchId);
   const self = state.room.members.find((m) => m.self);
   if (self) { state.joinOrder = self.index; state.team = self.team === 1 ? 1 : 0; state.color = PLAYER_COLORS[state.joinOrder % PLAYER_COLORS.length]; }
-  state.practice = false;
+  state.practice = false; state.daily = null; state.offline = false;
   state.room.status = 'playing'; state.room.matchId = info.matchId; state.room.seed = info.seed;
   state.room.mode = info.mode; state.room.difficulty = info.difficulty;
   if (info.mapId) state.room.map = info.mapId;
   const rules = info.rules || {
     killLimit: state.room.killLimit, roundMinutes: state.room.roundMinutes, botCount: state.room.botCount, relays: state.room.relays,
     objective: state.room.objective || 'core', boss: state.room.boss !== false, hazards: state.room.hazards !== false,
+    modifier: state.room.modifier || 'none', crew: 1,
   };
+  if (info.rules?.modifier) state.room.modifier = info.rules.modifier;
   syncIdentityToGame();
   sendPresence();
   game.configureSession({ code: state.room.code, pid: state.pid, name: state.callsign, color: state.color, joinOrder: state.joinOrder, team: state.team, transport });
@@ -1005,11 +1345,14 @@ function startInProgress(room) {
   state.color = PLAYER_COLORS[state.joinOrder % PLAYER_COLORS.length];
   syncIdentityToGame();
   game.configureSession({ code: room.code, pid: state.pid, name: state.callsign, color: state.color, joinOrder: state.joinOrder, team: state.team, transport });
+  const joinCrew = Number(room.crew) > 0 ? Number(room.crew)
+    : (room.mode === 'coop' ? Math.min(8, (room.members?.length || 1) + (Number(room.botCount) || 0)) : 1);
   game.joinInProgress({
     matchId: room.matchId, seed: room.seed, mode: room.mode, difficulty: room.difficulty,
     mapId: room.map, rules: {
       killLimit: room.killLimit, roundMinutes: room.roundMinutes, botCount: room.botCount, relays: room.relays,
       objective: room.objective || 'core', boss: room.boss !== false, hazards: room.hazards !== false,
+      modifier: room.modifier || 'none', crew: joinCrew,
     },
   });
 }
@@ -1055,14 +1398,16 @@ function showPause() {
   if (state.resultsOpen) return;
   state.pauseOpen = true; syncSettingsUI(); renderKeybinds();
   $('pause-overlay')?.classList.remove('hidden');
-  $('pause-title').textContent = state.practice ? 'PRACTICE RANGE PAUSED' : state.offline ? 'OFFLINE SORTIE PAUSED' : 'MOUSE RELEASED';
+  $('pause-title').textContent = state.practice ? 'PRACTICE RANGE PAUSED' : state.daily ? 'MINE OF THE DAY PAUSED' : state.offline ? 'OFFLINE SORTIE PAUSED' : 'MOUSE RELEASED';
   $('pause-sub').textContent = state.practice
     ? 'Solo drill on Foundry Ring. No crew, no rankings. Re-engage, or leave the range from the button below.'
-    : state.offline
-      ? 'Offline solo sortie. Progress is saved on this device when the mission ends.'
-      : 'The mission continues while this menu is open. Re-engage to get back in the fight.';
+    : state.daily
+      ? "Mine of the Day run. Leave now and this run is not saved to the daily board."
+      : state.offline
+        ? 'Offline solo sortie. Progress is saved on this device when the mission ends.'
+        : 'The mission continues while this menu is open. Re-engage to get back in the fight.';
   const leaveBtn = $('pause-leave-btn');
-  if (leaveBtn) leaveBtn.textContent = state.practice ? 'Leave practice range' : state.offline ? 'End offline sortie' : 'Abort mission & leave room';
+  if (leaveBtn) leaveBtn.textContent = state.practice ? 'Leave practice range' : state.daily ? 'End daily run' : state.offline ? 'End offline sortie' : 'Abort mission & leave room';
   state.tutorial?.notify('pause');
 }
 
@@ -1208,7 +1553,7 @@ function showResultsOverlay(summary) {
   $('results-sub').textContent = t.sub;
   fillStandings($('results-table'), summary);
   fillAwards($('results-awards'), summaryAwards(summary));
-  const suffix = state.offline ? ' Offline sortie saved on this device.' : state.room ? ' The host can launch another sortie from the crew lobby.' : ' Practice range runs are not ranked.';
+  const suffix = state.offline ? ' Offline sortie saved on this device.' : summary.dailyResult ? ' Mine of the Day run.' : state.room ? ' The host can launch another sortie from the crew lobby.' : ' Practice range runs are not ranked.';
   const note = $('results-note');
   if (note) note.textContent = `${modeName(summary.mode)} · ${mapName(summary.mapId, summary.mapName || 'Abyss Mine')} · ${fmtTime(summary.duration)} mission time · ${summary.players?.length || 0} pilots logged.${suffix}`;
   const xpEl = $('results-xp');
@@ -1255,10 +1600,12 @@ function handleOfflineEnd(summary) {
   state.results = enriched; state.resultsOpen = true;
   showResultsOverlay(enriched);
   if (unlocks.length) appToast(`Level up! Unlocked: ${unlocks.map((u) => u.name).join(', ')}`, 'good');
+  api.metric('offline_finish').catch(() => {});
 }
 
 function handleMissionEnd(summary) {
   if (!summary) return;
+  if (state.daily) { handleDailyEnd(summary); return; }
   if (state.offline) { handleOfflineEnd(summary); return; }
   if (!state.room) {
     state.results = summary; state.resultsOpen = true;
@@ -1279,11 +1626,38 @@ function handleMissionEnd(summary) {
         const enriched = { ...res.summary, xpGained: res.xpGained, unlocks: res.unlocks || [] };
         updateResults(enriched);
       }
+      if (res?.duplicate) {
+        // Another pilot logged the run first; confirm our own stats so the server can award XP.
+        state.finishSent.delete(matchId);
+        // Send our confirmation even if the pilot already left the room screen.
+        confirmOwnResult({ ...(res.summary || {}), matchId: (res.summary && res.summary.matchId) || matchId }, code);
+      }
     }).catch((err) => {
       if (err?.code === 'invalid_result') appToast('The server rejected that result. Nothing was saved.', 'error');
       /* another pilot may have logged it, or the link dropped */
     });
   }
+}
+
+// Each signed-in pilot confirms their own result row; the server clamps XP to the lower stats.
+function confirmOwnResult(summary, roomCode = '') {
+  const code = roomCode || state.room?.code || '';
+  if (!summary || !code || state.offline || state.daily) return;
+  const matchId = summary.matchId || state.room?.matchId;
+  if (!matchId || state.finishSent.has(matchId) || state.confirmSent.has(matchId)) return;
+  const row = (summary.players || []).find((p) => p.pid && p.pid === state.pid);
+  if (!row) return;
+  state.confirmSent.add(matchId);
+  api.confirmRoom(code, {
+    matchId,
+    score: Math.max(0, Math.round(Number(row.score) || 0)),
+    kills: Math.max(0, Math.round(Number(row.kills) || 0)),
+    deaths: Math.max(0, Math.round(Number(row.deaths) || 0)),
+    escaped: !!row.escaped,
+  }).then((res) => {
+    if (res?.profile) { state.profile = res.profile; syncIdentityToGame(); renderProfile(); }
+    if (res?.xpGained) appToast(`+${res.xpGained} XP confirmed.`, 'good');
+  }).catch(() => { /* the server awards unconfirmed rows after its grace period */ });
 }
 
 function updateResults(summary) {
@@ -1325,6 +1699,7 @@ function syncModeFields(containerSel, mode) {
   const pvp = mode !== 'coop';
   root.querySelectorAll('.pvp-field').forEach((n) => n.classList.toggle('hidden', !pvp));
   root.querySelectorAll('.coop-field').forEach((n) => n.classList.toggle('hidden', pvp));
+  syncModifierSelect(root.querySelector('.modifier-select'), mode);
 }
 
 function syncCreateFields(modeChanged = false) {
@@ -1332,6 +1707,7 @@ function syncCreateFields(modeChanged = false) {
   const m = MODES[mode] || MODES.coop;
   if ($('create-mode-desc')) $('create-mode-desc').textContent = m.description + (mode === 'coop' ? ' Shield relays cut reactor damage to 35% until both are destroyed. Full-squad extraction required.' : '');
   syncModeFields('#create-form', mode);
+  syncModifierSelect($('create-modifier'), mode);
   const mapSel = $('create-map');
   if (modeChanged && mapSel) {
     if (mode === 'coop') mapSel.value = 'abyss';
@@ -1344,7 +1720,7 @@ function populateRoomSettings(room) {
   sp.classList.toggle('hidden', !room.isHost);
   if (!room.isHost) return;
   const playing = room.status === 'playing';
-  const sig = JSON.stringify([room.code, room.mode, room.map, room.difficulty, room.maxPlayers, room.killLimit, room.roundMinutes, room.botCount, room.fillBots ? 1 : 0, room.relays, room.isPrivate, room.autoStart, room.autoRematch, room.status, room.objective || 'core', room.boss !== false, room.hazards !== false]);
+  const sig = JSON.stringify([room.code, room.mode, room.map, room.difficulty, room.maxPlayers, room.killLimit, room.roundMinutes, room.botCount, room.fillBots ? 1 : 0, room.relays, room.isPrivate, room.autoStart, room.autoRematch, room.status, room.objective || 'core', room.boss !== false, room.hazards !== false, room.modifier || 'none']);
   if (sp.dataset.sig !== sig && !sp.contains(document.activeElement)) {
     sp.dataset.sig = sig;
     const set = (id, v) => { const n = $(id); if (n) n.value = String(v); };
@@ -1364,6 +1740,9 @@ function populateRoomSettings(room) {
     setChoice('rs-kill', kill, `${kill} kills`);
     setChoice('rs-round', round, round ? `${round} minute${round === 1 ? '' : 's'}` : 'No limit');
     setChoice('rs-bots', bots, bots === 1 ? '1 bot' : `${bots} bots`);
+    const wingmen = room.mode === 'coop' ? bots : 0;
+    setChoice('rs-wingmen', wingmen, wingmen === 1 ? '1 wingman' : `${wingmen} wingmen`);
+    set('rs-modifier', MODIFIERS[room.modifier] ? room.modifier : 'none');
     set('rs-relays', room.relays === false ? '0' : '1');
     if ($('rs-fillbots')) $('rs-fillbots').checked = !!room.fillBots;
     set('rs-objective', room.objective || 'core');
@@ -1455,6 +1834,21 @@ async function reportPlayer(callsign) {
   catch (err) { showError(err.message || 'Could not send the report.', 'room-error'); }
 }
 
+async function blockMember(callsign, index) {
+  if (!state.room || state.busy) return;
+  const room = state.room;
+  const ok = await blockPilot({ room: room.code, target: callsign }, callsign);
+  if (!ok) return;
+  if (room.isHost) {
+    // The host also removes the blocked pilot from the room; the block stops them rejoining.
+    try {
+      const res = await api.kickMember(room.code, callsign, index);
+      if (res?.room) state.room = res.room;
+    } catch { /* the block still holds when they try to rejoin */ }
+  }
+  if (state.screen === 'room') renderRoom();
+}
+
 async function openInviteModal() {
   if (!state.room) return;
   $('invite-overlay')?.classList.remove('hidden');
@@ -1486,13 +1880,16 @@ async function saveRoomSettings() {
   if (!state.room || state.busy) return;
   state.busy = true;
   $('room-error')?.classList.add('hidden');
+  const mode = MODES[$('rs-mode').value] ? $('rs-mode').value : state.room.mode;
+  const botRaw = mode === 'coop' ? $('rs-wingmen')?.value : $('rs-bots')?.value;
   const payload = {
-    mode: $('rs-mode').value, map: $('rs-map').value, difficulty: $('rs-diff').value,
+    mode, map: $('rs-map').value, difficulty: $('rs-diff').value,
     maxPlayers: Math.floor(Number($('rs-max').value) || state.room.maxPlayers || 8),
     killLimit: Math.floor(Number($('rs-kill').value) || KILL_LIMIT),
     roundMinutes: Math.floor(Number($('rs-round').value ?? 6)),
-    botCount: Math.floor(Number($('rs-bots').value) || 0),
+    botCount: Math.max(0, Math.floor(Number(botRaw) || 0)),
     fillBots: !!$('rs-fillbots')?.checked,
+    modifier: MODIFIERS[$('rs-modifier')?.value] ? $('rs-modifier').value : 'none',
     relays: $('rs-relays').value === '1',
     objective: $('rs-objective')?.value || 'core',
     boss: !!$('rs-boss')?.checked,
@@ -1530,10 +1927,15 @@ function renderRoom() {
       : 'Destroy the relay shields, recover the black box data core, then break the reactor and extract';
     else if (objDef.id === 'drill') objective = 'Guard the mining drill while it cores the reactor, then extract the whole squad';
     objective += `${room.boss !== false ? ' · Watch for Core Warden Prime' : ''}${room.hazards !== false ? ' · Mine hazards active' : ''}`;
+    if (room.fillBots) objective += ' · Wingman bots fill empty slots at launch';
+    else if (room.botCount) objective += ` · ${room.botCount} wingman bot${room.botCount === 1 ? '' : 's'}`;
   }
   if (room.mode === 'team') objective = `${TEAM_NAMES[0]} vs ${TEAM_NAMES[1]} — first squad to ${killLimit} kills. No friendly fire.${room.fillBots ? ' Bots fill empty slots at launch.' : ''}`;
   else if (room.mode === 'anarchy') objective = `First pilot to ${killLimit} kills${room.roundMinutes ? ` · ${room.roundMinutes} min timer` : ' · no round timer'}${room.fillBots ? ' · bots fill empty slots at launch' : room.botCount ? ` · ${room.botCount} bots` : ''}`;
+  const modDef = MODIFIERS[room.modifier] || MODIFIERS.none;
+  if (room.modifier && room.modifier !== 'none') objective += ` · Modifier: ${modDef.name}`;
   $('room-brief-objective').textContent = objective;
+  if ($('room-brief-modifier')) $('room-brief-modifier').textContent = modDef.name;
   $('room-brief-mode').textContent = `${mode.name} · ${mapDef.name}`;
   $('room-brief-crew').textContent = `${room.members.length} / ${room.maxPlayers} pilots`;
 
@@ -1611,6 +2013,9 @@ function renderRoom() {
       mb.addEventListener('click', () => toggleMuteName(m.callsign)); badges.append(mb);
       const rb = el('button', 'crew-safe-btn', 'REPORT'); rb.type = 'button'; rb.title = `Report ${m.callsign}`;
       rb.addEventListener('click', () => reportPlayer(m.callsign)); badges.append(rb);
+      const isBlocked = isNameBlocked(m.callsign);
+      const bb = el('button', 'crew-safe-btn', isBlocked ? 'BLOCKED' : 'BLOCK'); bb.type = 'button'; bb.disabled = isBlocked; bb.title = `Block ${m.callsign} on your account`;
+      bb.addEventListener('click', () => blockMember(m.callsign, m.index)); badges.append(bb);
     }
     badges.append(el('span', 'crew-state', online ? 'LINKED' : 'AWAY'));
     row.append(dot, identity, badges); list.append(row);
@@ -1650,8 +2055,9 @@ function cleanupLocal() {
   state.connectionId = null; state.socketStatus = 'idle'; state.presenceMembers = [];
   closeResultsOverlay(); hidePause(); closeGameChat(false);
   state.room = null; state.results = null; state.resultsOpen = false; state.inGameChat = false;
-  state.practice = false; state.offline = false; state.team = 0; state.rebindAction = null; state.invited.clear();
+  state.practice = false; state.offline = false; state.daily = null; state.team = 0; state.rebindAction = null; state.invited.clear();
   state.tutorial?.stop();
+  state.confirmSent.clear(); state.finishSent.clear();
   game.leaveSession();
   try { history.replaceState(null, '', location.pathname); } catch { /* ignore */ }
   showScreen('home');
@@ -1668,7 +2074,7 @@ function startPractice(withTutorial = false) {
   stopPing();
   if (state.socket) { try { state.socket.close(); } catch { /* ignore */ } state.socket = null; }
   state.socketStatus = 'idle'; state.presenceMembers = [];
-  state.room = null; state.practice = true; state.offline = false; state.team = 0; state.joinOrder = 0;
+  state.room = null; state.practice = true; state.offline = false; state.daily = null; state.team = 0; state.joinOrder = 0;
   state.color = PLAYER_COLORS[0];
   const callsign = currentCallsign(); setCallsign(callsign);
   syncIdentityToGame();
@@ -1735,7 +2141,7 @@ $('chat-input')?.addEventListener('keydown', (e) => {
 });
 $('chat-input')?.addEventListener('blur', () => { if (state.inGameChat) closeGameChat(false); });
 $('resume-btn')?.addEventListener('click', resumeFromPause);
-$('pause-leave-btn')?.addEventListener('click', () => { if (state.offline || state.practice) cleanupLocal(); else leaveRoom(); });
+$('pause-leave-btn')?.addEventListener('click', () => { if (state.offline || state.practice || state.daily) cleanupLocal(); else leaveRoom(); });
 $('results-lobby-btn')?.addEventListener('click', closeResultsToRoom);
 $('results-leave-btn')?.addEventListener('click', () => leaveRoom());
 $('results-card-btn')?.addEventListener('click', async () => {
@@ -1807,6 +2213,11 @@ $('friend-form')?.addEventListener('submit', async (e) => {
 });
 $('rec-map')?.addEventListener('change', (e) => { state.recordFilter.map = e.target.value || ''; refreshHome(); });
 $('rec-mode')?.addEventListener('change', (e) => { state.recordFilter.mode = e.target.value || ''; refreshHome(); });
+$('rec-season')?.addEventListener('change', (e) => { state.recordFilter.season = e.target.value || ''; refreshHome(); });
+$('daily-play-btn')?.addEventListener('click', () => startDailyRun());
+$('pilot-record-btn')?.addEventListener('click', () => openPilotRecord());
+$('record-close-btn')?.addEventListener('click', () => { state.recordOpen = false; $('record-overlay')?.classList.add('hidden'); });
+$('queue-cancel-btn')?.addEventListener('click', () => { stopQueuePolling(true); appToast('Stopped searching for a crew.', 'info'); });
 
 window.addEventListener('keydown', (e) => {
   if (!state.rebindAction) return;
@@ -1849,6 +2260,7 @@ window.addEventListener('appinstalled', () => { installPrompt = null; syncInstal
 for (const btn of document.querySelectorAll('.install-app-btn')) {
   btn.addEventListener('click', async () => {
     if (!installPrompt) return;
+    api.metric('install_click').catch(() => {});
     const prompt = installPrompt; installPrompt = null;
     try { await prompt.prompt(); await prompt.userChoice.catch(() => null); } catch { /* ignore */ }
     syncInstallButtons();

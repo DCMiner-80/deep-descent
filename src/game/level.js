@@ -1,9 +1,11 @@
 // Hand-built mine layouts plus deterministic helpers used by every peer.
 import {
   BOT_TYPES, DIFFICULTIES, ESCAPE_SECONDS, SHIP_MAX_ENERGY, SHIP_MAX_SHIELD, WEAPONS,
-  KILL_LIMIT, KILL_LIMIT_MIN, KILL_LIMIT_MAX, MAX_BOTS,
+  KILL_LIMIT, KILL_LIMIT_MIN, KILL_LIMIT_MAX, MAX_BOTS, MAX_WINGMEN,
 } from '../shared/config.js';
-import { OBJECTIVE_IDS, BOSS, HAZARD_TYPES, DRILL_SECONDS, BLACKBOX_RADIUS } from '../shared/features.js';
+import {
+  OBJECTIVE_IDS, BOSS, HAZARD_TYPES, DRILL_SECONDS, BLACKBOX_RADIUS, normalizeModifier, crewScale,
+} from '../shared/features.js';
 
 // ---------------------------------------------------------------------------
 // Abyss Mine (classic 17-room expedition)
@@ -60,6 +62,20 @@ const TRENCH_CELLS = [
   { id: 'works', name: 'Mirror Works', kind: 'workshop', c: [0, 0, 44], h: [22, 14, 22], portals: { nz: 'hub', px: 'glass' } },
   { id: 'glass', name: 'Prism Gallery', kind: 'gallery', c: [44, 0, 44], h: [22, 15, 22], portals: { nx: 'works', nz: 'vault', pz: 'reactor' } },
   { id: 'reactor', name: 'Glass Core', kind: 'reactor', c: [44, 0, 86], h: [20, 16, 20], portals: { nz: 'glass' } },
+];
+
+// ---------------------------------------------------------------------------
+// Cinder Spire (eight-room ring with a vault, workshop wing and bright core)
+// ---------------------------------------------------------------------------
+const SPIRE_CELLS = [
+  { id: 'bay', name: 'Landing Bay', kind: 'start', c: [-40, 0, 0], h: [18, 12, 18], portals: { px: 'run' } },
+  { id: 'run', name: 'Ash Run', kind: 'tunnel', c: [-8, 0, 0], h: [14, 6, 6], portals: { nx: 'bay', px: 'hall' } },
+  { id: 'hall', name: 'Smelter Hall', kind: 'hall', c: [28, 0, 0], h: [22, 15, 20], portals: { nx: 'run', px: 'vault', pz: 'works' } },
+  { id: 'vault', name: 'Slag Vault', kind: 'vault', c: [68, 0, 0], h: [18, 14, 20], portals: { nx: 'hall', pz: 'glass' } },
+  { id: 'works', name: 'Cinder Works', kind: 'workshop', c: [28, 0, 40], h: [20, 14, 20], portals: { nz: 'hall', px: 'glass' } },
+  { id: 'glass', name: 'Crown Gallery', kind: 'gallery', c: [68, 0, 40], h: [20, 15, 20], portals: { nx: 'works', nz: 'vault', px: 'ante' } },
+  { id: 'ante', name: 'Core Anteroom', kind: 'ante', c: [108, 0, 40], h: [20, 16, 20], portals: { nx: 'glass', px: 'reactor' } },
+  { id: 'reactor', name: 'Core Forge', kind: 'reactor', c: [150, 0, 40], h: [22, 18, 22], portals: { nx: 'ante' } },
 ];
 
 export const CELL_BY_ID = Object.fromEntries(CELLS.map((c) => [c.id, c]));
@@ -265,6 +281,49 @@ const MAP_DEFS = {
       ['vault', 'wasp', -10, 4, 12], ['vault', 'sentry', 14, 8, -10], ['vault', 'warden', 4, -6, -10],
       ['works', 'drone', 10, -5, -8], ['works', 'bomber', -10, 4, 10],
       ['glass', 'wasp', 8, 6, -8], ['glass', 'driller', -10, -4, 8],
+      ['reactor', 'warden', 12, 6, 12], ['reactor', 'sentry', 12, 8, -12],
+    ],
+  },
+  spire: {
+    id: 'spire', name: 'Cinder Spire', desc: 'Eight-room ring with a slag vault, a workshop wing and a bright forge core. Loops reward fast flanking.',
+    cells: SPIRE_CELLS, reactorCell: 'reactor', exitCell: 'bay', reactorPos: [150, 2, 40], exitPos: [-44, -8.4, -8],
+    startSpawns: [
+      [-50, -2, -4], [-50, -2, 4], [-52, 3, 0], [-48, 4, 2], [-48, 3, -3], [-46, -4, 3], [-53, 0, 5], [-53, 0, -5],
+    ].map((p) => ({ p, q: [0, -Math.SQRT1_2, 0, Math.SQRT1_2] })),
+    arenaSpawns: [
+      [-40, -6, -10], [-40, 6, 10], [-30, -4, 8], [-46, 5, -6],
+      [-8, 2, 0], [-4, -2, 2],
+      [28, -9, -12], [28, 9, 12], [14, 0, 0], [42, 4, -10], [16, 8, 14], [40, -8, 14],
+      [56, 5, -12], [80, -5, 12], [68, 8, 0],
+      [16, 6, 30], [40, -6, 50], [28, -8, 52],
+      [56, 8, 30], [80, -8, 50], [68, 10, 28], [68, -10, 52],
+      [96, 6, 30], [120, -6, 50], [108, 8, 40],
+      [136, 6, 30], [164, -6, 50], [150, 10, 40],
+    ],
+    teamSpawns: [
+      [28, -9, -12], [28, 9, 12], [40, -8, 14], [16, 8, 14],
+      [56, 8, 30], [80, -8, 50], [68, 10, 28], [40, -6, 50],
+    ],
+    pickups: [
+      ['bay', 'shield', -32, 5, -10], ['run', 'ammo', -8, 2, 2],
+      ['hall', 'energy', 14, 8, 14], ['hall', 'shield', 42, -8, -14],
+      ['vault', 'energy', 80, 8, -12], ['vault', 'ammo', 56, -6, 12],
+      ['works', 'ammo', 12, 6, 50], ['works', 'shield', 40, -8, 30],
+      ['glass', 'energy', 80, 10, 32], ['glass', 'ammo', 56, -8, 52],
+      ['ante', 'shield', 120, 8, 50], ['reactor', 'shield', 138, 10, 54],
+    ],
+    powerups: [
+      { type: 'quad', cell: 'hall', pos: [28, 10, -14] },
+      { type: 'haste', cell: 'glass', pos: [68, 10, 40] },
+      { type: 'repair', cell: 'works', pos: [16, 8, 28] },
+    ],
+    botSpawns: [
+      ['run', 'wasp', 0, 1, -2],
+      ['hall', 'drone', -12, 6, 12], ['hall', 'driller', 8, 5, -10], ['hall', 'wasp', -6, -9, 14],
+      ['vault', 'wasp', 10, -5, -10], ['vault', 'sentry', -10, 6, 12],
+      ['works', 'drone', 10, -6, 8], ['works', 'bomber', -10, 4, 10],
+      ['glass', 'wasp', 10, 6, -8], ['glass', 'driller', -10, -5, 8],
+      ['ante', 'warden', -10, 6, 10],
       ['reactor', 'warden', 12, 6, 12], ['reactor', 'sentry', 12, 8, -12],
     ],
   },
@@ -510,7 +569,12 @@ export function createWorld(seed, mode = 'coop', difficulty = 'pilot', options =
     });
   }
 
+  // Match modifier (one per run) and crew-size scaling for Mine Run.
+  const modifier = normalizeModifier(rules.modifier, mode);
+  const scale = mode === 'coop' ? crewScale(rules.crew || 1) : crewScale(1);
+  const crewMul = mode === 'coop' ? scale : { reactor: 1, robotHp: 1, robotDmg: 1 };
   const botCount = Math.max(0, Math.min(MAX_BOTS, Math.floor(Number(rules.botCount) || 0)));
+  const wingmen = mode === 'coop' ? Math.max(0, Math.min(MAX_WINGMEN, Math.floor(Number(rules.botCount) || 0))) : 0;
   let botDefs = [];
   if (mode === 'coop') {
     botDefs = map.botSpawns.map(([cellId, kind, ox, oy, oz]) => {
@@ -519,7 +583,7 @@ export function createWorld(seed, mode = 'coop', difficulty = 'pilot', options =
       return {
         kind, cell: cellId,
         home: [cell.c[0] + ox + jitter(1.2), cell.c[1] + oy + jitter(0.8), cell.c[2] + oz + jitter(1.2)],
-        maxHp: Math.round(def.hp * diff.hp), optional: def.optional,
+        maxHp: Math.round(def.hp * diff.hp * crewMul.robotHp), optional: def.optional,
       };
     }).filter((b) => !(difficulty === 'cadet' && b.optional));
   } else if (botCount > 0) {
@@ -545,7 +609,19 @@ export function createWorld(seed, mode = 'coop', difficulty = 'pilot', options =
   if (bossEnabled) {
     const rc = cellById[map.reactorCell] || cells[cells.length - 1];
     const home = [rc.c[0] - rc.h[0] * 0.42, rc.c[1] + rc.h[1] * 0.3, rc.c[2] - rc.h[2] * 0.4];
-    botDefs.push({ kind: BOSS.kind, boss: true, cell: rc.id, home, maxHp: Math.round(BOT_TYPES[BOSS.kind].hp * diff.hp * BOSS.hpMult), optional: false });
+    botDefs.push({ kind: BOSS.kind, boss: true, cell: rc.id, home, maxHp: Math.round(BOT_TYPES[BOSS.kind].hp * diff.hp * BOSS.hpMult * crewMul.robotHp), optional: false });
+  }
+  // Wingman drones: allied escort bots for Mine Run, launched with the crew.
+  if (wingmen > 0) {
+    const bay = cells.find((c) => c.kind === 'start') || cells[0];
+    for (let i = 0; i < wingmen; i++) {
+      const off = (i - (wingmen - 1) / 2) * 5;
+      botDefs.push({
+        kind: 'drone', ally: true, cell: bay.id,
+        home: [bay.c[0] + off + jitter(0.6), bay.c[1] + 4, bay.c[2] + 6 + jitter(0.6)],
+        maxHp: 60, optional: false,
+      });
+    }
   }
   botDefs.forEach((b, i) => { b.id = i; });
 
@@ -576,6 +652,7 @@ export function createWorld(seed, mode = 'coop', difficulty = 'pilot', options =
   })() : null;
 
   // Environmental hazards are deterministic per seed and cell layout.
+  // Hazard surge doubles how many zones are placed.
   const hazards = [];
   if (hazardsEnabled) {
     const zoneCells = cells.filter((c) => c.kind !== 'start' && c.kind !== 'tunnel' && c.kind !== 'reactor');
@@ -585,12 +662,13 @@ export function createWorld(seed, mode = 'coop', difficulty = 'pilot', options =
     }
     const types = Object.values(HAZARD_TYPES);
     const count = Math.min(types.length, zoneCells.length);
-    for (let i = 0; i < count; i++) {
-      const cell = zoneCells[i];
-      const t = types[i];
+    const total = modifier === 'hazard' ? Math.min(zoneCells.length * 2, count * 2) : count;
+    for (let i = 0; i < total; i++) {
+      const cell = zoneCells[i % zoneCells.length];
+      const t = types[i % types.length];
       const radius = Math.min(t.radius, Math.min(cell.h[0], cell.h[2]) * 0.5);
       hazards.push({
-        id: i, type: t.id, name: t.name, cell: cell.id,
+        id: hazards.length, type: t.id, name: t.name, cell: cell.id,
         pos: [cell.c[0] + jitter(2), cell.c[1] + jitter(1.5), cell.c[2] + jitter(2)],
         radius, dps: t.dps, slow: t.slow || 0, color: t.hex, css: t.color,
       });
@@ -607,13 +685,16 @@ export function createWorld(seed, mode = 'coop', difficulty = 'pilot', options =
   return {
     seed, mode, difficulty, mapId: map.id, mapName: map.name, cells, cellById, nav, pickups, bots: botDefs,
     startSpawns, arenaSpawns, teamSpawns, roomLights,
-    reactorHp: Math.round(diff.reactor),
+    reactorHp: Math.max(1, Math.round(diff.reactor * crewMul.reactor)),
     reactorPos: [...map.reactorPos], reactorCellId: map.reactorCell,
     exitPos: [...map.exitPos], exitCellId: map.exitCell,
     relays, relaysEnabled,
     objective, bossEnabled, hazardsEnabled, hazards, blackbox, drill,
-    escapeSeconds: ESCAPE_SECONDS,
-    killLimit, roundSeconds: roundMinutes * 60, roundMinutes, botCount,
+    modifier, maxShield: modifier === 'shield' ? 55 : SHIP_MAX_SHIELD,
+    hazardDamageMult: modifier === 'hazard' ? 1.5 : 1,
+    crewScale: scale, wingmen,
+    escapeSeconds: modifier === 'meltdown' ? 45 : ESCAPE_SECONDS,
+    killLimit, roundSeconds: roundMinutes * 60, roundMinutes, botCount: mode === 'coop' ? 0 : botCount,
     diff, startedAt: 0,
   };
 }
