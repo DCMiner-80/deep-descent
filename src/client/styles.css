@@ -569,6 +569,9 @@ html[data-palette="high-contrast"] .panel, html[data-palette="high-contrast"] .h
 
 /* ---------- room safety buttons ---------- */
 .crew-head-actions { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; justify-content: flex-end; }
+.offline-import-panel { border-color: rgba(255, 209, 102, 0.42); }
+.offline-import-panel .hint { margin: 0 0 4px; color: #cfe3ef; }
+.offline-import-panel .settings-actions { margin-top: 10px; }
 .crew-safe-btn { font-family: var(--mono); font-size: 10px; font-weight: 700; letter-spacing: 0.08em; padding: 2px 6px; line-height: 1.35; border: 1px solid rgba(140, 170, 190, 0.32); background: rgba(8, 22, 34, 0.6); color: #a9c3d3; cursor: pointer; }
 .crew-safe-btn:hover { filter: brightness(1.35); color: #fff; }
 

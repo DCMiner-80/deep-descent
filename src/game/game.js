@@ -29,6 +29,12 @@ import {
 
 const TAU = Math.PI * 2;
 const NET_TICK = 0.1;
+const REJOIN_SETTLE_MS = 1600;
+const AUTO_PERF_WINDOW_MS = 2000;
+const AUTO_PERF_WARMUP_MS = 1200;
+const AUTO_PERF_MIN_FPS = 28;
+const AUTO_PERF_SEVERE_FPS = 22;
+const AUTO_PERF_FLOOR = 0.5;
 const HERO_SEED = 0x5eed11;
 const _v1 = new THREE.Vector3();
 const _v2 = new THREE.Vector3();
@@ -52,7 +58,7 @@ function loadSettings() {
   const defaults = {
     sensitivity: 1, invertY: false, volume: 0.65, musicVolume: 0.5, muted: false, fov: 78, flightAssist: false,
     keybinds: { ...DEFAULT_KEYBINDS }, palette: 'default', hudScale: 1, visualAlerts: true,
-    renderScale: 1, bloom: true, effectsQuality: 'high', touchMode: 'auto',
+    renderScale: 1, bloom: true, effectsQuality: 'high', touchMode: 'auto', autoQuality: true,
   };
   try {
     const raw = JSON.parse(localStorage.getItem('dd_settings') || '{}');
@@ -72,6 +78,7 @@ function loadSettings() {
       bloom: raw.bloom !== false,
       effectsQuality: raw.effectsQuality === 'low' ? 'low' : 'high',
       touchMode: ['auto', 'on', 'off'].includes(raw.touchMode) ? raw.touchMode : 'auto',
+      autoQuality: raw.autoQuality !== false,
     };
   } catch { return defaults; }
 }
@@ -182,6 +189,10 @@ export class Game {
     this.summary = null;
     this.helloCooldown = 0;
     this.syncRetryAt = 0;
+    this.socketLost = false;
+    this.rejoinHoldUntil = 0;
+    this.rejoinTimer = null;
+    this.autoPerf = { factor: 1, bloomOff: false, effectsLow: false, winStart: 0, frames: 0, lowWindows: 0, warmUntil: 0, announced: false };
     this.currentCellId = 'bay';
     this.lastFeed = [];
     this.bannerUntil = 0;
@@ -313,15 +324,72 @@ export class Game {
     this.dom.hud?.classList.toggle('visual-alerts', s.visualAlerts !== false);
   }
 
+  // Effective render scale: saved setting times the session-only auto performance step-down.
+  effectiveRenderScale() {
+    const base = clamp(Number(this.settings.renderScale) || 1, 0.5, 1);
+    const factor = this.autoPerf ? clamp(Number(this.autoPerf.factor) || 1, 0.5, 1) : 1;
+    return clamp(base * factor, AUTO_PERF_FLOOR, 1);
+  }
+
   // Graphics options: render scale, bloom toggle and effects density.
   applyGraphics() {
     if (!this.renderer) return;
-    const scale = clamp(Number(this.settings.renderScale) || 1, 0.5, 1);
+    const auto = this.autoPerf || {};
+    const scale = this.effectiveRenderScale();
     const pr = Math.max(0.5, Math.min(window.devicePixelRatio || 1, 1.5) * scale);
     this.renderer.setPixelRatio(pr);
     this.renderer.setSize(window.innerWidth, Math.max(1, window.innerHeight), false);
-    if (this.bloomPass) this.bloomPass.enabled = this.settings.bloom !== false;
-    this.effects?.setQuality?.(this.settings.effectsQuality === 'low' ? 0.4 : 1);
+    if (this.bloomPass) this.bloomPass.enabled = this.settings.bloom !== false && !auto.bloomOff;
+    const lowFx = this.settings.effectsQuality === 'low' || !!auto.effectsLow;
+    this.effects?.setQuality?.(lowFx ? 0.4 : 1);
+  }
+
+  // Auto performance: step quality down when a live match runs slow. Saved settings never change.
+  resetAutoPerf(warm = true) {
+    const q = this.autoPerf;
+    if (!q) return;
+    q.factor = 1; q.bloomOff = false; q.effectsLow = false; q.lowWindows = 0;
+    q.winStart = 0; q.frames = 0; q.announced = false;
+    q.warmUntil = warm ? performance.now() + AUTO_PERF_WARMUP_MS : 0;
+    if (this.renderer) this.applyGraphics();
+  }
+
+  trackAutoPerf(now) {
+    const q = this.autoPerf;
+    if (!q) return;
+    const live = this.settings.autoQuality !== false && this.screenMode === 'match' && this.matchActive && !this.ended;
+    const visible = !document.hidden && document.visibilityState !== 'hidden';
+    if (!live || !visible || now < q.warmUntil) { q.winStart = 0; q.frames = 0; return; }
+    if (!q.winStart) { q.winStart = now; q.frames = 0; return; }
+    q.frames++;
+    const span = now - q.winStart;
+    if (span < AUTO_PERF_WINDOW_MS) return;
+    const fps = (q.frames * 1000) / span;
+    q.winStart = now; q.frames = 0;
+    if (span > AUTO_PERF_WINDOW_MS * 2.5) { q.lowWindows = 0; return; } // suspend / tab switch gap
+    if (fps >= AUTO_PERF_MIN_FPS) { q.lowWindows = 0; return; }
+    q.lowWindows++;
+    if (q.lowWindows >= 2 || fps < AUTO_PERF_SEVERE_FPS) this.stepDownAutoPerf(fps, now);
+  }
+
+  stepDownAutoPerf(fps, now) {
+    const q = this.autoPerf, s = this.settings;
+    if (!q || s.autoQuality === false) return;
+    const base = clamp(Number(s.renderScale) || 1, 0.5, 1);
+    const cur = this.effectiveRenderScale();
+    const next = Math.max(AUTO_PERF_FLOOR, Math.round(cur * 9) / 10);
+    let changed = false;
+    if (next < cur - 0.001) { q.factor = clamp(next / base, 0.5, 1); changed = true; }
+    const severe = fps < AUTO_PERF_SEVERE_FPS || next <= AUTO_PERF_FLOOR;
+    if (severe && !q.bloomOff && s.bloom !== false) { q.bloomOff = true; changed = true; }
+    if ((severe || q.bloomOff) && !q.effectsLow && s.effectsQuality !== 'low') { q.effectsLow = true; changed = true; }
+    q.lowWindows = 0; q.winStart = 0; q.frames = 0; q.warmUntil = now + AUTO_PERF_WARMUP_MS;
+    if (!changed) return;
+    this.applyGraphics();
+    if (!q.announced) {
+      q.announced = true;
+      this.addToast(`AUTO PERFORMANCE ON — RENDER SCALE ${Math.round(this.effectiveRenderScale() * 100)}%`, 'info');
+    }
   }
 
   identityClass() { return SHIP_CLASSES[this.identity?.shipClass] || SHIP_CLASSES.vanguard; }
@@ -639,6 +707,7 @@ export class Game {
       return;
     }
     this.updateMatch(dt, now, performance.now());
+    this.trackAutoPerf(now);
     this.updateWorldAmbient(dt);
     this.updateLights(dt);
     this.effects.update(dt, this.camera);
@@ -681,6 +750,8 @@ export class Game {
     if (this.dom.pingLayer) this.dom.pingLayer.replaceChildren();
     this.pickupState = this.world.pickups.map((p) => ({ id: p.id, active: true, respawnAt: 0 }));
     this.offlineBots = []; this.hazardTick = 0;
+    clearTimeout(this.rejoinTimer); this.rejoinTimer = null; this.rejoinHoldUntil = 0;
+    this.resetAutoPerf();
     this.botRender.forEach((h) => {
       h.pos.set(h.group.position.x, h.group.position.y, h.group.position.z);
       h.quat.identity(); h.flash = 0; h.forceSnap = true; h.lastFrac = 1; h.group.visible = false;
@@ -914,14 +985,17 @@ export class Game {
 
   computeHostPid(now) {
     let best = null, bestJ = Infinity, bestP = '';
-    const consider = (pid, j, joined, online, isSelf) => {
+    const consider = (pid, j, joined, online, isSelf, rejoinedAt = 0) => {
       if (!joined || !online) return;
       if (isSelf && j > 0 && now < this.hostGraceUntil) return;
+      if (isSelf && now < this.rejoinHoldUntil) return;
+      // A pilot who just reconnected waits briefly while they resync before taking command back.
+      if (!isSelf && rejoinedAt && now - rejoinedAt < REJOIN_SETTLE_MS) return;
       if (j < bestJ || (j === bestJ && pid < bestP)) { best = pid; bestJ = j; bestP = pid; }
     };
     if (this.joinedActive) consider(this.pid, this.joinOrder, true, true, true);
     for (const pl of this.players.values()) {
-      consider(pl.pid, pl.joinOrder, pl.joined, pl.online || (now - pl.lastRecv < 1200), false);
+      consider(pl.pid, pl.joinOrder, pl.joined, pl.online || (now - pl.lastRecv < 1200), false, pl.rejoinedAt || 0);
     }
     return best;
   }
@@ -974,18 +1048,52 @@ export class Game {
   // -------------------------------------------------------------------------
   onSocketReady(connectionId) {
     this.ownConnectionId = connectionId || null;
+    const rejoined = this.socketLost;
+    this.socketLost = false;
     if (this.screenMode !== 'match') return;
+    const now = performance.now();
     if (this.pendingJoin) {
       this.helloCooldown = 0; this.syncRetryAt = 0;
+      if (rejoined) {
+        this.joinRequestedAt = now;
+        this.setVisible('waiting-overlay', true);
+        if (this.dom.waitingText) this.dom.waitingText.textContent = 'LINK RESTORED — LINKING WITH CREW…';
+        this.addToast('LINK RESTORED — RELINKING WITH CREW', 'good');
+      }
       this.sendHello(false, true);
-    } else if (this.matchActive && !this.ended) {
+      this.opts.onRequestPresence?.();
+      return;
+    }
+    if (!this.matchActive || this.ended) return;
+    if (!rejoined) {
       this.sendHello(true, false);
       if (this.isHost) this.netAcc = NET_TICK;
+      return;
     }
+    // The link came back mid-mission. Hold off taking command so an acting host
+    // can answer the hello with a full sync, then resume normal host election.
+    const others = [...this.players.values()].some((pl) => pl.joined && (pl.online || now - pl.lastRecv < 1200));
+    if (others) this.rejoinHoldUntil = now + REJOIN_SETTLE_MS;
+    this.helloCooldown = 0; this.syncRetryAt = 0;
+    this.addToast('LINK RESTORED — RESYNCING CREW', 'good');
+    this.sendHello(true, true);
+    this.opts.onRequestPresence?.();
+    this.updateHost(now, true);
+    clearTimeout(this.rejoinTimer);
+    this.rejoinTimer = setTimeout(() => {
+      this.rejoinTimer = null;
+      if (this.screenMode !== 'match' || !this.matchActive || this.ended) return;
+      this.rejoinHoldUntil = 0;
+      this.updateHost(performance.now(), true);
+      if (this.isHost && this.hostSim) this.sendBatch(true);
+    }, REJOIN_SETTLE_MS + 120);
   }
 
   onSocketDisconnected() {
-    if (this.screenMode === 'match' && !this.ended) this.addToast('LINK INTERRUPTED — RECONNECTING', 'warn');
+    this.socketLost = true;
+    if (this.screenMode !== 'match' || this.ended) return;
+    this.addToast('LINK INTERRUPTED — RECONNECTING', 'warn');
+    if (this.pendingJoin && this.dom.waitingText) this.dom.waitingText.textContent = 'LINK LOST — RECONNECTING…';
   }
 
   sendHello(active, wantSync) {
@@ -1052,7 +1160,9 @@ export class Game {
     for (const pl of this.players.values()) {
       const was = pl.online;
       pl.online = set.has(pl.pid);
-      if (was && !pl.online) { pl.offlineAt = now; pl.hasRender = false; }
+      if (was && !pl.online) { pl.offlineAt = now; pl.hasRender = false; pl.rejoinedAt = 0; }
+      // A routine ticket renewal briefly drops presence; only a pilot asking for a resync (hello w=1)
+      // is treated as rejoined in handleHello().
       if (!pl.online && now - pl.lastRecv > 3500) pl.shipShield = 0;
     }
     if (!this.pendingJoin && this.matchActive) this.updateHost(now);
@@ -1076,6 +1186,7 @@ export class Game {
     if (!rec) return;
     rec.metaAt = now;
     if (data.a) {
+      if (!rec.online || data.w) rec.rejoinedAt = now;
       rec.joined = true; rec.online = true; rec.lastRecv = Math.max(rec.lastRecv, now - 250);
     }
     if (data.w && this.isHost && this.matchActive && !this.ended) {
@@ -1202,7 +1313,7 @@ export class Game {
         pid, joinOrder: j, name: `PILOT ${String(pid).slice(-3).toUpperCase()}`,
         team: Number.isFinite(+info.team) ? (+info.team === 1 ? 1 : 0) : 0,
         color: PLAYER_COLORS[((j % PLAYER_COLORS.length) + PLAYER_COLORS.length) % PLAYER_COLORS.length],
-        online: true, joined: false, offlineAt: 0, lastRecv: 0, metaAt: 0,
+        online: true, joined: false, offlineAt: 0, rejoinedAt: 0, lastRecv: 0, metaAt: 0,
         pos: new THREE.Vector3(), targetPos: new THREE.Vector3(), vel: new THREE.Vector3(),
         quat: new THREE.Quaternion(), targetQuat: new THREE.Quaternion(),
         shield: 100, energy: 100, boost: 100, alive: 1, flags: 0, shipShield: 100,
@@ -2749,6 +2860,9 @@ export class Game {
     s.bloom = s.bloom !== false;
     s.effectsQuality = s.effectsQuality === 'low' ? 'low' : 'high';
     s.touchMode = ['auto', 'on', 'off'].includes(s.touchMode) ? s.touchMode : 'auto';
+    s.autoQuality = s.autoQuality !== false;
+    const nextKeys = next || {};
+    if ('autoQuality' in nextKeys || 'renderScale' in nextKeys || 'bloom' in nextKeys || 'effectsQuality' in nextKeys) this.resetAutoPerf();
     try { localStorage.setItem('dd_settings', JSON.stringify(s)); } catch { /* ignore */ }
     this.audio.setVolume(s.volume);
     this.audio.setMusicVolume(s.musicVolume);
@@ -2761,6 +2875,8 @@ export class Game {
   leaveSession() {
     this.releaseLock();
     this.transport = null; this.roomCode = ''; this.pid = ''; this.pendingInfo = null; this.matchId = 0;
+    clearTimeout(this.rejoinTimer); this.rejoinTimer = null; this.rejoinHoldUntil = 0; this.socketLost = false;
+    this.resetAutoPerf(false);
     this.offline = false; this.offlineBots = [];
     this.me = null; this.hostSim = null; this.matchActive = false; this.ended = false; this.pendingJoin = false;
     this.joinedActive = false; this.isHost = false; this.hostPid = null; this.summary = null;

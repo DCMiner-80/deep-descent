@@ -14,9 +14,9 @@ import { getMapDef } from '../game/level.js';
 import {
   SHIP_CLASSES, LOADOUTS, COSMETICS, COSMETIC_KINDS, resolveSelection, cleanChat, KEY_ACTIONS, DEFAULT_KEYBINDS,
   keyLabel, normalizeFriendCode, getChallenges, challengeProgress, OBJECTIVES, PALETTES, runXp, newUnlocks,
-  levelFromXp, xpProgress, isKeyCode,
+  levelFromXp, xpProgress, isKeyCode, pickOpenRoom, offlineImportRuns,
 } from '../shared/features.js';
-import { Tutorial, tutorialDone } from './tutorial.js';
+import { Tutorial, tutorialDone, advancedTutorialDone } from './tutorial.js';
 import { TouchControls, isTouchDevice } from './touch.js';
 import { downloadResultCard } from './resultcard.js';
 
@@ -50,18 +50,63 @@ function offlineProfile() {
     const raw = JSON.parse(localStorage.getItem('dd_offline_profile') || '{}');
     const xp = Math.max(0, Math.floor(Number(raw.xp) || 0));
     return {
-      callsign: cleanCallsign(raw.callsign) || '', xp,
+      callsign: cleanCallsign(raw.callsign) || '', xp, importedBy: typeof raw.importedBy === 'string' ? raw.importedBy : '',
       identity: resolveSelection(raw.identity || {}, levelFromXp(xp)),
       runs: Array.isArray(raw.runs) ? raw.runs.slice(0, 30) : [],
     };
   } catch {
-    return { callsign: '', xp: 0, identity: resolveSelection({}, 1), runs: [] };
+    return { callsign: '', xp: 0, importedBy: '', identity: resolveSelection({}, 1), runs: [] };
   }
 }
 
 function saveOffline(p) {
   try { localStorage.setItem('dd_offline_profile', JSON.stringify(p)); } catch { /* ignore */ }
   state.offlineProfile = p;
+}
+
+// Offline XP, unlocks and records live in this browser only. Offer a one-time import to signed-in pilots.
+function refreshOfflineImport() {
+  const panel = $('offline-import-panel'); if (!panel) return;
+  const sub = state.user?.sub || '';
+  const prof = offlineProfile();
+  const runs = sub ? offlineImportRuns(prof.runs, state.pid) : [];
+  let dismissed = false;
+  try { dismissed = sessionStorage.getItem('dd_offline_import_dismissed') === sub; } catch { /* ignore */ }
+  const eligible = !!sub && prof.importedBy !== sub && !dismissed && runs.length > 0;
+  panel.classList.toggle('hidden', !eligible);
+  if (!eligible) return;
+  const text = $('offline-import-text');
+  if (text) text.textContent = `Offline progress on this device: LVL ${levelFromXp(prof.xp)} · ${prof.xp} XP · ${prof.runs.length} sortie${prof.runs.length === 1 ? '' : 's'}. Import the XP to this account?`;
+  const btn = $('offline-import-btn'); if (btn) btn.disabled = !runs.length;
+}
+
+async function importOfflineProgress() {
+  if (!state.user || state.busy) return;
+  const prof = offlineProfile();
+  const runs = offlineImportRuns(prof.runs, state.pid);
+  if (!runs.length) { appToast('No offline sorties to import.', 'warn'); return; }
+  state.busy = true;
+  const btn = $('offline-import-btn'); if (btn) { btn.disabled = true; btn.classList.add('loading'); }
+  try {
+    const res = await api.importOffline(runs);
+    prof.importedBy = state.user.sub; saveOffline(prof);
+    if (res?.profile) { state.profile = res.profile; syncIdentityToGame(); renderProfile(); }
+    $('offline-import-panel')?.classList.add('hidden');
+    appToast(`Imported +${res?.xpGained ?? 0} XP from offline sorties.`, 'good');
+    refreshHome();
+  } catch (err) {
+    if (err?.code === 'already_imported') {
+      prof.importedBy = state.user.sub; saveOffline(prof);
+      $('offline-import-panel')?.classList.add('hidden');
+      appToast('Offline progress was already imported to this account.', 'info');
+    } else if (err?.code === 'nothing_to_import') {
+      appToast('No offline sorties to import.', 'warn');
+    } else showError(err.message || 'Could not import offline progress.', 'app-error');
+  } finally {
+    state.busy = false;
+    if (btn) { btn.disabled = false; btn.classList.remove('loading'); }
+    refreshOfflineImport();
+  }
 }
 
 function loadMuted() {
@@ -212,6 +257,7 @@ function handleSocketStatus(status) {
     if (state.screen === 'game') game.onSocketDisconnected();
   } else if (status === 'connected') {
     sendPresence();
+    if (state.screen === 'room' && state.room) refreshRoomSilent(true).then(() => { if (state.screen === 'room') renderRoom(); });
   } else if (status === 'unauthorized') {
     appToast('Your session expired. Sign in again.', 'error');
     leaveRoom(true);
@@ -376,6 +422,7 @@ async function refreshHome() {
   }
   if (socialRes.status === 'fulfilled') { state.social = socialRes.value || null; renderSocial(); }
   if (chRes.status === 'fulfilled') { state.challenges = chRes.value || null; renderChallenges(); }
+  refreshOfflineImport();
 }
 
 function renderProfile() {
@@ -385,6 +432,9 @@ function renderProfile() {
   if ($('profile-xp-bar')) $('profile-xp-bar').style.width = `${clampPct(p.pct)}%`;
   if ($('profile-xp-text')) $('profile-xp-text').textContent = p.need ? `${p.into} / ${p.need} XP` : 'MAX LEVEL';
   $('onboard-hint')?.classList.toggle('hidden', tutorialDone());
+  const tutBtn = $('tutorial-btn');
+  if (tutBtn) tutBtn.textContent = tutorialDone() ? (advancedTutorialDone() ? 'Flight school' : 'Advanced flight school') : 'Flight school';
+  refreshOfflineImport();
 }
 
 function renderSocial() {
@@ -738,6 +788,37 @@ function showHero() {
 // ---------------------------------------------------------------------------
 // Room create / join / refresh
 // ---------------------------------------------------------------------------
+async function findGame() {
+  if (state.busy || !state.user) return;
+  state.busy = true;
+  const btn = $('find-game-btn'); if (btn) { btn.disabled = true; btn.classList.add('loading'); }
+  try {
+    const res = await api.listRooms();
+    const pick = pickOpenRoom(res?.rooms || []);
+    if (pick) {
+      state.busy = false;
+      if (btn) { btn.disabled = false; btn.classList.remove('loading'); }
+      appToast(`Joining ${pick.name || 'open mine'} (${pick.code}).`, 'info');
+      await joinRoom(pick.code);
+      return;
+    }
+    const callsign = currentCallsign(); setCallsign(callsign);
+    const created = await api.createRoom({
+      name: `${callsign}'s Run`, mode: 'coop', difficulty: 'pilot', map: 'abyss', maxPlayers: 8,
+      killLimit: KILL_LIMIT, roundMinutes: 6, botCount: 0, fillBots: false, isPrivate: false, callsign,
+    });
+    state.room = created.room; state.results = null;
+    history.replaceState(null, '', `/?room=${state.room.code}`);
+    appToast('No open mines. Opened a new one — share the code!', 'good');
+    await enterRoom(false);
+  } catch (err) {
+    showError(err.message || 'Could not find a game.', state.screen === 'home' ? 'app-error' : 'room-error');
+  } finally {
+    state.busy = false;
+    if (btn) { btn.disabled = false; btn.classList.remove('loading'); }
+  }
+}
+
 async function createRoom(ev) {
   ev.preventDefault();
   if (state.busy) return;
@@ -752,12 +833,13 @@ async function createRoom(ev) {
   const killLimit = Math.floor(Number($('create-kill')?.value) || KILL_LIMIT);
   const roundMinutes = Math.floor(Number($('create-round')?.value ?? 6));
   const botCount = mode === 'coop' ? 0 : Math.floor(Number($('create-bots')?.value) || 0);
+  const fillBots = mode === 'coop' ? false : !!$('create-fillbots')?.checked;
   const isPrivate = !!$('create-private')?.checked;
   const btn = $('create-btn');
   state.busy = true; btn.disabled = true; btn.classList.add('loading');
   $('app-error')?.classList.add('hidden');
   try {
-    const res = await api.createRoom({ name, mode, difficulty, map, maxPlayers, killLimit, roundMinutes, botCount, isPrivate, callsign });
+    const res = await api.createRoom({ name, mode, difficulty, map, maxPlayers, killLimit, roundMinutes, botCount, fillBots, isPrivate, callsign });
     state.room = res.room; state.results = null;
     history.replaceState(null, '', `/?room=${state.room.code}`);
     await enterRoom(false);
@@ -1018,6 +1100,7 @@ function syncSettingsUI() {
   if ($('set-effects')) $('set-effects').value = s.effectsQuality === 'low' ? 'low' : 'high';
   if ($('set-touch')) $('set-touch').value = s.touchMode || 'auto';
   if ($('set-alerts')) $('set-alerts').checked = s.visualAlerts !== false;
+  if ($('set-autoquality')) $('set-autoquality').checked = s.autoQuality !== false;
 }
 
 // ---------------------------------------------------------------------------
@@ -1161,7 +1244,11 @@ function handleOfflineEnd(summary) {
   });
   prof.xp += xpGained;
   const unlocks = newUnlocks(levelBefore, levelFromXp(prof.xp));
-  prof.runs.unshift({ ...summary, won: won ? 1 : 0, xpGained, when: Date.now() });
+  const importRun = {
+    mode: summary.mode, mapId: summary.mapId || game.world?.mapId || '', difficulty: game.matchDifficulty || 'pilot', outcome: summary.outcome,
+    score: meRow.score || 0, kills: meRow.kills || 0, duration: summary.duration || 0, escaped: !!meRow.escaped, won: !!won,
+  };
+  prof.runs.unshift({ ...summary, difficulty: importRun.difficulty, won: won ? 1 : 0, xpGained, importRun, when: Date.now() });
   prof.runs = prof.runs.slice(0, 30);
   saveOffline(prof);
   const enriched = { ...summary, xpGained, unlocks, offlineSaved: true };
@@ -1257,7 +1344,7 @@ function populateRoomSettings(room) {
   sp.classList.toggle('hidden', !room.isHost);
   if (!room.isHost) return;
   const playing = room.status === 'playing';
-  const sig = JSON.stringify([room.code, room.mode, room.map, room.difficulty, room.maxPlayers, room.killLimit, room.roundMinutes, room.botCount, room.relays, room.isPrivate, room.autoStart, room.autoRematch, room.status, room.objective || 'core', room.boss !== false, room.hazards !== false]);
+  const sig = JSON.stringify([room.code, room.mode, room.map, room.difficulty, room.maxPlayers, room.killLimit, room.roundMinutes, room.botCount, room.fillBots ? 1 : 0, room.relays, room.isPrivate, room.autoStart, room.autoRematch, room.status, room.objective || 'core', room.boss !== false, room.hazards !== false]);
   if (sp.dataset.sig !== sig && !sp.contains(document.activeElement)) {
     sp.dataset.sig = sig;
     const set = (id, v) => { const n = $(id); if (n) n.value = String(v); };
@@ -1278,6 +1365,7 @@ function populateRoomSettings(room) {
     setChoice('rs-round', round, round ? `${round} minute${round === 1 ? '' : 's'}` : 'No limit');
     setChoice('rs-bots', bots, bots === 1 ? '1 bot' : `${bots} bots`);
     set('rs-relays', room.relays === false ? '0' : '1');
+    if ($('rs-fillbots')) $('rs-fillbots').checked = !!room.fillBots;
     set('rs-objective', room.objective || 'core');
     if ($('rs-boss')) $('rs-boss').checked = room.boss !== false;
     if ($('rs-hazards')) $('rs-hazards').checked = room.hazards !== false;
@@ -1404,6 +1492,7 @@ async function saveRoomSettings() {
     killLimit: Math.floor(Number($('rs-kill').value) || KILL_LIMIT),
     roundMinutes: Math.floor(Number($('rs-round').value ?? 6)),
     botCount: Math.floor(Number($('rs-bots').value) || 0),
+    fillBots: !!$('rs-fillbots')?.checked,
     relays: $('rs-relays').value === '1',
     objective: $('rs-objective')?.value || 'core',
     boss: !!$('rs-boss')?.checked,
@@ -1442,8 +1531,8 @@ function renderRoom() {
     else if (objDef.id === 'drill') objective = 'Guard the mining drill while it cores the reactor, then extract the whole squad';
     objective += `${room.boss !== false ? ' · Watch for Core Warden Prime' : ''}${room.hazards !== false ? ' · Mine hazards active' : ''}`;
   }
-  if (room.mode === 'team') objective = `${TEAM_NAMES[0]} vs ${TEAM_NAMES[1]} — first squad to ${killLimit} kills. No friendly fire.`;
-  else if (room.mode === 'anarchy') objective = `First pilot to ${killLimit} kills${room.roundMinutes ? ` · ${room.roundMinutes} min timer` : ' · no round timer'}${room.botCount ? ` · ${room.botCount} bots` : ''}`;
+  if (room.mode === 'team') objective = `${TEAM_NAMES[0]} vs ${TEAM_NAMES[1]} — first squad to ${killLimit} kills. No friendly fire.${room.fillBots ? ' Bots fill empty slots at launch.' : ''}`;
+  else if (room.mode === 'anarchy') objective = `First pilot to ${killLimit} kills${room.roundMinutes ? ` · ${room.roundMinutes} min timer` : ' · no round timer'}${room.fillBots ? ' · bots fill empty slots at launch' : room.botCount ? ` · ${room.botCount} bots` : ''}`;
   $('room-brief-objective').textContent = objective;
   $('room-brief-mode').textContent = `${mode.name} · ${mapDef.name}`;
   $('room-brief-crew').textContent = `${room.members.length} / ${room.maxPlayers} pilots`;
@@ -1603,6 +1692,7 @@ $('create-form')?.addEventListener('submit', createRoom);
 $('join-form')?.addEventListener('submit', (e) => { e.preventDefault(); joinRoom($('join-code').value); });
 $('join-code')?.addEventListener('input', (e) => { e.target.value = e.target.value.toUpperCase().replace(/[^A-Z0-9]/g, '').slice(0, 4); });
 $('refresh-rooms')?.addEventListener('click', () => { refreshHome(); });
+$('find-game-btn')?.addEventListener('click', () => { findGame(); });
 $('leave-room-btn')?.addEventListener('click', () => leaveRoom());
 $('copy-code-btn')?.addEventListener('click', async () => {
   if (!state.room) return;
@@ -1673,6 +1763,10 @@ $('set-bloom')?.addEventListener('change', (e) => { game.updateSettings({ bloom:
 $('set-effects')?.addEventListener('change', (e) => { game.updateSettings({ effectsQuality: e.target.value === 'low' ? 'low' : 'high' }); syncSettingsUI(); });
 $('set-touch')?.addEventListener('change', (e) => { game.updateSettings({ touchMode: e.target.value }); syncSettingsUI(); applyTouchSetting(); });
 $('set-alerts')?.addEventListener('change', (e) => { game.updateSettings({ visualAlerts: e.target.checked }); syncSettingsUI(); });
+$('set-autoquality')?.addEventListener('change', (e) => {
+  game.updateSettings({ autoQuality: e.target.checked }); syncSettingsUI();
+  appToast(e.target.checked ? 'Auto performance on: quality drops if the frame rate falls.' : 'Auto performance off: saved graphics settings apply.', 'info');
+});
 $('perf-mode-btn')?.addEventListener('click', () => {
   game.updateSettings({ renderScale: 0.65, bloom: false, effectsQuality: 'low', visualAlerts: game.settings.visualAlerts });
   syncSettingsUI(); appToast('Performance mode on: 65% render scale, no bloom, lighter effects.', 'info');
@@ -1688,6 +1782,11 @@ $('pilot-bay-btn')?.addEventListener('click', () => { renderPilotBay(); $('pilot
 $('pilot-close-btn')?.addEventListener('click', () => $('pilot-overlay')?.classList.add('hidden'));
 $('hero-offline-btn')?.addEventListener('click', () => openSoloMenu());
 $('home-offline-btn')?.addEventListener('click', () => openSoloMenu());
+$('offline-import-btn')?.addEventListener('click', () => { importOfflineProgress(); });
+$('offline-dismiss-btn')?.addEventListener('click', () => {
+  try { if (state.user) sessionStorage.setItem('dd_offline_import_dismissed', state.user.sub); } catch { /* ignore */ }
+  refreshOfflineImport();
+});
 $('solo-back-btn')?.addEventListener('click', () => { if (state.user) { showScreen('home'); refreshHome(); } else showHero(); });
 $('solo-start-btn')?.addEventListener('click', () => startOfflineGame());
 $('solo-mode')?.addEventListener('change', syncSoloFields);
@@ -1737,6 +1836,28 @@ window.addEventListener('keydown', (e) => {
 document.addEventListener('pointerdown', () => { game.audio.init(); }, { once: false, passive: true });
 window.addEventListener('pagehide', () => { /* presence drops automatically; D1 host handover runs on next launch */ });
 window.addEventListener('focus', () => { if (state.screen === 'room' && state.room) refreshRoomSilent(true).then(() => { if (state.screen === 'room') renderRoom(); }); });
+
+// ---------------------------------------------------------------------------
+// Installable app (PWA): service worker + install prompt
+// ---------------------------------------------------------------------------
+let installPrompt = null;
+function syncInstallButtons() {
+  document.querySelectorAll('.install-app-btn').forEach((b) => b.classList.toggle('hidden', !installPrompt));
+}
+window.addEventListener('beforeinstallprompt', (e) => { e.preventDefault(); installPrompt = e; syncInstallButtons(); });
+window.addEventListener('appinstalled', () => { installPrompt = null; syncInstallButtons(); appToast('Deep Descent installed as an app.', 'good'); });
+for (const btn of document.querySelectorAll('.install-app-btn')) {
+  btn.addEventListener('click', async () => {
+    if (!installPrompt) return;
+    const prompt = installPrompt; installPrompt = null;
+    try { await prompt.prompt(); await prompt.userChoice.catch(() => null); } catch { /* ignore */ }
+    syncInstallButtons();
+  });
+}
+if ('serviceWorker' in navigator) {
+  const register = () => { navigator.serviceWorker.register('./sw.js', { scope: './' }).catch((err) => console.warn('service worker failed', err)); };
+  if (document.readyState === 'complete') register(); else window.addEventListener('load', register, { once: true });
+}
 
 boot().catch((err) => {
   console.error('boot failed', err);

@@ -12,7 +12,8 @@ Deep Descent is a browser-based 3D 6DOF mine shooter inspired by classic Descent
 - **Anarchy (free-for-all):** Set a kill target, an optional round timer, and up to 6 robots. The first pilot to the kill target wins, or the pilot with the most kills when time runs out.
 - **Team Anarchy:** Cyan Squad fights Orange Squad with no friendly fire. Teams auto-balance on join, pilots can switch squads in the lobby, team kills add to the squad score, and ships, nameplates and HUD use squad colors.
 - **Practice range:** A solo drill on Foundry Ring. No crew, no rankings.
-- **Offline solo (no account needed):** Play Mine Run, Anarchy or Team Anarchy against bots from the landing screen or the home screen. Offline sorties save XP, unlocks, local challenges and recent runs in this browser only.
+- **Offline solo (no account needed):** Play Mine Run, Anarchy or Team Anarchy against bots from the landing screen or the home screen. Offline sorties save XP, unlocks, local challenges and recent runs in this browser only. After the first visit the game also starts with no connection, and a supported browser can install it as an app.
+- **Offline progress import:** When you sign in on a device that has offline sorties, the home screen offers a one-time import of offline XP to your account. The server recomputes the XP from the saved runs; local records stay on the device.
 
 ### Objectives, hazards and boss (Mine Run)
 
@@ -38,15 +39,17 @@ Deep Descent is a browser-based 3D 6DOF mine shooter inspired by classic Descent
 - **Party invites:** Invite a friend to your room from the lobby. The invite appears on their home screen, where they can join or dismiss it.
 - **Mute, report and vote kick:** Mute a pilot on your screen, send a report, or vote to remove a disruptive pilot in the lobby. The room host cannot be vote-kicked.
 - **Chat filter:** Chat text is cleaned and common profanity is masked.
+- **Rate limits:** Room creation, room joins, friend requests, crew invites and reports have per-pilot limits. Over the limit, the request is refused and the pilot sees a "wait a moment" message.
+- **Report review:** Reports stay in the database. Pilots whose user IDs are listed in the `ADMIN_SUBS` environment variable can open `/admin/reports` to read reports and set each one to new, reviewed, dismissed or actioned.
 
 ### Accessibility, graphics and touch
 
-- **Flight school:** A short interactive tutorial on the practice range teaches mouse capture, thrust, weapons, the map and the pause menu. New pilots see a prompt on the home screen.
+- **Flight school:** A short interactive tutorial on the practice range teaches mouse capture, thrust, weapons, the map and the pause menu. New pilots see a prompt on the home screen. After the basics, an advanced track teaches the afterburner, flares, pings and radio, then a short briefing on relays, Core Warden Prime, hazards and revives. Every advanced lesson has a Next lesson button for touch and gamepad players.
 - **Keybinds:** Remap the main flight, weapon, map and radio keys in the pause menu. Arrow keys and digits 1-3 keep their standard behaviour, and mouse buttons and gamepads stay standard.
 - **Colour palettes:** Default, deuteranopia, protanopia, tritanopia and high-contrast palettes.
 - **HUD scale:** Scale the HUD corner panels from 80% to 130%.
 - **Visual alert cues:** Toggle the alarm frame, screen vignettes and radio banner.
-- **Graphics options:** Render scale, glow/bloom toggle, effects quality and one-click Performance and Quality modes.
+- **Graphics options:** Render scale, glow/bloom toggle, effects quality and one-click Performance and Quality modes. Auto performance is on by default: when the frame rate drops during a match, it lowers the display quality for that match without changing your saved settings.
 - **Touch controls:** On-screen sticks and buttons for phones and tablets, with Auto, Always on and Off modes. The HUD adapts to small screens.
 
 ### Result cards and validation
@@ -70,11 +73,15 @@ Deep Descent is a browser-based 3D 6DOF mine shooter inspired by classic Descent
 | Abyss Mine | 17 | Full expedition mine with tunnels, halls, a vertical shaft and a reactor core. |
 | Foundry Ring | 5 | Compact ring with a central hub, vault, loading dock and gantry. |
 | Crossfire | 5 | Compact four-arm cross with a reactor chapel and side galleries. |
+| Glass Trench | 6 | Compact six-room loop with a hall, vault, workshop, gallery and sealed reactor room. |
 
 Every layout works with every mode. Each match builds its mine from a shared seed, so all pilots see the same world.
 
 ### Lobby and crew tools
 
+- **Find a game:** The Find a game button on the home screen joins the open mine with the most pilots. If no mine is open, it opens a new public room and shows the code.
+- **Fill empty slots with bots:** In Anarchy and Team Anarchy the host can turn on Fill empty slots with bots. At launch the game adds robots for every empty pilot slot, up to six. Pilots who drop in mid-match get the same robots.
+- **Reconnect:** If the realtime link drops, or a background tab wakes up, the game retries, rejoins the room and resyncs crew state from the host.
 - Four-character room codes, invite links and an Open Mines list.
 - Private rooms hidden from Open Mines; pilots join with the code.
 - Host room settings: mode, layout, robot difficulty, max pilots, kill target, round timer, Anarchy bots, reactor defense (relays on or off), Mine Run objective, Core Warden Prime boss and mine hazards.
@@ -125,7 +132,7 @@ Every layout works with every mode. Each match builds its mine from a shared see
 | `Enter` | Open crew chat |
 | `Esc` | Release the mouse / pause menu and settings |
 
-The pause menu has mouse sensitivity, field of view (60–110), master volume, music volume, invert Y, flight assist, mute, HUD scale, colour palette, render scale, effects quality, touch controls, visual alert cues, glow/bloom, Performance/Quality presets and key rebinding. A connected gamepad works too: left stick aims, right stick thrusts, bumpers roll, triggers fire, `A` boosts, `B` fires a flare, and `X` / `Y` cycle weapons.
+The pause menu has mouse sensitivity, field of view (60–110), master volume, music volume, invert Y, flight assist, mute, HUD scale, colour palette, render scale, effects quality, touch controls, visual alert cues, glow/bloom, auto performance, Performance/Quality presets and key rebinding. A connected gamepad works too: left stick aims, right stick thrusts, bumpers roll, triggers fire, `A` boosts, `B` fires a flare, and `X` / `Y` cycle weapons.
 
 On phones and tablets, touch controls add a FLY stick, an AIM pad and buttons for FIRE, MSL, BOOST, FLARE, NEXT, MAP, up/down, roll left/right and pause.
 
@@ -156,17 +163,21 @@ Local data stays in `.wrangler/state`.
 | `npm run dev` | Build, then start the local realtime helper and app Worker. |
 | `npm run build` | Bundle the browser app, CSS, fonts and Worker into `dist/`. |
 | `npm run check` | Syntax-check all source files, verify HUD element IDs and game method calls, then run a production build. |
-| `npm test` | Run the Node test suite for shared rules: XP, unlocks, challenges, result validation, chat filter, keybinds and more. |
+| `npm test` | Run the Node test suite: shared rules (XP, unlocks, challenges, result validation, chat filter, keybinds), Worker routes and helpers, map layouts and tutorial tracks. |
+| `npm run smoke` | Check a deployed site (default production) for the app shell, assets, health, session, service worker and manifest. Use `npm run smoke -- --local` to reuse or start the local Workers and run a two-client room flow. |
 
-`dist/` is generated and is not committed. GitHub Actions runs `npm run check` and `npm test` on every push and pull request.
+`dist/` is generated and is not committed. GitHub Actions runs `npm run check`, `npm test` and the local smoke test on every push and pull request. A second workflow runs the live production smoke check every 15 minutes (after the repository is pushed to GitHub).
 
 ## Project layout
 
 ```text
 public/index.html          App shell, screens, HUD markup and manual
+public/sw.js               Service worker: caches the app shell and static files for offline play
+public/manifest.webmanifest App manifest: installable app name, icons and colors
+public/icons/              App icons (192, 512 and maskable 512 PNG)
 src/client/main.js         Boot, auth screens, lobby UI, settings, chat, results, offline play, social UI
 src/client/styles.css      App styles
-src/client/tutorial.js     Flight School onboarding card
+src/client/tutorial.js     Flight School onboarding (basic and advanced tracks)
 src/client/touch.js        On-screen touch controls for phones and tablets
 src/client/resultcard.js   After-action result card PNG generator
 src/shared/config.js       Modes, weapons, robots, power-ups and shared helpers
@@ -182,9 +193,14 @@ src/game/net.js            HTTP API client and realtime room socket wrapper
 src/worker.js              Worker API: auth, rooms, realtime tickets, results, D1 schema
 public assets              index.html and anything copied into dist/public
 freebuff-realtime/         Local and managed Freebuff Realtime helper (see its README)
-scripts/                   build, check and dev launch scripts
-tests/                     Node test suite (node --test)
-.github/workflows/ci.yml   CI workflow: check and test on push and pull requests
+scripts/build.mjs          Bundles the app and stamps the service worker cache name with a build hash.
+scripts/check.mjs          Syntax, HUD and method checks plus a production build.
+scripts/smoke.mjs          Post-deploy checks and the local two-client room smoke test.
+scripts/icons.mjs          Regenerates the app icons with no extra dependencies.
+tests/                     Node test suite (node --test): features, api, maps and tutorial
+tests/features.test.mjs   Shared rules, offline import payload and Find a game pick
+.github/workflows/ci.yml   CI workflow: check, tests and local smoke on push and pull requests
+.github/workflows/uptime.yml  Scheduled production smoke check every 15 minutes
 freebuff-site.json         Freebuff Sites deploy manifest
 wrangler.jsonc             Local Wrangler configuration (not used by Sites)
 ```
@@ -192,10 +208,12 @@ wrangler.jsonc             Local Wrangler configuration (not used by Sites)
 ## Architecture
 
 - **Client:** Three.js renders the 3D scene. Gameplay, flight physics, weapons and effects run in `src/game/`. The browser bundle is built with esbuild from `src/client/main.js` into `dist/public/app.js`.
+- **Realtime reconnect:** The Freebuff Realtime client retries the ticket and socket with backoff, and retries at once when the browser comes back online or the tab becomes visible. After a drop during a match, the game requests a full state sync from the host, re-sends presence and resumes. Routine ticket renewal does not count as a host change.
+- **Offline app and install:** A service worker (`public/sw.js`) precaches the shell, app bundle, styles, manifest and icons under a cache name stamped with a build hash. Page loads try the network first and fall back to the cached shell, including when the origin answers with a 5xx error. `/api/*`, `/auth/*` and `/admin/*` are never cached, and realtime sockets pass through. The build stamps the hash into `dist/public/sw.js` on every build, so a new deploy replaces the old cache.
 - **Match host:** The lowest-numbered online pilot acts as the match host. In Mine Run the host simulation owns robot state, shield relays, reactor health and the 90 second meltdown timer, and shares snapshots over the realtime channel. Other pilots send positions, shots and events such as pickups and damage. If the host leaves, host command moves to the next online pilot.
-- **Worker (`src/worker.js`):** Serves the static assets and handles `/api/*` routes: session, user profile and loadout, rooms (create, join, leave, settings, ready, team, kick, vote-kick, state snapshots, start, finish, ping), leaderboard with map/mode filters, challenges, social (friends, requests, invites, recent pilots), reports, health and realtime tickets. Writes require a same-origin request. Room actions are scoped to the signed-in `user.sub`.
+- **Worker (`src/worker.js`):** Serves the static assets and handles `/api/*` routes: session, user profile and loadout, offline progress import, rooms (create, join, leave, settings, ready, team, kick, vote-kick, state snapshots, start, finish, ping), leaderboard with map/mode filters, challenges, social (friends, requests, invites, recent pilots), reports, health and realtime tickets. `/admin/reports` serves the report review page for admins. Writes require a same-origin request. Room actions are scoped to the signed-in `user.sub`. Room creation, joins, friend requests, invites and reports have per-pilot rate limits.
 - **Server match referee:** The Worker stores the match clock and host state snapshots for each online room and checks room rule ownership (host only settings and start). It does not run the full flight physics. Each finished run is validated against the match clock, kill target and stat limits before the Worker logs the run and awards XP and unlocks.
-- **Database:** Cloudflare D1 (`DB` binding) with tables `users`, `rooms`, `room_members`, `runs`, `friendships`, `room_invites`, `reports`, `kick_votes` and `run_participants`. Schema setup and additive migrations run lazily on the first API request. Old rooms are cleaned up, but `runs` are kept for leaderboard history.
+- **Database:** Cloudflare D1 (`DB` binding) with tables `users`, `rooms`, `room_members`, `runs`, `friendships`, `room_invites`, `reports`, `kick_votes`, `run_participants` and `rate_events`. Schema setup and additive migrations run lazily on the first API request. Additive migrations add report review fields, the one-time offline import flag, the fill-bots switch, the launched bot count and the `rate_events` table. Old rooms are cleaned up, but `runs` are kept for leaderboard history.
 - **Realtime:** Freebuff Realtime (`REALTIME` binding) rooms named `room:<CODE>`. The Worker validates membership before issuing a one-use ticket. Room lifecycle events are published by the Worker, and pilots broadcast presence, sync batches, shots, pings and chat over the room socket. In local dev, the browser connects through the app Worker's `/api/realtime/socket` proxy.
 - **Auth:** Freebuff OIDC through `@freebuff/auth`. The production site uses the Freebuff auth issuer and client ID; local development uses guest identity only.
 
@@ -203,8 +221,10 @@ wrangler.jsonc             Local Wrangler configuration (not used by Sites)
 
 The game is deployed on **Freebuff Sites** at https://deep-descent-x0e4wn.freebuff.site.
 
-- Build output: `dist/worker.js` (Worker module) and `dist/public/` (static assets), described by `freebuff-site.json` with `realtime: true`.
+- Build output: `dist/worker.js` (Worker module) and `dist/public/` (static assets, including `sw.js`, `manifest.webmanifest` and `icons/`), described by `freebuff-site.json` with `realtime: true`.
 - Freebuff Sites injects the `DB` (D1), `REALTIME` and `ASSETS` bindings and the auth settings on deploy.
+- Optional: set `ADMIN_SUBS` in the site environment to the comma-separated Freebuff user IDs (`sub` values) that may review reports at `/admin/reports`. If it is not set, nobody can open the reports page.
+- After each deploy, run `npm run smoke` (defaults to the production URL) or `npm run smoke -- --url <origin>`. It bypasses caches, prints one line per check and exits non-zero on failure. A 502 "Site unavailable" answer means the origin needs a redeploy. The Uptime workflow runs the same check against production every 15 minutes once the repository is pushed to GitHub; check the Actions tab for failures.
 - For any other Workers deployment, provide:
   - a D1 database bound as `DB`,
   - a Freebuff Realtime Durable Object binding as `REALTIME` (the helper source is in `freebuff-realtime/`),
@@ -216,7 +236,7 @@ The game is deployed on **Freebuff Sites** at https://deep-descent-x0e4wn.freebu
 
 ## Verification
 
-Run `npm run check` to verify syntax, HUD ID consistency, game method resolution and the production build. Run `npm test` to run the shared-rule test suite. CI runs both on every push and pull request. For a manual end-to-end test, run `npm run dev`, open two tabs with `?dev=alice` and `?dev=bob`, create a room, join it in the second tab, and test lobby settings, chat and a match. You can also open the home screen and launch an offline solo sortie without signing in.
+Run `npm run check` to verify syntax, HUD ID consistency, game method resolution and the production build. Run `npm test` to run the Node test suite. Run `npm run smoke -- --local` to build, start the local Workers and run the static checks plus a two-client room flow. CI runs all three on every push and pull request. For a manual end-to-end test, run `npm run dev`, open two tabs with `?dev=alice` and `?dev=bob`, create a room, join it in the second tab, and test lobby settings, chat and a match. You can also open the home screen and launch an offline solo sortie without signing in.
 
 ## Built with
 

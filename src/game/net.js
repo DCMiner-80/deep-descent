@@ -54,6 +54,8 @@ async function request(path, { method = 'GET', body = undefined, timeoutMs = 150
         not_friends: 'Add that pilot as a friend first.',
         request_not_found: 'That friend request is no longer pending.',
         invite_not_found: 'That crew invite expired.',
+        already_imported: 'Offline progress was already imported to this account.',
+        nothing_to_import: 'No offline runs to import.',
       };
       throw new ApiError(messages[code] || `Request failed (${res.status}).`, res.status, code);
     }
@@ -95,6 +97,7 @@ export const api = {
   challenges: () => request('/api/challenges'),
   saveLoadout: (payload) => request('/api/me/loadout', { method: 'POST', body: payload }),
   report: (payload) => request('/api/reports', { method: 'POST', body: payload }),
+  importOffline: (runs) => request('/api/me/import-offline', { method: 'POST', body: { runs } }),
   voteKick: (code, payload) => request(`/api/rooms/${encodeURIComponent(code)}/vote-kick`, { method: 'POST', body: payload }),
   syncState: (code, payload) => request(`/api/rooms/${encodeURIComponent(code)}/state`, { method: 'POST', body: payload }),
   tickets: () => request('/api/tickets'),

@@ -26,6 +26,17 @@ export function connectRealtime({ ticketUrl = '/api/realtime/ticket', room, onMe
     const delay = Math.min(30_000, 500 * 2 ** Math.min(retry++, 6)) * (0.5 + Math.random());
     timer = setTimeout(() => { timer = undefined; open(); }, delay);
   };
+  // When the network returns or the tab wakes up, retry right away instead of waiting out the backoff.
+  const wake = () => {
+    if (stopped || socket || pending || !timer) return;
+    clearTimeout(timer); timer = undefined;
+    retry = 0;
+    open();
+  };
+  const onOnline = () => wake();
+  const onVisible = () => { if (document.visibilityState === 'visible') wake(); };
+  window.addEventListener('online', onOnline);
+  document.addEventListener('visibilitychange', onVisible);
   async function open() {
     if (stopped || pending) return;
     onStatus('connecting');
@@ -80,6 +91,10 @@ export function connectRealtime({ ticketUrl = '/api/realtime/ticket', room, onMe
   return {
     broadcast(event, data) { return send({ type: 'broadcast', event, data }); },
     presence(data) { return send({ type: 'presence', data }); },
-    close() { stopped = true; clearTimeout(timer); pending?.abort(); retire(socket); onStatus('closed'); },
+    close() {
+      stopped = true; clearTimeout(timer); pending?.abort(); retire(socket);
+      window.removeEventListener('online', onOnline); document.removeEventListener('visibilitychange', onVisible);
+      onStatus('closed');
+    },
   };
 }

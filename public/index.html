@@ -6,6 +6,8 @@
   <title>Deep Descent — 6DOF Mine Combat</title>
   <meta name="description" content="A six-degree-of-freedom mine shooter for up to eight pilots. Crew up for a co-op reactor run or fight free-for-all Anarchy over the internet." />
   <meta name="theme-color" content="#050a12" />
+  <link rel="manifest" href="./manifest.webmanifest" />
+  <link rel="apple-touch-icon" href="./icons/icon-192.png" />
   <link rel="icon" href="data:image/svg+xml;base64,PHN2ZyB4bWxucz0naHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmcnIHZpZXdCb3g9JzAgMCA2NCA2NCc+PHJlY3Qgd2lkdGg9JzY0JyBoZWlnaHQ9JzY0JyByeD0nMTAnIGZpbGw9JyMwNTBhMTInLz48ZyB0cmFuc2Zvcm09J3RyYW5zbGF0ZSgxNiAxNCkgc2tld1goLTE2KSc+PHJlY3QgeD0nMCcgeT0nMTInIHdpZHRoPSc4JyBoZWlnaHQ9JzI2JyBmaWxsPScjNDJmNWU2Jy8+PHJlY3QgeD0nMTMnIHk9JzQnIHdpZHRoPSc4JyBoZWlnaHQ9JzM0JyBmaWxsPScjZmZkMTY2Jy8+PHJlY3QgeD0nMjYnIHk9JzE2JyB3aWR0aD0nOCcgaGVpZ2h0PScyMicgZmlsbD0nIzQyZjVlNicgZmlsbC1vcGFjaXR5PScuNzUnLz48L2c+PC9zdmc+" type="image/svg+xml" />
   <link rel="stylesheet" href="./app.css" />
 </head>
@@ -38,10 +40,11 @@
           <a id="signin-btn" class="btn btn-primary btn-lg" href="/auth/freebuff/signin?returnTo=%2F"><span class="btn-ico">▸</span> Sign in with Freebuff</a>
           <a href="#manual-card" class="btn btn-ghost btn-lg">Flight manual</a>
           <button id="hero-offline-btn" class="btn btn-ghost btn-lg" type="button">Play offline</button>
+          <button id="hero-install-btn" class="btn btn-ghost btn-lg install-app-btn hidden" type="button">Install app</button>
         </div>
         <div class="feature-row">
           <div class="feature"><b>8</b><span>pilots per mine</span></div>
-          <div class="feature"><b>3</b><span>mine layouts</span></div>
+          <div class="feature"><b>4</b><span>mine layouts</span></div>
           <div class="feature"><b>6DOF</b><span>full 3D flight</span></div>
           <div class="feature"><b>3</b><span>online modes</span></div>
         </div>
@@ -90,6 +93,7 @@
         <span class="brand-tag">MINE COMBAT NET</span>
       </div>
       <div class="topbar-right">
+        <button id="install-btn" class="icon-btn install-app-btn hidden" type="button" title="Install Deep Descent as an app">INSTALL APP</button>
         <button id="mute-btn" class="icon-btn" type="button" title="Toggle sound">SOUND ON</button>
         <div class="user-chip"><span class="user-dot"></span><span id="user-name">PILOT</span></div>
         <form method="post" action="/auth/freebuff/signout" class="signout-form">
@@ -137,6 +141,15 @@
             </div>
           </div>
 
+          <div id="offline-import-panel" class="panel offline-import-panel hidden">
+            <div class="panel-head"><span class="panel-kicker">SYNC</span><h3>OFFLINE PROGRESS FOUND</h3></div>
+            <p class="hint" id="offline-import-text"></p>
+            <div class="settings-actions">
+              <button id="offline-import-btn" class="btn btn-primary btn-sm" type="button">Import XP to account</button>
+              <button id="offline-dismiss-btn" class="btn btn-ghost btn-sm" type="button">Not now</button>
+            </div>
+          </div>
+
           <form id="create-form" class="panel create-panel" autocomplete="off">
             <div class="panel-head"><span class="panel-kicker">02</span><h3>OPEN A NEW MINE</h3></div>
             <div class="form-grid">
@@ -158,6 +171,7 @@
                   <option value="abyss">Abyss Mine — 17 rooms</option>
                   <option value="arena">Foundry Ring — compact</option>
                   <option value="circuit">Crossfire — compact</option>
+                  <option value="trench">Glass Trench — 6 rooms</option>
                 </select>
               </label>
               <label class="field">
@@ -199,6 +213,9 @@
                   <option value="4">4 bots</option><option value="6">6 bots</option>
                 </select>
               </label>
+              <label class="setting-check field-wide pvp-field hidden" id="create-fillbots-field">
+                <input id="create-fillbots" type="checkbox" /><span>Fill empty slots with bots at launch (up to 6)</span>
+              </label>
               <label class="setting-check field-wide" id="create-private-field">
                 <input id="create-private" type="checkbox" /><span>Private room — only pilots with the code can join, and it is hidden from Open Mines</span>
               </label>
@@ -229,7 +246,10 @@
           <div class="panel rooms-panel">
             <div class="panel-head panel-head-row">
               <div><span class="panel-kicker">LIVE</span><h3>OPEN MINES</h3></div>
-              <button id="refresh-rooms" class="icon-btn" type="button">REFRESH</button>
+              <div>
+                <button id="find-game-btn" class="btn btn-secondary btn-sm" type="button">Find a game</button>
+                <button id="refresh-rooms" class="icon-btn" type="button">REFRESH</button>
+              </div>
             </div>
             <div id="room-list" class="room-list"><div class="empty-state">Scanning for open mines…</div></div>
           </div>
@@ -254,7 +274,7 @@
               <span class="mono dim" id="records-updated"></span>
             </div>
             <div class="record-filters">
-              <label class="field field-small"><span>Map</span><select id="rec-map"><option value="">All maps</option><option value="abyss">Abyss Mine</option><option value="arena">Foundry Ring</option><option value="circuit">Crossfire</option></select></label>
+              <label class="field field-small"><span>Map</span><select id="rec-map"><option value="">All maps</option><option value="abyss">Abyss Mine</option><option value="arena">Foundry Ring</option><option value="circuit">Crossfire</option><option value="trench">Glass Trench</option></select></label>
               <label class="field field-small"><span>Mode</span><select id="rec-mode"><option value="">All modes</option><option value="coop">Mine Run</option><option value="anarchy">Anarchy</option><option value="team">Team Anarchy</option></select></label>
             </div>
             <div id="records-awards" class="awards-row"></div>
@@ -321,6 +341,7 @@
               <option value="abyss">Abyss Mine — 17 rooms</option>
               <option value="arena">Foundry Ring — compact</option>
               <option value="circuit">Crossfire — compact</option>
+              <option value="trench">Glass Trench — 6 rooms</option>
             </select>
           </label>
           <label class="field"><span>Difficulty</span>
@@ -415,6 +436,7 @@
                   <option value="abyss">Abyss Mine — 17 rooms</option>
                   <option value="arena">Foundry Ring — compact</option>
                   <option value="circuit">Crossfire — compact</option>
+                  <option value="trench">Glass Trench — 6 rooms</option>
                 </select>
               </label>
               <label class="field"><span>Robots</span>
@@ -464,6 +486,7 @@
               <label class="setting-check"><input id="rs-private" type="checkbox" /><span>Private room (code only)</span></label>
               <label class="setting-check"><input id="rs-autostart" type="checkbox" /><span>Auto-start in lobby when every pilot is ready</span></label>
               <label class="setting-check"><input id="rs-rematch" type="checkbox" /><span>Auto-rematch after a run when every pilot is ready</span></label>
+              <label class="setting-check pvp-field"><input id="rs-fillbots" type="checkbox" /><span>Fill empty slots with bots at launch (up to 6)</span></label>
               <label class="setting-check coop-field"><input id="rs-boss" type="checkbox" /><span>Core Warden Prime boss (3 phases)</span></label>
               <label class="setting-check"><input id="rs-hazards" type="checkbox" /><span>Environmental hazards (plasma vents, cryo leaks, shock fields)</span></label>
             </div>
@@ -656,6 +679,7 @@
         </label>
         <label class="setting-check"><input id="set-alerts" type="checkbox" /><span>Visual alert cues (alarm border, radio banner, warning flashes)</span></label>
         <label class="setting-check"><input id="set-bloom" type="checkbox" /><span>Glow / bloom post-processing</span></label>
+        <label class="setting-check"><input id="set-autoquality" type="checkbox" checked /><span>Auto performance — lower render scale when frame rate drops</span></label>
       </div>
       <div class="settings-quick">
         <button id="perf-mode-btn" class="btn btn-secondary btn-sm" type="button">Performance mode</button>

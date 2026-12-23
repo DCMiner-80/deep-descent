@@ -50,6 +50,18 @@ const CIRCUIT_CELLS = [
   { id: 'south', name: 'Ore Works', kind: 'workshop', c: [0, 0, 38], h: [16, 12, 16], portals: { nz: 'hub' } },
 ];
 
+// ---------------------------------------------------------------------------
+// Glass Trench (compact six-room loop with a tall prism gallery and core)
+// ---------------------------------------------------------------------------
+const TRENCH_CELLS = [
+  { id: 'bay', name: 'Landing Bay', kind: 'start', c: [-40, 0, 0], h: [18, 12, 18], portals: { px: 'hub' } },
+  { id: 'hub', name: 'Trench Hub', kind: 'hall', c: [0, 0, 0], h: [22, 14, 22], portals: { nx: 'bay', px: 'vault', pz: 'works' } },
+  { id: 'vault', name: 'Glass Vault', kind: 'vault', c: [44, 0, 0], h: [22, 14, 22], portals: { nx: 'hub', pz: 'glass' } },
+  { id: 'works', name: 'Mirror Works', kind: 'workshop', c: [0, 0, 44], h: [22, 14, 22], portals: { nz: 'hub', px: 'glass' } },
+  { id: 'glass', name: 'Prism Gallery', kind: 'gallery', c: [44, 0, 44], h: [22, 15, 22], portals: { nx: 'works', nz: 'vault', pz: 'reactor' } },
+  { id: 'reactor', name: 'Glass Core', kind: 'reactor', c: [44, 0, 86], h: [20, 16, 20], portals: { nz: 'glass' } },
+];
+
 export const CELL_BY_ID = Object.fromEntries(CELLS.map((c) => [c.id, c]));
 export const PLAYER_RADIUS = 1.45;
 export const BOT_MARGIN = 1.9;
@@ -215,8 +227,45 @@ const MAP_DEFS = {
       { type: 'repair', cell: 'bay', pos: [-40, 6, 0] },
     ],
     botSpawns: [
-      ['hub', 'drone', -10, 6, -10], ['hub', 'wasp', 10, -6, 10], ['north', 'sentry', 0, 3, -42],
-      ['south', 'driller', 0, -4, 42], ['east', 'warden', -6, 4, 8], ['hub', 'bomber', 8, 6, 14],
+      ['hub', 'drone', -10, 6, -10], ['hub', 'wasp', 10, -6, 10], ['north', 'sentry', 0, 3, -6],
+      ['south', 'driller', 0, -4, 4], ['east', 'warden', -6, 4, 8], ['hub', 'bomber', 8, 6, 14],
+    ],
+  },
+  trench: {
+    id: 'trench', name: 'Glass Trench', desc: 'Compact six-room loop around a tall prism gallery. Fast rotation and a bright, open core.',
+    cells: TRENCH_CELLS, reactorCell: 'reactor', exitCell: 'bay', reactorPos: [44, 2, 86], exitPos: [-44, -8.4, -8],
+    startSpawns: [
+      [-50, -2, -4], [-50, -2, 4], [-52, 3, 0], [-48, 4, 2], [-48, 3, -3], [-46, -4, 3], [-53, 0, 5], [-53, 0, -5],
+    ].map((p) => ({ p, q: [0, -Math.SQRT1_2, 0, Math.SQRT1_2] })),
+    arenaSpawns: [
+      [0, -8, -12], [0, 8, 12], [-12, 0, 0], [12, 0, -10], [-12, 8, 14], [12, -8, -14], [0, 0, 14], [-14, 0, -14],
+      [34, 4, 10], [54, -4, -10], [38, -6, -12], [50, 6, 12],
+      [-12, -4, 34], [12, 4, 54], [-6, 6, 50], [8, -6, 36],
+      [34, 6, 34], [54, -6, 54], [40, -8, 52], [48, 8, 36],
+      [30, -6, 74], [58, 6, 98],
+    ],
+    teamSpawns: [
+      [34, 4, 10], [54, -4, -10], [38, -6, -12], [50, 6, 12],
+      [-12, -4, 34], [12, 4, 54], [-6, 6, 50], [8, -6, 36],
+    ],
+    pickups: [
+      ['bay', 'shield', -32, 5, -10], ['hub', 'energy', 14, 8, 14], ['hub', 'ammo', -14, -8, -14],
+      ['vault', 'shield', 58, -8, 10], ['vault', 'energy', 28, 6, -12],
+      ['works', 'ammo', 12, 6, 56], ['works', 'shield', -14, -6, 30],
+      ['glass', 'energy', 58, 8, 34], ['glass', 'ammo', 30, -8, 58],
+      ['reactor', 'shield', 28, 8, 100],
+    ],
+    powerups: [
+      { type: 'quad', cell: 'hub', pos: [0, 10, 0] },
+      { type: 'haste', cell: 'glass', pos: [44, 10, 44] },
+      { type: 'repair', cell: 'works', pos: [-10, 8, 44] },
+    ],
+    botSpawns: [
+      ['hub', 'drone', -12, 6, 12], ['hub', 'wasp', 12, -6, -12], ['hub', 'driller', 6, 4, 2],
+      ['vault', 'wasp', -10, 4, 12], ['vault', 'sentry', 14, 8, -10], ['vault', 'warden', 4, -6, -10],
+      ['works', 'drone', 10, -5, -8], ['works', 'bomber', -10, 4, 10],
+      ['glass', 'wasp', 8, 6, -8], ['glass', 'driller', -10, -4, 8],
+      ['reactor', 'warden', 12, 6, 12], ['reactor', 'sentry', 12, 8, -12],
     ],
   },
 };

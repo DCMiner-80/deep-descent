@@ -7,6 +7,7 @@ import {
   getChallenges, challengeProgress, utcDayKey, utcWeekKey,
   validateRunResult, cleanChat, KEY_ACTIONS, DEFAULT_KEYBINDS, normalizeKeybinds, keyLabel,
   normalizeFriendCode, OBJECTIVES, OBJECTIVE_IDS, HAZARD_TYPES, BOSS, PALETTES, SAFETY_REASONS,
+  pickOpenRoom, offlineImportRuns,
 } from '../src/shared/features.js';
 
 test('ship classes have finite balanced multipliers', () => {
@@ -340,4 +341,41 @@ test('objectives, hazards and boss constants are well-formed', () => {
   assert.ok(Array.isArray(BOSS.phases) && BOSS.phases.length >= 2);
   assert.ok(BOSS.phases[0].at > BOSS.phases[1].at);
   assert.ok(BOSS.phases[1].fireRate > BOSS.phases[0].fireRate);
+});
+
+test('pickOpenRoom prefers open lobbies with the most pilots', () => {
+  const rooms = [
+    { code: 'AAAA', status: 'playing', members: 4, maxPlayers: 8 },
+    { code: 'BBBB', status: 'lobby', members: 2, maxPlayers: 4 },
+    { code: 'CCCC', status: 'lobby', members: 3, maxPlayers: 8 },
+    { code: 'DDDD', status: 'lobby', members: 4, maxPlayers: 4 },
+  ];
+  assert.equal(pickOpenRoom(rooms).code, 'CCCC');
+  assert.equal(pickOpenRoom([rooms[0]]).code, 'AAAA');
+  assert.equal(pickOpenRoom([rooms[3]]), null);
+  assert.equal(pickOpenRoom([]), null);
+  assert.equal(pickOpenRoom(null), null);
+});
+
+test('offlineImportRuns builds a sanitized import payload', () => {
+  const runs = [
+    { mode: 'coop', mapId: 'trench', outcome: 'complete', duration: 300.7, xpGained: 999, importRun: { mode: 'coop', mapId: 'trench', difficulty: 'ace', outcome: 'complete', score: 4200.9, kills: 12.8, duration: 301.2, escaped: true, won: true } },
+    { mode: 'anarchy', mapId: 'arena', outcome: 'anarchy', score: 10, duration: 80, won: 1, players: [] },
+    { mode: 'team', mapId: 'nope', outcome: 'anarchy', duration: 0, won: 0, players: [{ pid: 'p1', score: 900, kills: 4, escaped: 0 }] },
+    { mode: 'bad', mapId: 'arena', outcome: 'anarchy' },
+  ];
+  const out = offlineImportRuns(runs, 'p1');
+  assert.equal(out.length, 3);
+  assert.deepEqual(out[0], { mode: 'coop', mapId: 'trench', difficulty: 'ace', outcome: 'complete', score: 4200, kills: 12, duration: 301, escaped: true, won: false });
+  assert.equal(out[1].outcome, 'anarchy');
+  assert.equal(out[1].difficulty, 'pilot');
+  assert.equal(out[1].won, true);
+  assert.equal(out[1].mapId, 'arena');
+  assert.equal(out[2].score, 900);
+  assert.equal(out[2].kills, 4);
+  assert.equal(out[2].won, false);
+  assert.equal(out[2].escaped, false);
+  const many = Array.from({ length: 40 }, (_, i) => ({ mode: 'anarchy', mapId: 'arena', outcome: 'anarchy', score: i }));
+  assert.equal(offlineImportRuns(many).length, 30);
+  assert.deepEqual(offlineImportRuns(undefined), []);
 });

@@ -17,7 +17,7 @@ const ROOM_STALE_MS = 6 * 60 * 60 * 1000;
 const HOST_STALE_MS = 80 * 1000;
 const ROOM_KEEP_MS = 3 * 60 * 60 * 1000;
 const ONLINE_MS = 75 * 1000;
-const MAP_IDS = new Set(['abyss', 'arena', 'circuit']);
+const MAP_IDS = new Set(['abyss', 'arena', 'circuit', 'trench']);
 
 function cleanMap(value, mode) {
   const v = String(value || '');
@@ -46,6 +46,116 @@ function cleanFlag(value, fallback = 1) {
   if (value === undefined || value === null || value === '') return fallback ? 1 : 0;
   return value === true || value === 1 || value === '1' || value === 'true' || value === 'on' ? 1 : 0;
 }
+function cleanFillBots(value, mode) {
+  return mode === 'coop' ? 0 : cleanFlag(value, 0);
+}
+// Bots at launch: an explicit count, or every empty pilot slot when fill_bots is on.
+function effectiveBotCount(room, memberCount = 0) {
+  if (room.fill_bots && room.mode !== 'coop') {
+    const free = Math.max(0, Math.floor(Number(room.max_players) || 0) - Math.max(0, Math.floor(Number(memberCount) || 0)));
+    return Math.min(MAX_BOTS, free);
+  }
+  return cleanBots(room.bot_count);
+}
+
+// Per-user write limits. Room creation and reports count rows that persist;
+// joins, friend requests and invites use the append-only rate_events table
+// (their source rows can be deleted by the other pilot or by room cleanup).
+const RATE_LIMITS = {
+  room_create: { limit: 10, windowMs: 10 * 60 * 1000 },
+  room_join: { limit: 30, windowMs: 10 * 60 * 1000 },
+  friend_request: { limit: 20, windowMs: 60 * 60 * 1000 },
+  invite: { limit: 20, windowMs: 60 * 60 * 1000 },
+  report: { limit: 20, windowMs: 60 * 60 * 1000 },
+};
+function rateCutoff(kind, now) { return now - RATE_LIMITS[kind].windowMs; }
+function rateExceeded(kind, count) { return (Number(count) || 0) >= RATE_LIMITS[kind].limit; }
+async function rateCount(env, sub, kind, now) {
+  const row = await env.DB.prepare('SELECT COUNT(*) AS c FROM rate_events WHERE user_sub = ? AND kind = ? AND created_at > ?')
+    .bind(sub, kind, rateCutoff(kind, now)).first();
+  return Number(row?.c) || 0;
+}
+async function rateRecord(env, sub, kind, now) {
+  await env.DB.prepare('INSERT INTO rate_events (user_sub, kind, created_at) VALUES (?, ?, ?)').bind(sub, kind, now).run();
+}
+// Bot count clients must build the world with: the launched count while a fill-bots match is live.
+function roomBotCount(room) {
+  if (room && room.status === 'playing' && room.fill_bots && room.mode !== 'coop') return cleanBots(room.launch_bots);
+  return cleanBots(room && room.bot_count);
+}
+
+// Offline runs are untrusted input: validate, clamp, and recompute XP on the server.
+const IMPORT_MAX_RUNS = 30;
+const IMPORT_MAX_XP = 20000;
+const IMPORT_OUTCOMES = ['complete', 'failed', 'anarchy'];
+function importFlag(value) { return value === true || value === 1 || value === '1'; }
+function offlineImportXp(runs) {
+  if (!Array.isArray(runs)) return { xp: 0, count: 0 };
+  let total = 0, count = 0;
+  for (const raw of runs.slice(0, IMPORT_MAX_RUNS)) {
+    if (!raw || typeof raw !== 'object' || Array.isArray(raw)) continue;
+    const mode = String(raw.mode || '');
+    if (!MODES[mode]) continue;
+    const mapId = String(raw.mapId || '');
+    if (!MAP_IDS.has(mapId)) continue;
+    const difficulty = String(raw.difficulty || '');
+    if (!DIFFICULTIES[difficulty]) continue;
+    const outcome = String(raw.outcome || '');
+    if (!IMPORT_OUTCOMES.includes(outcome)) continue;
+    if (mode === 'coop' ? outcome === 'anarchy' : outcome !== 'anarchy') continue;
+    const score = Math.max(0, Math.min(10000000, Math.floor(Number(raw.score) || 0)));
+    const kills = Math.max(0, Math.min(999, Math.floor(Number(raw.kills) || 0)));
+    const duration = Math.max(0, Math.min(7200, Math.floor(Number(raw.duration) || 0)));
+    if (mode === 'coop') {
+      const full = outcome === 'complete' && importFlag(raw.escaped);
+      total += runXp({ mode, difficulty, outcome, score, kills, escaped: full, won: full, duration });
+    } else {
+      total += runXp({ mode, difficulty, outcome, score, kills, escaped: false, won: importFlag(raw.won), duration });
+    }
+    count++;
+  }
+  return { xp: Math.min(IMPORT_MAX_XP, total), count };
+}
+
+// Admin report review helpers (pure so tests can cover escaping and validation).
+const REPORT_STATUSES = ['new', 'reviewed', 'dismissed', 'actioned'];
+function cleanReportStatus(value) {
+  const v = String(value || '');
+  return REPORT_STATUSES.includes(v) ? v : '';
+}
+function escapeHtml(value) {
+  return String(value === undefined || value === null ? '' : value)
+    .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;').replace(/'/g, '&#39;');
+}
+function adminSubs(env) {
+  return new Set(String(env?.ADMIN_SUBS || '').split(',').map((s) => s.trim()).filter(Boolean));
+}
+function isAdminUser(env, user) {
+  return !!(user && user.sub && adminSubs(env).has(user.sub));
+}
+function adminReportsHtml({ reports = [], status = '', counts = {}, admin = '' } = {}) {
+  const total = Object.values(counts).reduce((sum, n) => sum + (Number(n) || 0), 0);
+  const filters = [['', `All (${total})`], ...REPORT_STATUSES.map((s) => [s, `${s} (${Number(counts[s]) || 0})`])];
+  const links = filters.map(([id, label]) => `<a class="${id === status ? 'on' : ''}" href="/admin/reports${id ? `?status=${id}` : ''}">${escapeHtml(label)}</a>`).join(' ');
+  const rows = reports.map((r) => {
+    const created = Number.isFinite(Number(r.created_at)) ? new Date(Number(r.created_at)).toISOString() : '';
+    const current = cleanReportStatus(r.status) || 'new';
+    const options = REPORT_STATUSES.map((s) => `<option value="${s}"${s === current ? ' selected' : ''}>${s}</option>`).join('');
+    const id = escapeHtml(String(r.id ?? ''));
+    return `<tr><td>${id}</td><td>${escapeHtml(created)}</td><td>${escapeHtml(r.reporter_sub)}</td><td>${escapeHtml(r.target_name)}</td>`
+      + `<td>${escapeHtml(r.reason)}</td><td>${escapeHtml(r.room_code)}</td><td><span class="st st-${escapeHtml(current)}">${escapeHtml(current)}</span>`
+      + `${r.reviewed_by ? `<br><small>${escapeHtml(r.reviewed_by)}</small>` : ''}</td>`
+      + `<td><form method="post" action="/admin/reports/${escapeHtml(encodeURIComponent(String(r.id ?? '')))}/status"><select name="status">${options}</select> <button type="submit">Save</button></form></td></tr>`;
+  }).join('');
+  return `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><meta name="robots" content="noindex"><title>Deep Descent — Reports</title>`
+    + '<style>body{margin:0;padding:24px;background:#050a12;color:#d7e6f2;font:14px/1.45 system-ui,sans-serif}h1{margin:0 0 4px;font-size:20px;letter-spacing:.08em;color:#42f5e6}nav{margin:16px 0}nav a{color:#9fc3da;text-decoration:none;margin-right:10px;padding:4px 10px;border:1px solid #1d3348;border-radius:4px}nav a.on{color:#050a12;background:#42f5e6}table{width:100%;border-collapse:collapse;font-size:13px}th,td{text-align:left;padding:8px;border-bottom:1px solid #16283a;vertical-align:top}th{color:#7fa3bd;font-weight:600}.st{padding:2px 6px;border-radius:3px;background:#16283a}.st-new{background:#5a3a12}.st-actioned{background:#123a2b}.st-dismissed{opacity:.65}form{margin:0;display:flex;gap:6px;align-items:center}select,button{background:#0c1826;color:#d7e6f2;border:1px solid #24405a;border-radius:4px;padding:4px 6px}button{cursor:pointer}.empty{color:#7fa3bd;padding:24px 0}</style></head>'
+    + `<body><h1>DEEP DESCENT // REPORTS</h1><p>Signed in as ${escapeHtml(admin)} · newest 200 · times in UTC</p><nav>${links}</nav>`
+    + (reports.length
+      ? `<table><thead><tr><th>ID</th><th>Time</th><th>Reporter</th><th>Target</th><th>Reason</th><th>Room</th><th>Status</th><th>Set status</th></tr></thead><tbody>${rows}</tbody></table>`
+      : '<p class="empty">No reports found.</p>')
+    + '</body></html>';
+}
+
 function parseMatchState(raw) {
   if (!raw) return null;
   try { const v = JSON.parse(raw); return v && typeof v === 'object' ? v : null; } catch { return null; }
@@ -62,10 +172,11 @@ function matchRules(room) {
     hazards: !!room.hazards,
   };
 }
-function startInfo(room, matchId, seed, startedAt) {
+function startInfo(room, matchId, seed, startedAt, memberCount = 0) {
   return {
     matchId, seed, mode: room.mode, difficulty: room.difficulty,
-    mapId: cleanMap(room.map, room.mode), rules: matchRules(room), startedAt, serverNow: Date.now(),
+    mapId: cleanMap(room.map, room.mode), rules: { ...matchRules(room), botCount: effectiveBotCount(room, memberCount) },
+    startedAt, serverNow: Date.now(),
   };
 }
 
@@ -87,7 +198,8 @@ const SCHEMA = [
     decal TEXT NOT NULL DEFAULT 'none',
     ship_class TEXT NOT NULL DEFAULT 'vanguard',
     loadout TEXT NOT NULL DEFAULT 'skirmisher',
-    friend_code TEXT
+    friend_code TEXT,
+    offline_imported INTEGER NOT NULL DEFAULT 0
   )`,
   `CREATE TABLE IF NOT EXISTS rooms (
     code TEXT PRIMARY KEY,
@@ -110,6 +222,8 @@ const SCHEMA = [
     objective TEXT NOT NULL DEFAULT 'core',
     boss INTEGER NOT NULL DEFAULT 1,
     hazards INTEGER NOT NULL DEFAULT 1,
+    fill_bots INTEGER NOT NULL DEFAULT 0,
+    launch_bots INTEGER NOT NULL DEFAULT 0,
     started_at INTEGER,
     match_state TEXT NOT NULL DEFAULT '',
     created_at INTEGER NOT NULL,
@@ -162,7 +276,10 @@ const SCHEMA = [
     target_name TEXT NOT NULL,
     reason TEXT NOT NULL,
     room_code TEXT NOT NULL DEFAULT '',
-    created_at INTEGER NOT NULL
+    created_at INTEGER NOT NULL,
+    status TEXT NOT NULL DEFAULT 'new',
+    reviewed_by TEXT,
+    reviewed_at INTEGER
   )`,
   `CREATE TABLE IF NOT EXISTS kick_votes (
     room_code TEXT NOT NULL,
@@ -190,6 +307,8 @@ const SCHEMA = [
   'CREATE INDEX IF NOT EXISTS idx_members_room ON room_members(room_code)',
   'CREATE INDEX IF NOT EXISTS idx_runs_room_match ON runs(room_code, match_id)',
   'CREATE INDEX IF NOT EXISTS idx_rooms_updated ON rooms(updated_at)',
+  'CREATE TABLE IF NOT EXISTS rate_events (user_sub TEXT NOT NULL, kind TEXT NOT NULL, created_at INTEGER NOT NULL)',
+  'CREATE INDEX IF NOT EXISTS idx_rate_events_user ON rate_events(user_sub, kind, created_at)',
   'CREATE INDEX IF NOT EXISTS idx_friendships_req ON friendships(requester_sub, status)',
   'CREATE INDEX IF NOT EXISTS idx_friendships_addr ON friendships(addressee_sub, status)',
   'CREATE INDEX IF NOT EXISTS idx_invites_to ON room_invites(to_sub, created_at)',
@@ -222,6 +341,12 @@ const MIGRATIONS = [
   'ALTER TABLE rooms ADD COLUMN hazards INTEGER NOT NULL DEFAULT 1',
   'ALTER TABLE rooms ADD COLUMN started_at INTEGER',
   "ALTER TABLE rooms ADD COLUMN match_state TEXT NOT NULL DEFAULT ''",
+  'ALTER TABLE rooms ADD COLUMN fill_bots INTEGER NOT NULL DEFAULT 0',
+  'ALTER TABLE rooms ADD COLUMN launch_bots INTEGER NOT NULL DEFAULT 0',
+  'ALTER TABLE users ADD COLUMN offline_imported INTEGER NOT NULL DEFAULT 0',
+  "ALTER TABLE reports ADD COLUMN status TEXT NOT NULL DEFAULT 'new'",
+  'ALTER TABLE reports ADD COLUMN reviewed_by TEXT',
+  'ALTER TABLE reports ADD COLUMN reviewed_at INTEGER',
 ];
 
 const authCache = new Map();
@@ -512,7 +637,8 @@ async function roomView(env, code, user) {
     isPrivate: !!room.is_private,
     killLimit: cleanKillLimit(room.kill_limit),
     roundMinutes: cleanRoundMinutes(room.round_minutes),
-    botCount: cleanBots(room.bot_count),
+    botCount: roomBotCount(room),
+    fillBots: !!room.fill_bots && mode !== 'coop',
     relays: !!room.relays,
     autoStart: !!room.auto_start,
     autoRematch: !!room.auto_rematch,
@@ -571,23 +697,76 @@ async function hostAuthorized(env, code, room, user, now) {
 async function launchRoom(env, code, room, now) {
   const matchId = (room.match_id || 0) + 1;
   const seed = makeSeed();
-  const upd = await env.DB.prepare("UPDATE rooms SET status = 'playing', match_id = ?, seed = ?, updated_at = ?, started_at = ?, match_state = '' WHERE code = ? AND status != 'playing'")
-    .bind(matchId, seed, now, now, code).run();
+  const crew = await env.DB.prepare('SELECT COUNT(*) AS c FROM room_members WHERE room_code = ? AND last_seen > ?').bind(code, now - MEMBER_STALE_MS).first();
+  // Store the launched bot count so pilots who drop in mid-match build the same world.
+  const launchBots = effectiveBotCount(room, crew?.c || 0);
+  const upd = await env.DB.prepare("UPDATE rooms SET status = 'playing', match_id = ?, seed = ?, updated_at = ?, started_at = ?, match_state = '', launch_bots = ? WHERE code = ? AND status != 'playing'")
+    .bind(matchId, seed, now, now, launchBots, code).run();
   // Another launch (for example a second ready click) won the race; do not publish a second start.
   if (upd.meta && upd.meta.changes === 0) return null;
   await env.DB.prepare('UPDATE room_members SET ready = 0 WHERE room_code = ?').bind(code).run();
-  const info = startInfo(room, matchId, seed, now);
+  const info = startInfo(room, matchId, seed, now, crew?.c || 0);
   await safePublish(env, `room:${code}`, 'room', { type: 'started', ...info });
   return info;
 }
 
 async function cleanOldRooms(env, now) {
+  await env.DB.prepare('DELETE FROM rate_events WHERE created_at < ?').bind(now - 24 * 60 * 60 * 1000).run();
   const old = await env.DB.prepare('SELECT code FROM rooms WHERE updated_at < ?').bind(now - ROOM_STALE_MS).all();
   for (const row of old.results || []) {
     await env.DB.prepare('DELETE FROM room_members WHERE room_code = ?').bind(row.code).run();
     // Runs stay in the table for the global leaderboard.
     await env.DB.prepare('DELETE FROM rooms WHERE code = ?').bind(row.code).run();
   }
+}
+
+function htmlResponse(body, status = 200, extraHeaders = {}) {
+  return new Response(body, {
+    status,
+    headers: { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'private, no-store', ...extraHeaders },
+  });
+}
+
+async function handleAdminReports(request, env, user, url, path, method, now) {
+  if (!user) {
+    const back = encodeURIComponent(`${url.pathname}${url.search}`);
+    return htmlResponse('<!doctype html><html lang="en"><meta charset="utf-8"><meta name="robots" content="noindex"><title>Sign in required</title>'
+      + `<p>Sign in to continue.</p><p><a href="/auth/freebuff/signin?returnTo=${escapeHtml(back)}">Sign in with Freebuff</a></p></html>`, 401);
+  }
+  if (!isAdminUser(env, user)) return htmlResponse('<!doctype html><html lang="en"><meta charset="utf-8"><title>Not authorized</title><p>Not authorized.</p></html>', 403);
+
+  if (path === '/admin/reports' && method === 'GET') {
+    const status = cleanReportStatus(url.searchParams.get('status') || '');
+    const countRows = (await env.DB.prepare('SELECT status, COUNT(*) AS c FROM reports GROUP BY status').all()).results || [];
+    const counts = {};
+    for (const row of countRows) {
+      const key = cleanReportStatus(row.status) || 'new';
+      counts[key] = (counts[key] || 0) + (Number(row.c) || 0);
+    }
+    const cols = 'SELECT id, reporter_sub, target_name, reason, room_code, created_at, status, reviewed_by, reviewed_at FROM reports';
+    const rows = status
+      ? (await env.DB.prepare(`${cols} WHERE status = ? ORDER BY id DESC LIMIT 200`).bind(status).all()).results || []
+      : (await env.DB.prepare(`${cols} ORDER BY id DESC LIMIT 200`).all()).results || [];
+    return htmlResponse(adminReportsHtml({ reports: rows, status, counts, admin: user.sub }));
+  }
+
+  const statusMatch = path.match(/^\/admin\/reports\/(\d{1,12})\/status$/);
+  if (statusMatch && method === 'POST') {
+    if (!sameOrigin(request, env)) return htmlResponse('<!doctype html><meta charset="utf-8"><p>Bad origin.</p>', 403);
+    const ct = (request.headers.get('Content-Type') || '').toLowerCase();
+    if (!ct.startsWith('application/x-www-form-urlencoded')) return htmlResponse('<!doctype html><meta charset="utf-8"><p>Form body required.</p>', 400);
+    let text = '';
+    try { text = await request.text(); } catch { /* treat as empty */ }
+    if (text.length > 1024) return htmlResponse('<!doctype html><meta charset="utf-8"><p>Bad request.</p>', 400);
+    const status = cleanReportStatus(new URLSearchParams(text).get('status'));
+    if (!status) return htmlResponse('<!doctype html><meta charset="utf-8"><p>Unknown status.</p>', 400);
+    const upd = await env.DB.prepare('UPDATE reports SET status = ?, reviewed_by = ?, reviewed_at = ? WHERE id = ?')
+      .bind(status, user.sub, now, Number(statusMatch[1])).run();
+    if (!upd.meta || upd.meta.changes === 0) return htmlResponse('<!doctype html><meta charset="utf-8"><p>Report not found.</p>', 404);
+    return new Response(null, { status: 303, headers: { Location: '/admin/reports', 'Cache-Control': 'private, no-store' } });
+  }
+
+  return htmlResponse('<!doctype html><meta charset="utf-8"><p>Not found.</p>', 404);
 }
 
 async function handleApi(request, env, user) {
@@ -601,6 +780,10 @@ async function handleApi(request, env, user) {
   if (path === '/api/session' && method === 'GET') {
     if (!user) return json({ user: null });
     return json({ user: { sub: user.sub, name: user.name || null, email: user.email || null, picture: user.picture || null, dev: !!user.dev } });
+  }
+
+  if (path === '/admin/reports' || path.startsWith('/admin/reports/')) {
+    return handleAdminReports(request, env, user, url, path, method, now);
   }
 
   if (!path.startsWith('/api/')) return env.ASSETS.fetch(request);
@@ -627,6 +810,20 @@ async function handleApi(request, env, user) {
     await env.DB.prepare('UPDATE users SET skin = ?, trail = ?, badge = ?, decal = ?, ship_class = ?, loadout = ?, last_seen = ? WHERE sub = ?')
       .bind(pick.skin, pick.trail, pick.badge, pick.decal, pick.shipClass, pick.loadout, now, user.sub).run();
     return json({ profile: await userProfile(env, user.sub) });
+  }
+
+  if (path === '/api/me/import-offline' && method === 'POST') {
+    await upsertUser(env, user, now);
+    const parsed = await readJson(request);
+    if (parsed.error) return fail(parsed.error, 400);
+    const { xp, count } = offlineImportXp(parsed.value.runs);
+    if (!count) return fail('nothing_to_import', 400);
+    const row = await env.DB.prepare('SELECT xp, offline_imported FROM users WHERE sub = ?').bind(user.sub).first();
+    if (row?.offline_imported) return fail('already_imported', 409);
+    const upd = await env.DB.prepare('UPDATE users SET xp = xp + ?, offline_imported = 1, last_seen = ? WHERE sub = ? AND offline_imported = 0')
+      .bind(xp, now, user.sub).run();
+    if (upd.meta && upd.meta.changes === 0) return fail('already_imported', 409);
+    return json({ ok: true, xpGained: xp, imported: count, profile: await userProfile(env, user.sub) });
   }
 
   if (path === '/api/social' && method === 'GET') {
@@ -659,8 +856,10 @@ async function handleApi(request, env, user) {
       }
       return json({ ok: true, status: 'pending' });
     }
+    if (rateExceeded('friend_request', await rateCount(env, user.sub, 'friend_request', now))) return fail('rate_limited', 429);
     await env.DB.prepare("INSERT INTO friendships (requester_sub, addressee_sub, status, created_at, updated_at) VALUES (?, ?, 'pending', ?, ?)")
       .bind(user.sub, target.sub, now, now).run();
+    await rateRecord(env, user.sub, 'friend_request', now);
     return json({ ok: true, status: 'pending' });
   }
 
@@ -699,8 +898,12 @@ async function handleApi(request, env, user) {
       "SELECT m.room_code FROM room_members m JOIN rooms r ON r.code = m.room_code WHERE m.user_sub = ? AND m.last_seen > ? AND r.status IN ('lobby', 'playing') ORDER BY m.joined_at DESC LIMIT 1",
     ).bind(user.sub, now - MEMBER_STALE_MS).first();
     if (!mine) return fail('not_member', 403);
+    const invited = await env.DB.prepare('SELECT COUNT(*) AS c FROM room_invites WHERE from_sub = ? AND created_at > ?').bind(user.sub, rateCutoff('invite', now)).first();
+    if (rateExceeded('invite', invited?.c)) return fail('rate_limited', 429);
+    if (rateExceeded('invite', await rateCount(env, user.sub, 'invite', now))) return fail('rate_limited', 429);
     await env.DB.prepare('INSERT OR IGNORE INTO room_invites (from_sub, to_sub, room_code, created_at) VALUES (?, ?, ?, ?)')
       .bind(user.sub, sub, mine.room_code, now).run();
+    await rateRecord(env, user.sub, 'invite', now);
     return json({ ok: true });
   }
 
@@ -746,8 +949,8 @@ async function handleApi(request, env, user) {
     if (!target) return fail('bad_request', 400);
     const reason = SAFETY_REASONS.includes(String(parsed.value.reason || '')) ? String(parsed.value.reason) : 'other';
     const roomCode = cleanCode(parsed.value.room) || '';
-    const count = await env.DB.prepare('SELECT COUNT(*) AS c FROM reports WHERE reporter_sub = ? AND created_at > ?').bind(user.sub, now - 60 * 60 * 1000).first();
-    if ((count?.c || 0) >= 20) return fail('rate_limited', 429);
+    const count = await env.DB.prepare('SELECT COUNT(*) AS c FROM reports WHERE reporter_sub = ? AND created_at > ?').bind(user.sub, rateCutoff('report', now)).first();
+    if (rateExceeded('report', count?.c)) return fail('rate_limited', 429);
     await env.DB.prepare('INSERT INTO reports (reporter_sub, target_name, reason, room_code, created_at) VALUES (?, ?, ?, ?, ?)')
       .bind(user.sub, target, reason, roomCode, now).run();
     return json({ ok: true });
@@ -760,6 +963,8 @@ async function handleApi(request, env, user) {
   }
 
   if (path === '/api/rooms' && method === 'POST') {
+    const created = await env.DB.prepare('SELECT COUNT(*) AS c FROM rooms WHERE host_sub = ? AND created_at > ?').bind(user.sub, rateCutoff('room_create', now)).first();
+    if (rateExceeded('room_create', created?.c)) return fail('rate_limited', 429);
     const parsed = await readJson(request);
     if (parsed.error) return fail(parsed.error, 400);
     const b = parsed.value;
@@ -771,6 +976,7 @@ async function handleApi(request, env, user) {
     const killLimit = cleanKillLimit(b.killLimit);
     const roundMinutes = cleanRoundMinutes(b.roundMinutes);
     const botCount = mode === 'coop' ? 0 : cleanBots(b.botCount);
+    const fillBots = cleanFillBots(b.fillBots, mode);
     const objective = cleanObjective(b.objective, mode);
     const boss = mode === 'coop' ? cleanFlag(b.boss, 1) : 0;
     const hazards = cleanFlag(b.hazards, 1);
@@ -787,8 +993,8 @@ async function handleApi(request, env, user) {
     if (!code) return fail('room_exists', 503);
     const seed = makeSeed();
     await env.DB.batch([
-      env.DB.prepare('INSERT INTO rooms (code, name, mode, difficulty, max_players, host_sub, status, seed, match_id, map, is_private, kill_limit, round_minutes, bot_count, relays, auto_start, auto_rematch, objective, boss, hazards, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)')
-        .bind(code, name, mode, difficulty, maxPlayers, user.sub, 'lobby', seed, 0, map, isPrivate, killLimit, roundMinutes, botCount, 1, 0, 0, objective, boss, hazards, now, now),
+      env.DB.prepare('INSERT INTO rooms (code, name, mode, difficulty, max_players, host_sub, status, seed, match_id, map, is_private, kill_limit, round_minutes, bot_count, fill_bots, relays, auto_start, auto_rematch, objective, boss, hazards, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)')
+        .bind(code, name, mode, difficulty, maxPlayers, user.sub, 'lobby', seed, 0, map, isPrivate, killLimit, roundMinutes, botCount, fillBots, 1, 0, 0, objective, boss, hazards, now, now),
       env.DB.prepare('INSERT INTO room_members (room_code, user_sub, callsign, joined_at, last_seen, team, ready) VALUES (?, ?, ?, ?, ?, ?, ?)')
         .bind(code, user.sub, callsign, now, now, 0, 0),
     ]);
@@ -812,6 +1018,8 @@ async function handleApi(request, env, user) {
     if (action === 'join' && method === 'POST') {
       const parsed = await readJson(request);
       if (parsed.error) return fail(parsed.error, 400);
+      if (rateExceeded('room_join', await rateCount(env, user.sub, 'room_join', now))) return fail('rate_limited', 429);
+      await rateRecord(env, user.sub, 'room_join', now);
       const room = await env.DB.prepare('SELECT * FROM rooms WHERE code = ?').bind(code).first();
       if (!room) return fail('room_not_found', 404);
       if (room.status === 'finished') return fail('room_finished', 409);
@@ -889,6 +1097,7 @@ async function handleApi(request, env, user) {
       const killLimit = cleanKillLimit(b.killLimit !== undefined ? b.killLimit : room.kill_limit);
       const roundMinutes = cleanRoundMinutes(b.roundMinutes !== undefined ? b.roundMinutes : room.round_minutes);
       const botCount = mode === 'coop' ? 0 : cleanBots(b.botCount !== undefined ? b.botCount : room.bot_count);
+      const fillBots = cleanFillBots(b.fillBots !== undefined ? b.fillBots : room.fill_bots, mode);
       const relays = b.relays === undefined ? (room.relays ? 1 : 0) : (b.relays ? 1 : 0);
       const autoStart = b.autoStart ? 1 : 0;
       const autoRematch = b.autoRematch ? 1 : 0;
@@ -896,8 +1105,8 @@ async function handleApi(request, env, user) {
       const boss = mode === 'coop' ? cleanFlag(b.boss === undefined ? room.boss : b.boss, 1) : 0;
       const hazards = cleanFlag(b.hazards === undefined ? room.hazards : b.hazards, 1);
       await env.DB.prepare(
-        `UPDATE rooms SET mode = ?, difficulty = ?, map = ?, max_players = ?, is_private = ?, kill_limit = ?, round_minutes = ?, bot_count = ?, relays = ?, auto_start = ?, auto_rematch = ?, objective = ?, boss = ?, hazards = ?, updated_at = ? WHERE code = ?`,
-      ).bind(mode, difficulty, map, maxPlayers, isPrivate, killLimit, roundMinutes, botCount, relays, autoStart, autoRematch, objective, boss, hazards, now, code).run();
+        `UPDATE rooms SET mode = ?, difficulty = ?, map = ?, max_players = ?, is_private = ?, kill_limit = ?, round_minutes = ?, bot_count = ?, fill_bots = ?, relays = ?, auto_start = ?, auto_rematch = ?, objective = ?, boss = ?, hazards = ?, updated_at = ? WHERE code = ?`,
+      ).bind(mode, difficulty, map, maxPlayers, isPrivate, killLimit, roundMinutes, botCount, fillBots, relays, autoStart, autoRematch, objective, boss, hazards, now, code).run();
       if (mode !== 'team') await env.DB.prepare('UPDATE room_members SET team = 0 WHERE room_code = ?').bind(code).run();
       await safePublish(env, `room:${code}`, 'room', { type: 'member' });
       return json({ room: await roomView(env, code, user) });
@@ -1246,4 +1455,10 @@ export default {
     if (dev) return run(request);
     return authFor(env).wrap(run)(request);
   },
+};
+
+// Pure helpers exported for unit tests (the Worker runtime only calls the default export).
+export {
+  MAP_IDS, cleanMap, cleanBots, cleanFillBots, effectiveBotCount, roomBotCount, RATE_LIMITS, rateCutoff, rateExceeded,
+  offlineImportXp, REPORT_STATUSES, cleanReportStatus, escapeHtml, isAdminUser, adminReportsHtml,
 };

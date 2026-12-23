@@ -470,3 +470,46 @@ export const FRIEND_CODE_RE = /^[A-Z0-9]{6}$/;
 export function normalizeFriendCode(value) {
   return String(value || '').toUpperCase().replace(/[^A-Z0-9]/g, '').slice(0, 6);
 }
+
+// Pick the best open room for "Find a game": a lobby with the most pilots first.
+export function pickOpenRoom(rooms) {
+  const list = (Array.isArray(rooms) ? rooms : []).filter((r) => r && typeof r.code === 'string'
+    && ['lobby', 'playing'].includes(r.status)
+    && Number(r.members || 0) < Number(r.maxPlayers || 8));
+  const score = (r) => (r.status === 'lobby' ? 1000 : 0) + (Number(r.members) || 0) * 10;
+  list.sort((a, b) => (score(b) - score(a)) || String(a.code).localeCompare(String(b.code)));
+  return list[0] || null;
+}
+
+// Build the offline progress import payload from local runs (max 30).
+// The server recomputes XP from these fields with runXp().
+export function offlineImportRuns(runs, pid = '') {
+  const out = [];
+  for (const run of Array.isArray(runs) ? runs : []) {
+    if (!run || typeof run !== 'object') continue;
+    const mode = ['coop', 'anarchy', 'team'].includes(run.mode) ? run.mode : '';
+    const src = run.importRun && typeof run.importRun === 'object' ? run.importRun : null;
+    if (!mode && !src) continue;
+    const me = Array.isArray(run.players) ? run.players.find((p) => p && p.pid && p.pid === pid) || {} : {};
+    const entry = src || {
+      mode, mapId: run.mapId, difficulty: run.difficulty || 'pilot', outcome: run.outcome,
+      score: me.score ?? run.score, kills: me.kills ?? 0, duration: run.duration,
+      escaped: me.escaped, won: run.won,
+    };
+    if (!['coop', 'anarchy', 'team'].includes(entry.mode)) continue;
+    const coop = entry.mode === 'coop';
+    out.push({
+      mode: entry.mode,
+      mapId: String(entry.mapId || ''),
+      difficulty: ['cadet', 'pilot', 'ace'].includes(entry.difficulty) ? entry.difficulty : 'pilot',
+      outcome: coop ? (entry.outcome === 'complete' ? 'complete' : 'failed') : 'anarchy',
+      score: clampNum(Math.floor(Number(entry.score) || 0), 0, 10000000),
+      kills: clampNum(Math.floor(Number(entry.kills) || 0), 0, 999),
+      duration: clampNum(Math.floor(Number(entry.duration) || 0), 0, 7200),
+      escaped: coop && !!entry.escaped,
+      won: !coop && !!entry.won,
+    });
+    if (out.length >= 30) break;
+  }
+  return out;
+}
