@@ -115,8 +115,6 @@ kbd { display: inline-block; font-family: var(--mono); font-size: 12px; font-wei
 .credit-link:hover { border-color: var(--line-strong); color: #fff; background: rgba(18, 46, 64, 0.7); }
 .credit-link span { overflow-wrap: anywhere; }
 .credit-icon { width: 18px; height: 18px; flex: 0 0 auto; }
-.credit-home { flex-direction: row; flex-wrap: wrap; align-items: center; justify-content: flex-start; gap: 6px 18px; margin-bottom: 18px; padding: 0; text-align: left; }
-.credit-home .credit-link { margin-top: 0; padding: 5px 10px; }
 
 /* ---------- home ---------- */
 .home-main, .room-main { max-width: 1360px; margin: 0 auto; padding: 12px clamp(18px, 3.4vw, 48px) 48px; }
