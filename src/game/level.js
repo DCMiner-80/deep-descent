@@ -221,6 +221,7 @@ const MAP_DEFS = {
   },
 };
 
+export const MAP_IDS = Object.keys(MAP_DEFS);
 export function getMapDef(mapId) { return MAP_DEFS[mapId] || null; }
 
 export function makeRng(seed) {
@@ -533,11 +534,11 @@ export function createWorld(seed, mode = 'coop', difficulty = 'pilot', options =
       const j = Math.floor(rng() * (i + 1));
       [zoneCells[i], zoneCells[j]] = [zoneCells[j], zoneCells[i]];
     }
-    const types = ['plasma', 'cryo', 'shock'];
-    const count = Math.min(3, zoneCells.length);
+    const types = Object.values(HAZARD_TYPES);
+    const count = Math.min(types.length, zoneCells.length);
     for (let i = 0; i < count; i++) {
       const cell = zoneCells[i];
-      const t = HAZARD_TYPES[types[i % types.length]];
+      const t = types[i];
       const radius = Math.min(t.radius, Math.min(cell.h[0], cell.h[2]) * 0.5);
       hazards.push({
         id: i, type: t.id, name: t.name, cell: cell.id,

@@ -9,12 +9,12 @@ import '@fontsource/rajdhani/700.css';
 import './styles.css';
 import { Game } from '../game/game.js';
 import { api, RoomSocket } from '../game/net.js';
-import { MODES, DIFFICULTIES, PLAYER_COLORS, KILL_LIMIT, cleanCallsign, cleanRoomName, TEAM_COLORS, TEAM_NAMES, TEAM_SHORT, WEAPONS } from '../shared/config.js';
+import { MODES, DIFFICULTIES, PLAYER_COLORS, KILL_LIMIT, cleanCallsign, cleanRoomName, TEAM_COLORS, TEAM_NAMES, TEAM_SHORT } from '../shared/config.js';
 import { getMapDef } from '../game/level.js';
 import {
   SHIP_CLASSES, LOADOUTS, COSMETICS, COSMETIC_KINDS, resolveSelection, cleanChat, KEY_ACTIONS, DEFAULT_KEYBINDS,
   keyLabel, normalizeFriendCode, getChallenges, challengeProgress, OBJECTIVES, PALETTES, runXp, newUnlocks,
-  levelFromXp, levelTitle, xpProgress,
+  levelFromXp, xpProgress, isKeyCode,
 } from '../shared/features.js';
 import { Tutorial, tutorialDone } from './tutorial.js';
 import { TouchControls, isTouchDevice } from './touch.js';
@@ -31,9 +31,9 @@ const state = {
   connectionId: null, presenceMembers: [], screen: 'loading', results: null, resultsOpen: false,
   pauseOpen: false, inGameChat: false, finishSent: new Set(), homeTimer: null, pingTimer: null,
   busy: false, returnRoom: '', homeLoading: false, lastRoomRefresh: 0, ignoreLockFailureUntil: 0,
-  practice: false, offline: false, offlining: false, team: 0, records: null,
-  identity: resolveSelection({}, 99), profile: null, offlineProfile: null, recordFilter: { map: '', mode: '' },
-  social: null, challenges: null, muted: new Set(), rebindAction: null, invited: new Set(), localRecords: [],
+  practice: false, offline: false, team: 0, records: null,
+  identity: resolveSelection({}), profile: null, offlineProfile: null, recordFilter: { map: '', mode: '' },
+  social: null, challenges: null, muted: new Set(), rebindAction: null, invited: new Set(),
 };
 
 const modeName = (mode) => (MODES[mode] || MODES.coop).name;
@@ -83,8 +83,8 @@ function toggleMuteName(name) {
 
 function syncIdentityToGame() {
   if (state.offline && state.offlineProfile) game.setIdentity(resolveSelection(state.offlineProfile.identity, levelFromXp(state.offlineProfile.xp)));
-  else if (state.profile) game.setIdentity(resolveSelection(profileSelection(state.profile), 99));
-  else game.setIdentity(resolveSelection(state.identity || {}, 99));
+  else if (state.profile) game.setIdentity(resolveSelection(profileSelection(state.profile)));
+  else game.setIdentity(resolveSelection(state.identity || {}));
   state.identity = game.identity;
 }
 
@@ -470,9 +470,9 @@ function renderChallengeRows(root, list) {
   for (const ch of list || []) {
     const row = el('div', `challenge-row${ch.done ? ' done' : ''}`);
     const head = el('div', 'challenge-head');
-    head.append(el('b', '', `${ch.scope === 'weekly' ? 'WEEKLY' : 'DAILY'} · ${String(ch.title || '').toUpperCase()}`), el('span', 'challenge-count', `${ch.progress ?? ch.value ?? 0} / ${ch.target}`));
+    head.append(el('b', '', `${ch.scope === 'weekly' ? 'WEEKLY' : 'DAILY'} · ${String(ch.title || '').toUpperCase()}`), el('span', 'challenge-count', `${ch.progress ?? 0} / ${ch.target}`));
     const bar = el('div', 'xp-bar challenge-bar'); const fill = el('div', 'xp-fill');
-    fill.style.width = `${clampPct(ch.pct ?? ((ch.progress || 0) / Math.max(1, ch.target)) * 100)}%`; bar.append(fill);
+    fill.style.width = `${clampPct(ch.pct ?? 0)}%`; bar.append(fill);
     row.append(head, el('div', 'challenge-desc', ch.desc || ''), bar); root.append(row);
   }
 }
@@ -555,13 +555,14 @@ function syncSoloFields() {
   document.querySelectorAll('#solo-overlay .pvp-field').forEach((n) => n.classList.toggle('hidden', !pvp));
   document.querySelectorAll('#solo-overlay .coop-field').forEach((n) => n.classList.toggle('hidden', pvp));
   const mapSel = $('solo-map');
-  if (mapSel && pvp && mapSel.value === 'abyss') mapSel.value = 'arena';
-  if (mapSel && !pvp && state._soloModeLast === 'coop' && mapSel.value === 'arena' && state._soloPrevMode === 'coop') mapSel.value = 'abyss';
-  state._soloModeLast = mode;
+  if (mapSel) {
+    if (pvp && mapSel.value === 'abyss') mapSel.value = 'arena';
+    else if (!pvp && mapSel.value === 'arena') mapSel.value = 'abyss';
+  }
 }
 
 function renderSoloMenu() {
-  const prof = offlineProfile(); state.offlineProfile = prof; state.localRecords = prof.runs;
+  const prof = offlineProfile(); state.offlineProfile = prof;
   const prog = xpProgress(prof.xp);
   const cs = $('solo-callsign'); if (cs && !cs.value) cs.value = prof.callsign || savedCallsign() || '';
   const profRoot = $('solo-profile');
@@ -601,7 +602,6 @@ function openSoloMenu() {
   const cs = $('solo-callsign'); if (cs) cs.value = currentCallsign() || offlineProfile().callsign || savedCallsign() || '';
   const modeSel = $('solo-mode'); if (modeSel) modeSel.value = 'coop';
   const mapSel = $('solo-map'); if (mapSel) mapSel.value = 'abyss';
-  state._soloModeLast = 'coop'; state._soloPrevMode = 'coop';
   renderSoloMenu();
   showScreen('solo');
 }
@@ -1164,7 +1164,6 @@ function handleOfflineEnd(summary) {
   prof.runs.unshift({ ...summary, won: won ? 1 : 0, xpGained, when: Date.now() });
   prof.runs = prof.runs.slice(0, 30);
   saveOffline(prof);
-  state.localRecords = prof.runs;
   const enriched = { ...summary, xpGained, unlocks, offlineSaved: true };
   state.results = enriched; state.resultsOpen = true;
   showResultsOverlay(enriched);
@@ -1594,11 +1593,6 @@ function startPractice(withTutorial = false) {
   setTimeout(tryAutoLock, 140);
 }
 
-function leavePracticeOrOffline() {
-  if (state.offline || state.practice) { cleanupLocal(); return; }
-  leaveRoom();
-}
-
 $('callsign-input')?.addEventListener('input', (e) => { const v = cleanCallsign(e.target.value); state.callsign = v; saveCallsign(v); const un = $('user-name'); if (un && state.user) un.textContent = (v || 'PILOT').toUpperCase(); });
 $('create-mode')?.addEventListener('change', () => syncCreateFields(true));
 $('practice-btn')?.addEventListener('click', () => startPractice(false));
@@ -1651,7 +1645,7 @@ $('chat-input')?.addEventListener('keydown', (e) => {
 });
 $('chat-input')?.addEventListener('blur', () => { if (state.inGameChat) closeGameChat(false); });
 $('resume-btn')?.addEventListener('click', resumeFromPause);
-$('pause-leave-btn')?.addEventListener('click', () => { if (state.offline || state.practice) leavePracticeOrOffline(); else leaveRoom(); });
+$('pause-leave-btn')?.addEventListener('click', () => { if (state.offline || state.practice) cleanupLocal(); else leaveRoom(); });
 $('results-lobby-btn')?.addEventListener('click', closeResultsToRoom);
 $('results-leave-btn')?.addEventListener('click', () => leaveRoom());
 $('results-card-btn')?.addEventListener('click', async () => {
@@ -1696,7 +1690,7 @@ $('hero-offline-btn')?.addEventListener('click', () => openSoloMenu());
 $('home-offline-btn')?.addEventListener('click', () => openSoloMenu());
 $('solo-back-btn')?.addEventListener('click', () => { if (state.user) { showScreen('home'); refreshHome(); } else showHero(); });
 $('solo-start-btn')?.addEventListener('click', () => startOfflineGame());
-$('solo-mode')?.addEventListener('change', () => { state._soloPrevMode = state._soloModeLast; syncSoloFields(); });
+$('solo-mode')?.addEventListener('change', syncSoloFields);
 $('invite-friends-btn')?.addEventListener('click', () => openInviteModal());
 $('invite-close-btn')?.addEventListener('click', () => $('invite-overlay')?.classList.add('hidden'));
 $('friend-code-btn')?.addEventListener('click', async () => {
@@ -1720,7 +1714,7 @@ window.addEventListener('keydown', (e) => {
   e.preventDefault(); e.stopPropagation();
   const action = state.rebindAction;
   if (e.code === 'Escape' || e.code === 'Esc') { state.rebindAction = null; renderKeybinds(); return; }
-  if (!/^(Key[A-Z]|Digit[0-9]|F([1-9]|1[0-2])|Arrow(Up|Down|Left|Right)|Shift(Left|Right)|Control(Left|Right)|Alt(Left|Right)|Space|Enter|Tab|Backspace|CapsLock|Comma|Period|Slash|Semicolon|Quote|BracketLeft|BracketRight|Backslash|Minus|Equal|Backquote)$/.test(e.code)) return;
+  if (!isKeyCode(e.code)) return;
   const kb = { ...(game.settings.keybinds || DEFAULT_KEYBINDS) };
   const old = kb[action];
   for (const id of Object.keys(kb)) if (id !== action && kb[id] === e.code) kb[id] = old;

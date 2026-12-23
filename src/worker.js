@@ -7,7 +7,7 @@ import {
 } from './shared/config.js';
 import {
   OBJECTIVE_IDS, SAFETY_REASONS, FRIEND_CODE_RE, normalizeFriendCode,
-  profileFromRow, resolveSelection, xpProgress, newUnlocks, runXp, levelFromXp, levelTitle,
+  profileFromRow, resolveSelection, newUnlocks, runXp, levelFromXp, levelTitle,
   getChallenges, validateRunResult,
 } from './shared/features.js';
 
@@ -719,18 +719,13 @@ async function handleApi(request, env, user) {
     const conf = getChallenges(now);
     const daily = [], weekly = [];
     for (const [scope, list, start, end] of [['daily', conf.daily, conf.dailyStart, conf.dailyEnd], ['weekly', conf.weekly, conf.weeklyStart, conf.weeklyEnd]]) {
+      const agg = await env.DB.prepare(
+        `SELECT COUNT(*) AS missions, COALESCE(SUM(escaped),0) AS escapes, COALESCE(SUM(kills),0) AS kills, COALESCE(SUM(score),0) AS score, COALESCE(SUM(won),0) AS wins
+         FROM run_participants WHERE user_sub = ? AND created_at >= ? AND created_at < ?`,
+      ).bind(user.sub, start, end).first();
       for (const ch of list) {
-        const agg = await env.DB.prepare(
-          `SELECT COUNT(*) AS missions, COALESCE(SUM(escaped),0) AS escapes, COALESCE(SUM(kills),0) AS kills, COALESCE(SUM(score),0) AS score, COALESCE(SUM(won),0) AS wins
-           FROM run_participants WHERE user_sub = ? AND created_at >= ? AND created_at < ?`,
-        ).bind(user.sub, start, end).first();
-        let value = 0;
-        if (ch.metric === 'missions') value = agg?.missions || 0;
-        else if (ch.metric === 'escapes') value = agg?.escapes || 0;
-        else if (ch.metric === 'kills') value = agg?.kills || 0;
-        else if (ch.metric === 'score') value = agg?.score || 0;
-        else if (ch.metric === 'wins') value = agg?.wins || 0;
-        else if (ch.metric === 'quick_escape') {
+        let value = agg?.[ch.metric] || 0;
+        if (ch.metric === 'quick_escape') {
           const q = await env.DB.prepare('SELECT COUNT(*) AS c FROM run_participants WHERE user_sub = ? AND created_at >= ? AND created_at < ? AND escaped = 1 AND duration <= ?')
             .bind(user.sub, start, end, ch.bound || 240).first();
           value = q?.c || 0;
@@ -1172,13 +1167,11 @@ async function handleApi(request, env, user) {
     if (saver) awards.push({ id: 'escape_artist', label: 'ESCAPE ARTIST', name: saver.name, value: `${saver.escapes} escapes` });
     if (scorer) awards.push({ id: 'high_score', label: 'HIGH SCORE', name: scorer.name, value: `${scorer.best_score} pts` });
     if (veteran) awards.push({ id: 'veteran', label: 'VETERAN', name: veteran.name, value: `${veteran.missions} missions` });
-    const byMap = {};
-    for (const mid of MAP_IDS) {
-      const agg = await env.DB.prepare(
-        "SELECT COUNT(*) AS runs, COALESCE(MAX(score),0) AS best_score, MIN(CASE WHEN outcome = 'complete' THEN duration END) AS fastest FROM runs WHERE json_extract(summary, '$.mapId') = ?",
-      ).bind(mid).first();
-      byMap[mid] = { runs: agg?.runs || 0, bestScore: agg?.best_score || 0, fastest: agg?.fastest ?? null };
-    }
+    const byMap = Object.fromEntries([...MAP_IDS].map((mid) => [mid, { runs: 0, bestScore: 0, fastest: null }]));
+    const mapRows = (await env.DB.prepare(
+      "SELECT json_extract(summary, '$.mapId') AS map, COUNT(*) AS runs, COALESCE(MAX(score),0) AS best_score, MIN(CASE WHEN outcome = 'complete' THEN duration END) AS fastest FROM runs GROUP BY map",
+    ).all()).results || [];
+    for (const row of mapRows) if (row.map in byMap) byMap[row.map] = { runs: row.runs, bestScore: row.best_score, fastest: row.fastest ?? null };
     return json({ top: topRows, runs, fastest, awards, byMap, filters: { mode: filterMode || null, map: filterMap || null } });
   }
 

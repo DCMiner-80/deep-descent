@@ -3,7 +3,7 @@
 // drops, the next peer adopts the latest snapshot and continues the same simulation.
 import * as THREE from 'three';
 import { BOT_TYPES } from '../shared/config.js';
-import { BOSS } from '../shared/features.js';
+import { BOSS, DRILL_SECONDS } from '../shared/features.js';
 import {
   BOT_MARGIN, makeCollisionBoxes, insideBoxes, cellAtPoint, findCellPath,
   cellPathToWaypoints, segmentInsideCells, makeRng,
@@ -49,7 +49,7 @@ export class HostSim {
     this.relays = (world.relays || []).map((r) => ({ id: r.id, pos: [...r.pos], hp: r.maxHp, maxHp: r.maxHp, alive: true }));
     this.objective = world.objective || 'core';
     this.blackboxCollected = this.objective !== 'blackbox';
-    this.drillSeconds = world.drill?.seconds || 42;
+    this.drillSeconds = world.drill?.seconds || DRILL_SECONDS;
     this.drillRadius = world.drill?.radius || 30;
     this.drillProgress = this.objective === 'drill' ? 0 : 100;
     this.drillDone = this.objective !== 'drill';

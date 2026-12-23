@@ -5,13 +5,13 @@ import { RenderPass } from 'three/addons/postprocessing/RenderPass.js';
 import { UnrealBloomPass } from 'three/addons/postprocessing/UnrealBloomPass.js';
 import { OutputPass } from 'three/addons/postprocessing/OutputPass.js';
 import {
-  WEAPONS, BOT_TYPES, PLAYER_COLORS, FLARE, SHIP_MAX_SHIELD, SHIP_MAX_ENERGY,
+  MODES, DIFFICULTIES, WEAPONS, BOT_TYPES, PLAYER_COLORS, FLARE, SHIP_MAX_SHIELD, SHIP_MAX_ENERGY,
   SHIP_MAX_BOOST, KILL_LIMIT, ESCAPE_SECONDS, POWERUP_TYPES, TEAM_COLORS, TEAM_NAMES, TEAM_SHORT,
 } from '../shared/config.js';
 import {
   createWorld, makeCollisionBoxes, insideBoxes, cellAtPoint, cellPathToWaypoints, findCellPath,
-  segmentInsideCells, segmentDistanceSq, facePoint, PLAYER_RADIUS, REACTOR_POS, REACTOR_RADIUS,
-  EXIT_POS, EXIT_RADIUS, LIGHT_COLORS, CELL_BY_ID, spawnPointForMatch, makeRng,
+  segmentInsideCells, segmentDistanceSq, PLAYER_RADIUS, REACTOR_POS, REACTOR_RADIUS,
+  EXIT_RADIUS, LIGHT_COLORS, MAP_IDS, spawnPointForMatch,
 } from './level.js';
 import {
   buildMine, createShip, createBotVisual, createReactor, updateReactorVisual, createExitPad,
@@ -24,7 +24,7 @@ import { GameAudio } from './audio.js';
 import { drawRadar, drawMap } from './hud.js';
 import {
   SHIP_CLASSES, LOADOUTS, COSMETICS, cosmeticById, resolveSelection, cleanChat, normalizeKeybinds,
-  DEFAULT_KEYBINDS, KEY_ACTION_IDS, HAZARD_TYPES, BLACKBOX_RADIUS, PALETTES, MAX_LEVEL,
+  DEFAULT_KEYBINDS, KEY_ACTION_IDS, OBJECTIVE_IDS, BLACKBOX_RADIUS, PALETTES, MAX_LEVEL,
 } from '../shared/features.js';
 
 const TAU = Math.PI * 2;
@@ -2431,7 +2431,7 @@ export class Game {
       const target = this.players.get(targetId);
       if (!target) return;
       const dmg = Math.max(1, Math.round(s.dmg));
-      if (this.offline && target.bot) this.damageOfflineBot(target, dmg, this.pid, s.w, now);
+      if (this.offline && target.bot) this.damageOfflineBot(target, dmg, this.pid, now);
       else this.outEvents.push(['p_hit', target.pid, dmg, this.pid, s.w]);
       this.hitMarkerUntil = now + 140;
       this.audio.hit();
@@ -2444,7 +2444,7 @@ export class Game {
           const dd = other.pos.distanceTo(target.pos);
           if (dd <= s.splash + 2.2) {
             const sd = Math.max(1, Math.round(s.dmg * 0.55));
-            if (this.offline && other.bot) this.damageOfflineBot(other, sd, this.pid, s.w, now);
+            if (this.offline && other.bot) this.damageOfflineBot(other, sd, this.pid, now);
             else this.outEvents.push(['p_hit', other.pid, sd, this.pid, s.w]);
           }
         }
@@ -3126,9 +3126,9 @@ export class Game {
     this.name = opts.name || this.name || 'PILOT';
     this.color = opts.color || PLAYER_COLORS[0];
     this.joinOrder = 0; this.team = +opts.team === 1 ? 1 : 0;
-    const mode = ['coop', 'anarchy', 'team'].includes(opts.mode) ? opts.mode : 'coop';
-    const difficulty = ['cadet', 'pilot', 'ace'].includes(opts.difficulty) ? opts.difficulty : 'pilot';
-    const mapId = ['abyss', 'arena', 'circuit'].includes(opts.mapId) ? opts.mapId : (mode === 'coop' ? 'abyss' : 'arena');
+    const mode = Object.hasOwn(MODES, opts.mode || '') ? opts.mode : 'coop';
+    const difficulty = Object.hasOwn(DIFFICULTIES, opts.difficulty || '') ? opts.difficulty : 'pilot';
+    const mapId = MAP_IDS.includes(opts.mapId) ? opts.mapId : (mode === 'coop' ? 'abyss' : 'arena');
     this.matchId = 0; this.matchMode = mode; this.matchDifficulty = difficulty;
     this.worldSeed = (Number.isFinite(+opts.seed) && +opts.seed > 0 ? Math.floor(+opts.seed) : (Math.floor(Math.random() * 0xffffffff) || 7)) >>> 0;
     this.screenMode = 'match';
@@ -3136,7 +3136,7 @@ export class Game {
     const pilotBots = mode === 'coop' ? 0 : clamp(Math.floor(Number(opts.bots ?? 3) || 0), 0, 6);
     const rules = {
       relays: opts.relays !== false,
-      objective: mode === 'coop' && ['core', 'blackbox', 'drill'].includes(opts.objective) ? opts.objective : 'core',
+      objective: mode === 'coop' && OBJECTIVE_IDS.includes(opts.objective) ? opts.objective : 'core',
       boss: mode === 'coop' && opts.boss !== false,
       hazards: opts.hazards !== false,
       killLimit: Math.floor(Number(opts.killLimit) || KILL_LIMIT),
@@ -3174,13 +3174,14 @@ export class Game {
 
   spawnOfflineBots(count, mode, playerTeam) {
     const now = performance.now();
+    const classIds = Object.keys(SHIP_CLASSES), loadoutIds = Object.keys(LOADOUTS);
     for (let i = 0; i < count; i++) {
       const pid = `bot${i}`;
       const team = mode === 'team' ? (i % 2 === 0 ? 1 - playerTeam : playerTeam) : 0;
       const spawn = spawnPointForMatch(this.world, mode, i + 1, team);
       const identity = resolveSelection({
-        shipClass: ['scout', 'vanguard', 'juggernaut'][i % 3],
-        loadout: ['skirmisher', 'breacher', 'lancer'][i % 3],
+        shipClass: classIds[i % classIds.length],
+        loadout: loadoutIds[i % loadoutIds.length],
         skin: COSMETICS.skins[(i + 1) % Math.min(3, COSMETICS.skins.length)].id,
         trail: COSMETICS.trails[i % 2].id,
         badge: COSMETICS.badges[Math.min(1, COSMETICS.badges.length - 1)].id,
@@ -3301,7 +3302,7 @@ export class Game {
             this.applyLocalDamage(dmg, pid, 0, now);
             if (this.me) this.spawnSparkBurst([this.me.p.x, this.me.p.y, this.me.p.z], col, 5, 5);
           } else if (target.rec) {
-            this.damageOfflineBot(target.rec, dmg, pid, 0, now);
+            this.damageOfflineBot(target.rec, dmg, pid, now);
           }
         } else {
           this.spawnSparkBurst([to[0] + (Math.random() - 0.5) * 3, to[1] + (Math.random() - 0.5) * 3, to[2] + (Math.random() - 0.5) * 3], col, 3, 4);
@@ -3318,7 +3319,7 @@ export class Game {
     if (insideBoxes(this.playerBoxes, p.x, p.y, p.z + sz)) p.z += sz;
   }
 
-  damageOfflineBot(target, dmg, attackerPid, w, now) {
+  damageOfflineBot(target, dmg, attackerPid, now) {
     if (!target || !target.bot || !target.alive || this.ended) return;
     const amount = Math.max(1, Number(dmg) || 0);
     target.shield = Math.max(0, target.shield - amount);
@@ -3345,7 +3346,6 @@ export class Game {
       const detail = this.winDetailFor(attackerPid);
       this.endMatchLocal('anarchy', detail, detail);
     }
-    void w;
   }
 
   updateHazards(dt, now) {
@@ -3361,7 +3361,7 @@ export class Game {
         this.applyLocalDamage(h.dps * 0.5, null, null, now);
         if (now > this.nextHazardToastAt) {
           this.nextHazardToastAt = now + 3600;
-          this.addToast(`${(HAZARD_TYPES[h.type]?.name || h.name || 'HAZARD').toUpperCase()} — HULL DAMAGE`, 'warn');
+          this.addToast(`${String(h.name || 'HAZARD').toUpperCase()} — HULL DAMAGE`, 'warn');
         }
       }
       break;
@@ -3372,9 +3372,7 @@ export class Game {
     const el = this.dom.radioCue;
     if (!el) return;
     el.textContent = `${who}: ${line}`;
-    el.classList.remove('hidden', 'radio-cue-in');
-    void el.offsetWidth;
-    el.classList.add('radio-cue-in');
+    el.classList.remove('hidden');
     clearTimeout(this._radioCueTimer);
     this._radioCueTimer = setTimeout(() => { el.classList.add('hidden'); }, 2200);
   }

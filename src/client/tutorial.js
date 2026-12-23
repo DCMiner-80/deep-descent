@@ -89,12 +89,10 @@ export class Tutorial {
 
   start() {
     this.stop();
-    clearTimeout(this.doneTimer); this.doneTimer = null;
     this.active = true;
     this.flags = {};
     this.step = 0;
     this.card.classList.remove('hidden', 'tutorial-done');
-    this.card.style.display = '';
     this.skipBtn.style.display = '';
     this._enterStep();
     this.timer = setInterval(() => this.check(), 120);
@@ -136,20 +134,14 @@ export class Tutorial {
       return !!(g.screenMode === 'match' && g.matchActive && (g.locked || f.lock || g.touchEnabled));
     }
     if (stepId === 'thrust') {
-      if (f.thrust) return true;
-      const keys = g.keys;
-      if (keys && typeof keys.has === 'function') {
-        if (keys.has('KeyW') || keys.has('ArrowUp') || keys.has('ShiftLeft')) return true;
-      }
       const speed = g.me?.v && typeof g.me.v.length === 'function' ? g.me.v.length() : 0;
       return speed > 5 && speed > this.base.speed + 1.2;
     }
     if (stepId === 'fire') {
-      if (f.fire) return true;
       const shots = Array.isArray(g.localShots) ? g.localShots.length : 0;
       return shots > this.base.shots;
     }
-    if (stepId === 'map') return !!(g.mapOpen || g.mapHeld || f.map);
+    if (stepId === 'map') return !!(g.mapOpen || g.mapHeld);
     if (stepId === 'pause') return !!f.pause;
     return true;
   }
@@ -190,11 +182,9 @@ export class Tutorial {
   }
 
   skip() {
-    if (!this.active) { this._hide(); return; }
-    this.active = false;
-    this._stopPolling();
-    this._hide();
-    this.onSkip?.();
+    const wasActive = this.active;
+    this.stop();
+    if (wasActive) this.onSkip?.();
   }
 
   stop() {
@@ -211,12 +201,5 @@ export class Tutorial {
 
   _hide() {
     this.card?.classList.add('hidden');
-    if (this.card) this.card.style.display = 'none';
-  }
-
-  destroy() {
-    this.stop();
-    this.card?.remove();
-    this.card = null;
   }
 }

@@ -22,8 +22,6 @@ export const SHIP_CLASSES = {
     speed: 0.86, accel: 0.88, turn: 0.86, shield: 1.35, damage: 1.12, scale: 1.12,
   },
 };
-export const SHIP_CLASS_IDS = Object.keys(SHIP_CLASSES);
-
 // Primaries are weapon indexes 0..2 (pulse, spread, plasma); secondaries 3..4 (concussion, seeker).
 export const LOADOUTS = {
   skirmisher: {
@@ -42,8 +40,6 @@ export const LOADOUTS = {
     primaries: [0, 2], secondaries: [4],
   },
 };
-export const LOADOUT_IDS = Object.keys(LOADOUTS);
-
 // ---------------------------------------------------------------------------
 // Cosmetics and progression
 // ---------------------------------------------------------------------------
@@ -86,7 +82,7 @@ export function xpToReachLevel(level) {
   return 250 * (n - 1) * n; // level 2 at 500 xp, level 3 at 1500, level 4 at 3000 ...
 }
 export const MAX_LEVEL = 50;
-export const LEVEL_TITLES = ['ROOKIE', 'ROOKIE', 'PILOT', 'ACE', 'VETERAN', 'ELITE', 'ELITE', 'MASTER', 'MASTER', 'LEGEND'];
+const LEVEL_TITLES = ['ROOKIE', 'ROOKIE', 'PILOT', 'ACE', 'VETERAN', 'ELITE', 'ELITE', 'MASTER', 'MASTER', 'LEGEND'];
 
 export function levelFromXp(xp) {
   const value = Math.max(0, Math.floor(Number(xp) || 0));
@@ -142,12 +138,6 @@ export function resolveSelection(selection = {}, level = MAX_LEVEL) {
   const lo = LOADOUTS[selection.loadout] || LOADOUTS.skirmisher;
   out.loadout = lo.id;
   out.level = l;
-  return out;
-}
-
-export function allCosmetics() {
-  const out = [];
-  for (const kind of COSMETIC_KINDS) for (const c of COSMETICS[kind]) out.push({ kind: fieldName(kind), id: c.id, name: c.name, unlockLevel: c.unlockLevel });
   return out;
 }
 
@@ -277,12 +267,12 @@ export function utcWeekKey(now = Date.now()) {
   const week = Math.ceil((((day - yearStart) / 86400000) + 1) / 7);
   return `${year}-W${String(week).padStart(2, '0')}`;
 }
-export function utcDayBounds(now = Date.now()) {
+function utcDayBounds(now = Date.now()) {
   const d = new Date(now);
   const start = Date.UTC(d.getUTCFullYear(), d.getUTCMonth(), d.getUTCDate());
   return { start, end: start + 86400000 };
 }
-export function utcWeekBounds(now = Date.now()) {
+function utcWeekBounds(now = Date.now()) {
   const d = new Date(now);
   const day = new Date(Date.UTC(d.getUTCFullYear(), d.getUTCMonth(), d.getUTCDate()));
   const dow = day.getUTCDay() || 7;
@@ -290,7 +280,7 @@ export function utcWeekBounds(now = Date.now()) {
   return { start, end: start + 7 * 86400000 };
 }
 
-function pickChallenges(pool, count, seed, scope, key, mult) {
+function pickChallenges(pool, seed, scope, key) {
   const rng = seededRandom(seed);
   const order = pool.map((_, i) => i);
   for (let i = order.length - 1; i > 0; i--) {
@@ -298,10 +288,10 @@ function pickChallenges(pool, count, seed, scope, key, mult) {
     [order[i], order[j]] = [order[j], order[i]];
   }
   const out = [];
-  for (const idx of order.slice(0, count)) {
+  for (const idx of order.slice(0, 3)) {
     const p = pool[idx];
     const tIdx = Math.floor(rng() * p.targets.length);
-    const target = p.targets[tIdx] * mult;
+    const target = p.targets[tIdx];
     const ch = { id: `${scope}-${key}-${p.metric}`, scope, metric: p.metric, title: p.title, target };
     if (p.bounds) {
       ch.bound = p.bounds[Math.min(tIdx, p.bounds.length - 1)];
@@ -319,8 +309,8 @@ export function getChallenges(now = Date.now()) {
   const day = utcDayBounds(now), week = utcWeekBounds(now);
   return {
     dayKey, weekKey,
-    daily: pickChallenges(DAILY_POOL, 3, hashString('daily|' + dayKey), 'daily', dayKey, 1),
-    weekly: pickChallenges(WEEKLY_POOL, 3, hashString('weekly|' + weekKey), 'weekly', weekKey, 1),
+    daily: pickChallenges(DAILY_POOL, hashString('daily|' + dayKey), 'daily', dayKey),
+    weekly: pickChallenges(WEEKLY_POOL, hashString('weekly|' + weekKey), 'weekly', weekKey),
     dailyStart: day.start, dailyEnd: day.end, weeklyStart: week.start, weeklyEnd: week.end,
   };
 }
@@ -415,10 +405,6 @@ export function cleanChat(value, max = 140) {
   return text;
 }
 
-export function filterCallsign(value) {
-  return cleanChat(value, 16).slice(0, 16);
-}
-
 // ---------------------------------------------------------------------------
 // Rebindable actions
 // ---------------------------------------------------------------------------
@@ -445,14 +431,14 @@ export const KEY_ACTIONS = [
 export const KEY_ACTION_IDS = KEY_ACTIONS.map((a) => a.id);
 export const DEFAULT_KEYBINDS = Object.fromEntries(KEY_ACTIONS.map((a) => [a.id, a.def]));
 
+const KEY_CODE_RE = /^(Key[A-Z]|Digit[0-9]|F[0-9]{1,2}|Arrow(Up|Down|Left|Right)|Shift(Left|Right)|Control(Left|Right)|Alt(Left|Right)|Space|Enter|Tab|Backspace|CapsLock|Comma|Period|Slash|Semicolon|Quote|BracketLeft|BracketRight|Backslash|Minus|Equal|Backquote|Mouse[0-2])$/;
+export function isKeyCode(code) { return KEY_CODE_RE.test(String(code || '')); }
+
 export function normalizeKeybinds(raw) {
   const out = { ...DEFAULT_KEYBINDS };
   if (raw && typeof raw === 'object') {
     for (const id of KEY_ACTION_IDS) {
-      const v = raw[id];
-      if (typeof v === 'string' && /^(Key[A-Z]|Digit[0-9]|F[0-9]{1,2}|Arrow(Up|Down|Left|Right)|Shift(Left|Right)|Control(Left|Right)|Alt(Left|Right)|Space|Enter|Tab|Backspace|CapsLock|Comma|Period|Slash|Semicolon|Quote|BracketLeft|BracketRight|Backslash|Minus|Equal|Backquote|Mouse[0-2])$/.test(v)) {
-        out[id] = v;
-      }
+      if (isKeyCode(raw[id])) out[id] = raw[id];
     }
   }
   return out;
@@ -477,16 +463,10 @@ export function keyLabel(code) {
 }
 
 export const PALETTES = ['default', 'deuteranopia', 'protanopia', 'tritanopia', 'high-contrast'];
-export const GRAPHICS_PRESETS = ['high', 'balanced', 'performance'];
 
 export const SAFETY_REASONS = ['abuse', 'cheating', 'spam', 'other'];
 export const FRIEND_CODE_RE = /^[A-Z0-9]{6}$/;
 
 export function normalizeFriendCode(value) {
   return String(value || '').toUpperCase().replace(/[^A-Z0-9]/g, '').slice(0, 6);
-}
-
-export function localChallengeList(now = Date.now()) {
-  const c = getChallenges(now);
-  return { ...c, dailyResetAt: c.dailyEnd, weeklyResetAt: c.weeklyEnd };
 }

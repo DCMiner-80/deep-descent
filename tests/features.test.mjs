@@ -1,17 +1,18 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
-  SHIP_CLASSES, SHIP_CLASS_IDS, LOADOUTS, LOADOUT_IDS, COSMETICS, COSMETIC_KINDS, DEFAULT_COSMETICS,
-  resolveSelection, unlockedCosmetics, allCosmetics, cosmeticById, profileFromRow,
+  SHIP_CLASSES, LOADOUTS, COSMETICS, COSMETIC_KINDS, DEFAULT_COSMETICS,
+  resolveSelection, unlockedCosmetics, cosmeticById, profileFromRow,
   xpToReachLevel, levelFromXp, xpProgress, runXp, newUnlocks, MAX_LEVEL,
-  getChallenges, challengeProgress, utcDayKey, utcWeekKey, localChallengeList,
+  getChallenges, challengeProgress, utcDayKey, utcWeekKey,
   validateRunResult, cleanChat, KEY_ACTIONS, DEFAULT_KEYBINDS, normalizeKeybinds, keyLabel,
   normalizeFriendCode, OBJECTIVES, OBJECTIVE_IDS, HAZARD_TYPES, BOSS, PALETTES, SAFETY_REASONS,
 } from '../src/shared/features.js';
 
 test('ship classes have finite balanced multipliers', () => {
-  assert.ok(SHIP_CLASS_IDS.length >= 3);
-  for (const id of SHIP_CLASS_IDS) {
+  const ids = Object.keys(SHIP_CLASSES);
+  assert.ok(ids.length >= 3);
+  for (const id of ids) {
     const c = SHIP_CLASSES[id];
     assert.equal(c.id, id);
     assert.ok(c.name && c.desc);
@@ -24,9 +25,10 @@ test('ship classes have finite balanced multipliers', () => {
 });
 
 test('loadouts use valid unique weapon slots', () => {
-  assert.ok(LOADOUT_IDS.length >= 3);
+  const ids = Object.keys(LOADOUTS);
+  assert.ok(ids.length >= 3);
   const seen = new Set();
-  for (const id of LOADOUT_IDS) {
+  for (const id of ids) {
     const lo = LOADOUTS[id];
     assert.equal(lo.id, id);
     assert.ok(lo.name && lo.desc);
@@ -70,9 +72,7 @@ test('profileFromRow returns sane defaults for an empty row', () => {
   assert.equal(p.shipClass, 'vanguard');
   assert.equal(p.loadout, 'skirmisher');
   assert.deepEqual(p.cosmetics, DEFAULT_COSMETICS);
-  // unlockedCosmetics() currently emits singular keys (skin/trail/badge/decal); accept either shape.
-  const unlockedSkins = p.unlocked.skins || p.unlocked.skin;
-  assert.ok(Array.isArray(unlockedSkins) && unlockedSkins.includes('standard'));
+  assert.ok(Array.isArray(p.unlocked.skin) && p.unlocked.skin.includes('standard'));
   assert.ok(p.pct >= 0 && p.pct <= 100);
 });
 
@@ -130,16 +130,11 @@ test('cosmetics have defaults at level 1 and unique ids', () => {
     const first = list.find((c) => c.id === DEFAULT_COSMETICS[kind.slice(0, -1)]);
     assert.ok(first && first.unlockLevel === 1, `${kind} default exists at level 1`);
   }
-  const level1 = unlockedCosmetics(1);
-  const l1Skins = level1.skins || level1.skin;
+  const l1Skins = unlockedCosmetics(1).skin;
   assert.ok(l1Skins.every((id) => cosmeticById('skins', id).unlockLevel === 1));
   assert.ok(l1Skins.includes('standard'));
   assert.ok(!l1Skins.includes('ember'));
-  const allSkins = unlockedCosmetics(50).skins || unlockedCosmetics(50).skin;
-  assert.equal(allSkins.length, COSMETICS.skins.length);
-  const all = allCosmetics();
-  assert.ok(all.length >= 12);
-  assert.ok(all.every((c) => c.kind && c.id && c.name && c.unlockLevel >= 1));
+  assert.equal(unlockedCosmetics(50).skin.length, COSMETICS.skins.length);
 });
 
 test('daily and weekly challenges are deterministic and well-formed', () => {
@@ -345,14 +340,4 @@ test('objectives, hazards and boss constants are well-formed', () => {
   assert.ok(Array.isArray(BOSS.phases) && BOSS.phases.length >= 2);
   assert.ok(BOSS.phases[0].at > BOSS.phases[1].at);
   assert.ok(BOSS.phases[1].fireRate > BOSS.phases[0].fireRate);
-});
-
-test('localChallengeList exposes reset timestamps for offline UI', () => {
-  const now = Date.UTC(2026, 11, 22, 12, 0, 0);
-  const list = localChallengeList(now);
-  assert.equal(list.daily.length, 3);
-  assert.equal(list.weekly.length, 3);
-  assert.equal(list.dailyResetAt, list.dailyEnd);
-  assert.equal(list.weeklyResetAt, list.weeklyEnd);
-  assert.ok(list.dailyResetAt > now && list.weeklyResetAt >= list.dailyResetAt);
 });

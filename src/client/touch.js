@@ -8,20 +8,6 @@ export function isTouchDevice() {
   } catch { return false; }
 }
 
-function ensureTouchState(game) {
-  if (!game.touch || typeof game.touch !== 'object') {
-    game.touch = {
-      active: false, lookDx: 0, lookDy: 0, moveX: 0, moveY: 0, vertical: 0, roll: 0,
-      boost: false, fire: false, secondary: false,
-    };
-  } else {
-    const t = game.touch;
-    for (const k of ['lookDx', 'lookDy', 'moveX', 'moveY', 'vertical', 'roll']) if (typeof t[k] !== 'number') t[k] = 0;
-    for (const k of ['boost', 'fire', 'secondary', 'active']) if (typeof t[k] !== 'boolean') t[k] = false;
-  }
-  return game.touch;
-}
-
 const HOLDS = ['fire', 'secondary', 'boost', 'up', 'down', 'rollL', 'rollR'];
 const TAPS = ['flare', 'cycle', 'map', 'pause'];
 
@@ -34,7 +20,7 @@ export class TouchControls {
     this.held = new Set();
     this.pads = new Map(); // zone name -> { id, lastX, lastY, centerX, centerY }
     this.abort = new AbortController();
-    this.touchState = ensureTouchState(game);
+    this.touchState = game.touch;
     this._build();
     this._bind();
   }
@@ -44,13 +30,11 @@ export class TouchControls {
     root.id = 'touch-controls';
     root.className = 'touch-controls hidden';
     root.setAttribute('aria-label', 'Touch flight controls');
-    root.style.touchAction = 'none';
 
     const makePad = (cls, label, zone) => {
       const pad = document.createElement('div');
       pad.className = `touch-zone ${cls}`;
       pad.dataset.zone = zone;
-      pad.style.touchAction = 'none';
       const tag = document.createElement('span');
       tag.className = 'touch-zone-label';
       tag.textContent = label;
@@ -85,7 +69,6 @@ export class TouchControls {
       b.dataset.act = d.act;
       b.textContent = d.label;
       b.setAttribute('aria-label', d.aria);
-      b.style.touchAction = 'none';
       buttons.append(b);
       this.buttons.set(d.act, b);
     }
@@ -259,11 +242,4 @@ export class TouchControls {
     if (!show) this.resetInputs();
   }
 
-  destroy() {
-    try { this.abort.abort(); } catch { /* ignore */ }
-    this.root?.remove();
-    document.body.classList.remove('touch-on');
-    if (this.game) this.game.touchEnabled = false;
-    this.root = null;
-  }
 }
