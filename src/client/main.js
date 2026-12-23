@@ -41,7 +41,7 @@ const state = {
   blocked: new Set(), confirmSent: new Set(), recordOpen: false,
   party: null, partyTimer: null, partyEntering: '', partyEnteredRoom: '', partyEnterFailed: '',
   weeklyInfo: null, seedActive: null, pendingSeed: '', challengeRun: null, replaySent: new Set(),
-  myReports: null,
+  myReports: null, homeTab: 'lobby',
 };
 
 const modeName = (mode) => (MODES[mode] || MODES.coop).name;
@@ -220,6 +220,22 @@ function showError(msg, id = 'app-error') {
   box._t = setTimeout(() => box.classList.add('hidden'), 6000);
 }
 
+const HOME_TABS = ['lobby', 'crew', 'challenges', 'records', 'profile'];
+function setHomeTab(name, focusId = '') {
+  const tab = HOME_TABS.includes(name) ? name : 'lobby';
+  state.homeTab = tab;
+  document.querySelectorAll('[data-home-tab]').forEach((btn) => {
+    const on = btn.dataset.homeTab === tab;
+    btn.classList.toggle('is-active', on);
+    btn.setAttribute('aria-selected', on ? 'true' : 'false');
+  });
+  document.querySelectorAll('[data-home-pane]').forEach((pane) => pane.classList.toggle('hidden', pane.dataset.homePane !== tab));
+  if (focusId) {
+    const el = $(focusId);
+    if (el) { try { el.focus({ preventScroll: true }); } catch { el.focus(); } el.scrollIntoView({ block: 'center', behavior: 'smooth' }); }
+  }
+}
+
 function showScreen(name) {
   state.screen = name;
   document.body.dataset.screen = name;
@@ -231,7 +247,7 @@ function showScreen(name) {
     state.pauseOpen = false; state.inGameChat = false;
     state.touch?.resetInputs?.();
   }
-  if (name === 'home' && state.user) { startHomeRefresh(); startDailyTimer(); startPartyPolling(); refreshParty(); } else { stopHomeRefresh(); stopDailyTimer(); stopPartyPolling(); }
+  if (name === 'home' && state.user) { setHomeTab(state.homeTab); startHomeRefresh(); startDailyTimer(); startPartyPolling(); refreshParty(); } else { stopHomeRefresh(); stopDailyTimer(); stopPartyPolling(); }
   if (name !== 'home') stopQueuePolling(false);
   state.touch?.setVisible(name === 'game' && game.screenMode === 'match');
 }
@@ -2612,7 +2628,10 @@ $('create-form')?.addEventListener('submit', createRoom);
 $('join-form')?.addEventListener('submit', (e) => { e.preventDefault(); joinRoom($('join-code').value); });
 $('join-code')?.addEventListener('input', (e) => { e.target.value = e.target.value.toUpperCase().replace(/[^A-Z0-9]/g, '').slice(0, 4); });
 $('refresh-rooms')?.addEventListener('click', () => { refreshHome(); });
-$('find-game-btn')?.addEventListener('click', () => { findGame(); });
+$('find-game-btn')?.addEventListener('click', () => { setHomeTab('lobby'); findGame(); });
+document.querySelectorAll('[data-home-tab]').forEach((btn) => btn.addEventListener('click', () => setHomeTab(btn.dataset.homeTab)));
+$('home-create-jump')?.addEventListener('click', () => setHomeTab('crew', 'create-name'));
+$('home-join-jump')?.addEventListener('click', () => setHomeTab('crew', 'join-code'));
 $('leave-room-btn')?.addEventListener('click', () => leaveRoom());
 $('copy-code-btn')?.addEventListener('click', async () => {
   if (!state.room) return;
