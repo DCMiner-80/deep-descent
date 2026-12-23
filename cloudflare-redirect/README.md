@@ -5,7 +5,7 @@ This Cloudflare Worker gives the game a short link on the same domain as TIT-TAR
 - Short link: https://deep-descent.dcminer80.dpdns.org
 - Opens: https://deep-descent-x0e4wn.freebuff.site/
 
-The Worker sends a temporary redirect (HTTP 302). The game still runs on Freebuff Sites. TIT-TAR keeps the root domain `dcminer80.dpdns.org`; this Worker does not change it.
+The Worker sends a temporary redirect (HTTP 302) and keeps the path and query string. For example, `https://deep-descent.dcminer80.dpdns.org/s/CODE` opens `https://deep-descent-x0e4wn.freebuff.site/s/CODE`. The game still runs on Freebuff Sites. TIT-TAR keeps the root domain `dcminer80.dpdns.org`; this Worker does not change it.
 
 ## Files
 
@@ -30,6 +30,6 @@ The Worker sends a temporary redirect (HTTP 302). The game still runs on Freebuf
    curl -I https://deep-descent.dcminer80.dpdns.org/
    ```
 
-   The output must show `302 Found` and `Location: <new address>`.
+   The output must show `302 Found` and `Location: <new address>`. For a path check, run `curl -I https://deep-descent.dcminer80.dpdns.org/s/CODE` and look for `Location: https://deep-descent-x0e4wn.freebuff.site/s/CODE`.
 
 This folder is separate from the game build and `freebuff-site.json`. Deploy it only when the short link needs a change.

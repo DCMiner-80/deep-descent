@@ -4,10 +4,13 @@
 const TARGET = 'https://deep-descent-x0e4wn.freebuff.site/';
 
 export default {
-  fetch() {
+  fetch(request) {
+    // Keep the path and query string, so /s/CODE opens the shared result page.
+    const url = new URL(request.url);
+    const location = new URL(url.pathname + url.search, TARGET).toString();
     return new Response(null, {
       status: 302,
-      headers: { Location: TARGET, 'Cache-Control': 'no-store' },
+      headers: { Location: location, 'Cache-Control': 'no-store' },
     });
   },
 };
