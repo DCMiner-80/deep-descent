@@ -48,6 +48,12 @@ async function request(path, { method = 'GET', body = undefined, timeoutMs = 150
         already_playing: 'The mission is already running.',
         room_playing: 'Change room settings after the mission ends.',
         bad_match: 'That mission is no longer active.',
+        invalid_result: 'The server rejected that result.',
+        friend_not_found: 'No pilot uses that friend code.',
+        cannot_kick_host: 'The room host cannot be vote-kicked.',
+        not_friends: 'Add that pilot as a friend first.',
+        request_not_found: 'That friend request is no longer pending.',
+        invite_not_found: 'That crew invite expired.',
       };
       throw new ApiError(messages[code] || `Request failed (${res.status}).`, res.status, code);
     }
@@ -73,7 +79,24 @@ export const api = {
   setReady: (code, ready) => request(`/api/rooms/${encodeURIComponent(code)}/ready`, { method: 'POST', body: ready === undefined ? {} : { ready } }),
   pickTeam: (code, team) => request(`/api/rooms/${encodeURIComponent(code)}/team`, { method: 'POST', body: { team } }),
   kickMember: (code, callsign, index) => request(`/api/rooms/${encodeURIComponent(code)}/kick`, { method: 'POST', body: { callsign, index } }),
-  leaderboard: () => request('/api/leaderboard'),
+  leaderboard: (params = {}) => {
+    const q = new URLSearchParams();
+    if (params && params.map) q.set('map', params.map);
+    if (params && params.mode) q.set('mode', params.mode);
+    const qs = q.toString();
+    return request(`/api/leaderboard${qs ? `?${qs}` : ''}`);
+  },
+  social: () => request('/api/social'),
+  sendFriendRequest: (payload) => request('/api/social/request', { method: 'POST', body: typeof payload === 'string' ? { code: payload } : payload }),
+  respondFriend: (sub, accept) => request('/api/social/respond', { method: 'POST', body: { sub, accept: !!accept } }),
+  removeFriend: (sub) => request('/api/social/remove', { method: 'POST', body: { sub } }),
+  inviteFriend: (sub) => request('/api/social/invite', { method: 'POST', body: { sub } }),
+  respondInvite: (id, accept) => request('/api/social/invite/respond', { method: 'POST', body: { id, accept: !!accept } }),
+  challenges: () => request('/api/challenges'),
+  saveLoadout: (payload) => request('/api/me/loadout', { method: 'POST', body: payload }),
+  report: (payload) => request('/api/reports', { method: 'POST', body: payload }),
+  voteKick: (code, payload) => request(`/api/rooms/${encodeURIComponent(code)}/vote-kick`, { method: 'POST', body: payload }),
+  syncState: (code, payload) => request(`/api/rooms/${encodeURIComponent(code)}/state`, { method: 'POST', body: payload }),
   tickets: () => request('/api/tickets'),
 };
 

@@ -9,8 +9,16 @@ import '@fontsource/rajdhani/700.css';
 import './styles.css';
 import { Game } from '../game/game.js';
 import { api, RoomSocket } from '../game/net.js';
-import { MODES, DIFFICULTIES, PLAYER_COLORS, KILL_LIMIT, cleanCallsign, cleanRoomName, TEAM_COLORS, TEAM_NAMES, TEAM_SHORT } from '../shared/config.js';
+import { MODES, DIFFICULTIES, PLAYER_COLORS, KILL_LIMIT, cleanCallsign, cleanRoomName, TEAM_COLORS, TEAM_NAMES, TEAM_SHORT, WEAPONS } from '../shared/config.js';
 import { getMapDef } from '../game/level.js';
+import {
+  SHIP_CLASSES, LOADOUTS, COSMETICS, COSMETIC_KINDS, resolveSelection, cleanChat, KEY_ACTIONS, DEFAULT_KEYBINDS,
+  keyLabel, normalizeFriendCode, getChallenges, challengeProgress, OBJECTIVES, PALETTES, runXp, newUnlocks,
+  levelFromXp, levelTitle, xpProgress,
+} from '../shared/features.js';
+import { Tutorial, tutorialDone } from './tutorial.js';
+import { TouchControls, isTouchDevice } from './touch.js';
+import { downloadResultCard } from './resultcard.js';
 
 const $ = (id) => document.getElementById(id);
 const el = (tag, cls, text) => { const n = document.createElement(tag); if (cls) n.className = cls; if (text !== undefined) n.textContent = text; return n; };
@@ -23,11 +31,69 @@ const state = {
   connectionId: null, presenceMembers: [], screen: 'loading', results: null, resultsOpen: false,
   pauseOpen: false, inGameChat: false, finishSent: new Set(), homeTimer: null, pingTimer: null,
   busy: false, returnRoom: '', homeLoading: false, lastRoomRefresh: 0, ignoreLockFailureUntil: 0,
-  practice: false, team: 0, records: null,
+  practice: false, offline: false, offlining: false, team: 0, records: null,
+  identity: resolveSelection({}, 99), profile: null, offlineProfile: null, recordFilter: { map: '', mode: '' },
+  social: null, challenges: null, muted: new Set(), rebindAction: null, invited: new Set(), localRecords: [],
 };
 
 const modeName = (mode) => (MODES[mode] || MODES.coop).name;
 const mapName = (id, fallback = 'Abyss Mine') => getMapDef(id)?.name || fallback;
+const clampPct = (n) => Math.max(0, Math.min(100, Number(n) || 0));
+
+function profileSelection(p) {
+  const c = p?.cosmetics || {};
+  return { shipClass: p?.shipClass || 'vanguard', loadout: p?.loadout || 'skirmisher', skin: c.skin || 'standard', trail: c.trail || 'ion', badge: c.badge || 'rookie', decal: c.decal || 'none' };
+}
+
+function offlineProfile() {
+  try {
+    const raw = JSON.parse(localStorage.getItem('dd_offline_profile') || '{}');
+    const xp = Math.max(0, Math.floor(Number(raw.xp) || 0));
+    return {
+      callsign: cleanCallsign(raw.callsign) || '', xp,
+      identity: resolveSelection(raw.identity || {}, levelFromXp(xp)),
+      runs: Array.isArray(raw.runs) ? raw.runs.slice(0, 30) : [],
+    };
+  } catch {
+    return { callsign: '', xp: 0, identity: resolveSelection({}, 1), runs: [] };
+  }
+}
+
+function saveOffline(p) {
+  try { localStorage.setItem('dd_offline_profile', JSON.stringify(p)); } catch { /* ignore */ }
+  state.offlineProfile = p;
+}
+
+function loadMuted() {
+  try {
+    const raw = JSON.parse(localStorage.getItem('dd_muted') || '[]');
+    state.muted = new Set(Array.isArray(raw) ? raw.map((n) => String(n).toLowerCase()).slice(0, 100) : []);
+  } catch { state.muted = new Set(); }
+}
+function saveMuted() { try { localStorage.setItem('dd_muted', JSON.stringify([...state.muted])); } catch { /* ignore */ } }
+function isNameMuted(name) { return state.muted.has(String(name || '').toLowerCase()); }
+function toggleMuteName(name) {
+  const key = String(name || '').toLowerCase(); if (!key) return;
+  if (state.muted.has(key)) state.muted.delete(key); else state.muted.add(key);
+  saveMuted();
+  if (state.screen === 'room') renderRoom();
+  else if (state.screen === 'home') renderSocial();
+  appToast(state.muted.has(key) ? `${name} muted locally.` : `${name} unmuted.`, 'info');
+}
+
+function syncIdentityToGame() {
+  if (state.offline && state.offlineProfile) game.setIdentity(resolveSelection(state.offlineProfile.identity, levelFromXp(state.offlineProfile.xp)));
+  else if (state.profile) game.setIdentity(resolveSelection(profileSelection(state.profile), 99));
+  else game.setIdentity(resolveSelection(state.identity || {}, 99));
+  state.identity = game.identity;
+}
+
+function applyTouchSetting() {
+  const mode = game.settings.touchMode || 'auto';
+  const on = mode === 'on' || (mode === 'auto' && isTouchDevice());
+  state.touch?.setEnabled(on);
+  state.touch?.setVisible(state.screen === 'game' && game.screenMode === 'match');
+}
 
 function getPid() {
   try {
@@ -83,14 +149,16 @@ function showError(msg, id = 'app-error') {
 function showScreen(name) {
   state.screen = name;
   document.body.dataset.screen = name;
-  const screens = { hero: 'hero-overlay', home: 'home-overlay', room: 'room-overlay', game: 'hud' };
+  const screens = { hero: 'hero-overlay', home: 'home-overlay', room: 'room-overlay', solo: 'solo-overlay', game: 'hud' };
   for (const [key, id] of Object.entries(screens)) $(id)?.classList.toggle('hidden', key !== name);
   if (name !== 'game') {
     $('chat-bar')?.classList.add('hidden');
     $('pause-overlay')?.classList.add('hidden');
     state.pauseOpen = false; state.inGameChat = false;
-    if (name !== 'home') stopHomeRefresh();
+    state.touch?.resetInputs?.();
   }
+  if (name === 'home' && state.user) startHomeRefresh(); else stopHomeRefresh();
+  state.touch?.setVisible(name === 'game' && game.screenMode === 'match');
 }
 
 // ---------------------------------------------------------------------------
@@ -103,22 +171,32 @@ const transport = {
 const game = new Game($('gl'), {
   transport,
   onFatal: (msg) => { $('loading-overlay')?.classList.add('hidden'); $('fatal-overlay')?.classList.remove('hidden'); const t = $('fatal-text'); if (t && msg) t.textContent = msg; },
-  onEnterGame: () => { showScreen('game'); hidePause(); closeResultsOverlay(); },
+  onEnterGame: () => { showScreen('game'); hidePause(); closeResultsOverlay(); applyTouchSetting(); },
   onMissionEnd: (summary) => handleMissionEnd(summary),
   onLockChange: (locked) => handleLockChange(locked),
   onRequestChat: () => openGameChat(),
   onRequestUnlock: () => { hidePause(); closeGameChat(false); state.inGameChat = false; game.setChatOpen(false); game.releaseLock(); },
   onRequestPresence: () => sendPresence(),
+  onTutorialAction: (action) => state.tutorial?.notify(action),
+  isMuted: (name) => isNameMuted(name),
+  onMatchState: (payload) => { if (state.room && !state.offline && payload) api.syncState(state.room.code, payload).catch(() => {}); },
 });
 window.__deepDescent = game;
 window.__ddApp = state;
+state.tutorial = new Tutorial(game, {
+  onDone: () => { appToast('Flight School complete. Controls unlocked.', 'good'); },
+});
+state.touch = new TouchControls(game, {
+  onPause: () => { if (state.screen === 'game' && !game.ended && !state.resultsOpen) showPause(); },
+});
+loadMuted();
 
 // ---------------------------------------------------------------------------
 // Presence + realtime helpers
 // ---------------------------------------------------------------------------
 function sendPresence() {
   if (!state.socket || !state.room) return;
-  state.socket.sendPresence({ i: state.pid, n: state.callsign, c: state.color, j: state.joinOrder, t: state.team || 0 });
+  state.socket.sendPresence({ i: state.pid, n: state.callsign, c: state.color, j: state.joinOrder, t: state.team || 0, k: state.identity });
 }
 
 function updateSocketUI() {
@@ -185,6 +263,7 @@ function handleBroadcast(msg) {
   if (event === 'room') { handleServerRoomEvent(data); return; }
   if (event === 'chat') {
     if (!data || data.i === state.pid || own) return;
+    if (isNameMuted(data.n)) return;
     const inMatch = state.screen === 'game' && game.screenMode === 'match';
     if (data.ch === 'team') {
       const myTeam = inMatch ? (game.team || 0) : (state.team || 0);
@@ -204,11 +283,12 @@ function handleBroadcast(msg) {
 function addLobbyChat(data) {
   const log = $('lobby-chat-log');
   if (!log || !data) return;
+  if (isNameMuted(data.n)) return;
   const empty = log.querySelector('.chat-empty'); if (empty) empty.remove();
   const row = el('div', 'lobby-chat-line');
   const nm = el('span', 'chat-name', `${String(data.n || 'PILOT').slice(0, 16)}:`);
   nm.style.color = /^#[0-9a-fA-F]{6}$/.test(data.c || '') ? data.c : '#7fe6ff';
-  const tx = el('span', 'chat-text', String(data.t || '').replace(/[<>]/g, '').slice(0, 160));
+  const tx = el('span', 'chat-text', cleanChat(data.t, 160));
   row.append(nm, tx); log.append(row);
   while (log.children.length > 60) log.firstChild.remove();
   log.scrollTop = log.scrollHeight;
@@ -233,14 +313,15 @@ async function boot() {
     const back = '/' + (state.returnRoom ? `?room=${state.returnRoom}` : '');
     const link = $('signin-btn');
     if (link) link.href = `/auth/freebuff/signin?returnTo=${encodeURIComponent(back)}`;
+    loadMuted(); applyTouchSetting();
     showScreen('hero');
     return;
   }
 
   setCallsign(savedCallsign() || cleanCallsign(state.user.name) || 'Pilot');
   $('user-name').textContent = (state.callsign || 'PILOT').toUpperCase();
+  renderKeybinds(); syncSettingsUI(); applyTouchSetting();
   showScreen('home');
-  syncSettingsUI();
   startHomeRefresh();
   refreshHome();
   if (state.returnRoom) {
@@ -263,26 +344,305 @@ function stopHomeRefresh() {
 async function refreshHome() {
   if (state.homeLoading) return;
   state.homeLoading = true;
-  const [roomsRes, meRes, lbRes] = await Promise.allSettled([api.listRooms(), api.me(), api.leaderboard()]);
+  const filter = state.recordFilter || {};
+  const lbParams = {};
+  if (filter.map) lbParams.map = filter.map;
+  if (filter.mode) lbParams.mode = filter.mode;
+  const [roomsRes, meRes, lbRes, socialRes, chRes] = await Promise.allSettled([
+    api.listRooms(), api.me(), api.leaderboard(Object.keys(lbParams).length ? lbParams : undefined), api.social(), api.challenges(),
+  ]);
   state.homeLoading = false;
-  if (state.screen !== 'home' && !state.room) { /* still fill data if user arrives shortly */ }
   if (roomsRes.status === 'fulfilled') { state.rooms = roomsRes.value.rooms || []; renderRoomList(); }
   else if (roomsRes.reason?.status === 401) { location.reload(); return; }
   else { renderRoomList(roomsRes.reason?.message || 'Could not load open mines.'); }
   if (meRes.status === 'fulfilled') {
     state.stats = meRes.value.stats || null;
     const s = state.stats || {};
-    $('stat-missions').textContent = String(s.missions || 0);
-    $('stat-escapes').textContent = String(s.escapes || 0);
-    $('stat-best').textContent = String(s.best_score || 0);
-    $('stat-kills').textContent = String(s.kills || 0);
+    if ($('stat-missions')) $('stat-missions').textContent = String(s.missions || 0);
+    if ($('stat-escapes')) $('stat-escapes').textContent = String(s.escapes || 0);
+    if ($('stat-best')) $('stat-best').textContent = String(s.best_score || 0);
+    if ($('stat-kills')) $('stat-kills').textContent = String(s.kills || 0);
+    if (meRes.value.profile && !state.loadoutSaving) {
+      state.profile = meRes.value.profile;
+      syncIdentityToGame();
+      renderProfile();
+      if (!$('pilot-overlay')?.classList.contains('hidden')) renderPilotBay();
+    }
   }
-  if (lbRes.status === 'fulfilled') {
-    state.records = lbRes.value || null;
-    renderRecords();
-  } else if (!state.records) {
+  if (lbRes.status === 'fulfilled') { state.records = lbRes.value || null; renderRecords(); }
+  else if (!state.records) {
     const root = $('records-top');
     if (root) root.replaceChildren(el('div', 'record-empty', 'Records load after your next match.'));
+  }
+  if (socialRes.status === 'fulfilled') { state.social = socialRes.value || null; renderSocial(); }
+  if (chRes.status === 'fulfilled') { state.challenges = chRes.value || null; renderChallenges(); }
+}
+
+function renderProfile() {
+  const p = state.profile; if (!p) return;
+  if ($('profile-level')) $('profile-level').textContent = String(p.level || 1);
+  if ($('profile-title')) $('profile-title').textContent = `${p.title || 'ROOKIE'} // LVL ${p.level || 1}`;
+  if ($('profile-xp-bar')) $('profile-xp-bar').style.width = `${clampPct(p.pct)}%`;
+  if ($('profile-xp-text')) $('profile-xp-text').textContent = p.need ? `${p.into} / ${p.need} XP` : 'MAX LEVEL';
+  $('onboard-hint')?.classList.toggle('hidden', tutorialDone());
+}
+
+function renderSocial() {
+  const data = state.social; if (!data) return;
+  const codeBtn = $('friend-code-btn');
+  if (codeBtn) { codeBtn.textContent = `CODE ${data.friendCode || '------'}`; codeBtn.title = 'Copy your friend code'; }
+  const invRoot = $('social-invites');
+  if (invRoot) {
+    invRoot.replaceChildren();
+    for (const inv of data.invites || []) {
+      const row = el('div', 'social-row social-invite');
+      const info = el('div', 'social-info');
+      info.append(el('span', 'social-main', `${inv.fromName || 'A friend'} invited you`), el('span', 'social-sub', `ROOM ${inv.code} · ${inv.roomName || ''}`));
+      const actions = el('div', 'social-actions');
+      const join = el('button', 'btn btn-primary btn-sm', 'JOIN'); join.type = 'button';
+      join.addEventListener('click', async () => {
+        try { await api.respondInvite(inv.id, true); await joinRoom(inv.code); }
+        catch (err) { appToast(err.message || 'Invite expired.', 'error'); refreshHome(); }
+      });
+      const no = el('button', 'icon-btn', 'DISMISS'); no.type = 'button';
+      no.addEventListener('click', async () => { try { await api.respondInvite(inv.id, false); } catch { /* ignore */ } refreshHome(); });
+      actions.append(join, no); row.append(info, actions); invRoot.append(row);
+    }
+  }
+  const reqRoot = $('social-requests');
+  if (reqRoot) {
+    reqRoot.replaceChildren();
+    const respond = async (sub, accept) => {
+      try { await api.respondFriend(sub, accept); refreshHome(); }
+      catch (err) { showError(err.message || 'Could not answer the request.', 'social-error'); }
+    };
+    for (const r of data.requests?.incoming || []) {
+      const row = el('div', 'social-row');
+      const info = el('div', 'social-info'); info.append(el('span', 'social-main', `${r.name || 'Pilot'} wants to link up`), el('span', 'social-sub', 'FRIEND REQUEST'));
+      const actions = el('div', 'social-actions');
+      const yes = el('button', 'btn btn-primary btn-sm', 'ACCEPT'); yes.type = 'button'; yes.addEventListener('click', () => respond(r.sub, true));
+      const no = el('button', 'icon-btn', 'DECLINE'); no.type = 'button'; no.addEventListener('click', () => respond(r.sub, false));
+      actions.append(yes, no); row.append(info, actions); reqRoot.append(row);
+    }
+    for (const r of data.requests?.outgoing || []) {
+      const row = el('div', 'social-row');
+      row.append(el('span', 'social-main', `Request sent to ${r.name || 'Pilot'}`), el('span', 'social-sub', 'PENDING'));
+      reqRoot.append(row);
+    }
+  }
+  const frRoot = $('social-friends');
+  if (frRoot) {
+    frRoot.replaceChildren();
+    const friends = data.friends || [];
+    if (!friends.length) frRoot.append(el('div', 'record-empty', 'No friends yet. Share your friend code or add a recent pilot.'));
+    for (const f of friends) {
+      const row = el('div', 'social-row');
+      const dot = el('span', `social-dot${f.online ? ' on' : ''}`);
+      const info = el('div', 'social-info');
+      info.append(el('span', 'social-main', `${f.callsign || f.name || 'Pilot'} · LVL ${f.level || 1}`), el('span', 'social-sub', f.room ? `IN ROOM ${f.room.code} — ${f.room.name || ''}` : f.online ? 'ONLINE' : 'OFFLINE'));
+      const actions = el('div', 'social-actions');
+      if (f.room && f.room.status !== 'finished') {
+        const join = el('button', 'btn btn-secondary btn-sm', 'JOIN'); join.type = 'button'; join.addEventListener('click', () => joinRoom(f.room.code));
+        actions.append(join);
+      }
+      const rm = el('button', 'icon-btn', '×'); rm.type = 'button'; rm.title = 'Remove friend';
+      rm.addEventListener('click', async () => { try { await api.removeFriend(f.sub); appToast(`${f.callsign || f.name} removed.`, 'info'); refreshHome(); } catch (err) { appToast(err.message || 'Could not remove friend.', 'error'); } });
+      actions.append(rm); row.append(dot, info, actions); frRoot.append(row);
+    }
+  }
+  const recRoot = $('social-recent');
+  if (recRoot) {
+    recRoot.replaceChildren();
+    const recent = (data.recent || []).filter((r) => !(data.friends || []).some((f) => f.sub === r.sub));
+    if (recent.length) recRoot.append(el('div', 'social-label', 'RECENT PILOTS'));
+    for (const r of recent.slice(0, 4)) {
+      const row = el('div', 'social-row');
+      row.append(el('span', 'social-main', r.name || 'Pilot'));
+      const add = el('button', 'icon-btn', 'ADD FRIEND'); add.type = 'button';
+      add.addEventListener('click', async () => { try { await api.sendFriendRequest({ sub: r.sub }); appToast(`Friend request sent to ${r.name || 'pilot'}.`, 'good'); refreshHome(); } catch (err) { showError(err.message || 'Could not send the request.', 'social-error'); } });
+      row.append(add); recRoot.append(row);
+    }
+  }
+}
+
+function renderChallengeRows(root, list) {
+  if (!root) return;
+  for (const ch of list || []) {
+    const row = el('div', `challenge-row${ch.done ? ' done' : ''}`);
+    const head = el('div', 'challenge-head');
+    head.append(el('b', '', `${ch.scope === 'weekly' ? 'WEEKLY' : 'DAILY'} · ${String(ch.title || '').toUpperCase()}`), el('span', 'challenge-count', `${ch.progress ?? ch.value ?? 0} / ${ch.target}`));
+    const bar = el('div', 'xp-bar challenge-bar'); const fill = el('div', 'xp-fill');
+    fill.style.width = `${clampPct(ch.pct ?? ((ch.progress || 0) / Math.max(1, ch.target)) * 100)}%`; bar.append(fill);
+    row.append(head, el('div', 'challenge-desc', ch.desc || ''), bar); root.append(row);
+  }
+}
+
+function renderChallenges() {
+  const root = $('challenges-list'); const data = state.challenges; if (!root || !data) return;
+  root.replaceChildren();
+  renderChallengeRows(root, [...(data.daily || []), ...(data.weekly || [])]);
+  const reset = $('challenges-reset');
+  if (reset && data.dailyResetAt) {
+    const ms = Math.max(0, data.dailyResetAt - Date.now());
+    reset.textContent = `RESET ${Math.floor(ms / 3600000)}H ${Math.floor((ms % 3600000) / 60000)}M`;
+  }
+}
+
+function renderPilotBay() {
+  const p = state.profile; if (!p) return;
+  const sel = profileSelection(p);
+  const sub = $('pilot-sub');
+  if (sub) sub.textContent = `Level ${p.level} ${p.title} — ${p.need ? `${p.into}/${p.need} XP to next level` : 'max level'}. Locked items unlock as you level up.`;
+  const classRoot = $('pilot-class-list');
+  if (classRoot) {
+    classRoot.replaceChildren();
+    for (const cls of Object.values(SHIP_CLASSES)) {
+      const btn = el('button', `pilot-option${sel.shipClass === cls.id ? ' active' : ''}`); btn.type = 'button';
+      btn.append(el('b', '', cls.name), el('span', 'pilot-option-tag', cls.tag), el('span', 'pilot-option-desc', cls.desc));
+      btn.addEventListener('click', () => applyIdentityChange({ shipClass: cls.id }));
+      classRoot.append(btn);
+    }
+  }
+  const loRoot = $('pilot-loadout-list');
+  if (loRoot) {
+    loRoot.replaceChildren();
+    for (const lo of Object.values(LOADOUTS)) {
+      const btn = el('button', `pilot-option${sel.loadout === lo.id ? ' active' : ''}`); btn.type = 'button';
+      btn.append(el('b', '', lo.name), el('span', 'pilot-option-tag', lo.tag), el('span', 'pilot-option-desc', lo.desc));
+      btn.addEventListener('click', () => applyIdentityChange({ loadout: lo.id }));
+      loRoot.append(btn);
+    }
+  }
+  const cosRoot = $('pilot-cosmetics');
+  if (cosRoot) {
+    cosRoot.replaceChildren();
+    for (const kind of COSMETIC_KINDS) {
+      const field = kind === 'skins' ? 'skin' : kind === 'trails' ? 'trail' : kind === 'badges' ? 'badge' : 'decal';
+      const label = el('label', 'field'); label.append(el('span', '', kind.toUpperCase()));
+      const select = document.createElement('select'); select.id = `pilot-${field}`;
+      for (const item of COSMETICS[kind]) {
+        const opt = document.createElement('option'); opt.value = item.id;
+        const locked = item.unlockLevel > (p.level || 1);
+        opt.disabled = locked && sel[field] !== item.id;
+        opt.textContent = `${item.name}${locked ? ` — unlocks at level ${item.unlockLevel}` : ''}`;
+        select.append(opt);
+      }
+      select.value = sel[field] || COSMETICS[kind][0].id;
+      select.addEventListener('change', () => applyIdentityChange({ [field]: select.value }));
+      label.append(select); cosRoot.append(label);
+    }
+  }
+}
+
+function applyIdentityChange(patch) {
+  if (!state.profile) return;
+  const next = resolveSelection({ ...profileSelection(state.profile), ...patch }, state.profile.level || 1);
+  state.identity = next;
+  game.setIdentity(next);
+  state.profile = { ...state.profile, shipClass: next.shipClass, loadout: next.loadout, cosmetics: { skin: next.skin, trail: next.trail, badge: next.badge, decal: next.decal } };
+  renderPilotBay();
+  const payload = { shipClass: next.shipClass, loadout: next.loadout, ...state.profile.cosmetics };
+  state.loadoutSaving = (state.loadoutSaving || 0) + 1;
+  api.saveLoadout(payload).then((res) => {
+    state.loadoutSaving = Math.max(0, (state.loadoutSaving || 0) - 1);
+    if (res?.profile && state.loadoutSaving === 0) { state.profile = res.profile; syncIdentityToGame(); renderProfile(); renderPilotBay(); }
+  }).catch((err) => { state.loadoutSaving = Math.max(0, (state.loadoutSaving || 0) - 1); appToast(err.message || 'Could not save loadout.', 'error'); });
+}
+
+function syncSoloFields() {
+  const mode = $('solo-mode')?.value || 'coop';
+  const pvp = mode !== 'coop';
+  document.querySelectorAll('#solo-overlay .pvp-field').forEach((n) => n.classList.toggle('hidden', !pvp));
+  document.querySelectorAll('#solo-overlay .coop-field').forEach((n) => n.classList.toggle('hidden', pvp));
+  const mapSel = $('solo-map');
+  if (mapSel && pvp && mapSel.value === 'abyss') mapSel.value = 'arena';
+  if (mapSel && !pvp && state._soloModeLast === 'coop' && mapSel.value === 'arena' && state._soloPrevMode === 'coop') mapSel.value = 'abyss';
+  state._soloModeLast = mode;
+}
+
+function renderSoloMenu() {
+  const prof = offlineProfile(); state.offlineProfile = prof; state.localRecords = prof.runs;
+  const prog = xpProgress(prof.xp);
+  const cs = $('solo-callsign'); if (cs && !cs.value) cs.value = prof.callsign || savedCallsign() || '';
+  const profRoot = $('solo-profile');
+  if (profRoot) {
+    profRoot.replaceChildren();
+    const top = el('div', 'solo-profile-head'); top.append(el('b', '', `LVL ${prog.level} ${prog.title}`), el('span', '', `${prog.into} / ${prog.need || 0} XP`));
+    const bar = el('div', 'xp-bar'); const fill = el('div', 'xp-fill'); fill.style.width = `${clampPct(prog.pct)}%`; bar.append(fill);
+    profRoot.append(top, bar);
+  }
+  const chRoot = $('solo-challenges');
+  if (chRoot) {
+    chRoot.replaceChildren();
+    const ch = getChallenges(Date.now());
+    const runsDay = prof.runs.filter((r) => (r.when || 0) >= ch.dailyStart);
+    const runsWeek = prof.runs.filter((r) => (r.when || 0) >= ch.weeklyStart);
+    const rows = [
+      ...ch.daily.map((c) => ({ ...c, ...challengeProgress(c, runsDay) })),
+      ...ch.weekly.map((c) => ({ ...c, ...challengeProgress(c, runsWeek) })),
+    ];
+    renderChallengeRows(chRoot, rows);
+  }
+  const recRoot = $('solo-records');
+  if (recRoot) {
+    recRoot.replaceChildren();
+    if (!prof.runs.length) recRoot.append(el('div', 'record-empty', 'No offline sorties logged yet. Pick a mode and launch.'));
+    prof.runs.slice(0, 8).forEach((r, i) => {
+      const m = MODES[r.mode] || MODES.coop;
+      const tag = r.mode === 'coop' ? (r.outcome === 'complete' ? 'ESCAPED' : 'FAILED') : (r.won ? 'WIN' : 'LOSS');
+      recRoot.append(recordRow(i + 1, `${m.name} · ${mapName(r.mapId)}`, String(r.score ?? 0), `${tag} · ${fmtTime(r.duration)}${r.xpGained ? ` · +${r.xpGained} XP` : ''}`));
+    });
+  }
+  syncSoloFields();
+}
+
+function openSoloMenu() {
+  closeResultsOverlay(); hidePause();
+  const cs = $('solo-callsign'); if (cs) cs.value = currentCallsign() || offlineProfile().callsign || savedCallsign() || '';
+  const modeSel = $('solo-mode'); if (modeSel) modeSel.value = 'coop';
+  const mapSel = $('solo-map'); if (mapSel) mapSel.value = 'abyss';
+  state._soloModeLast = 'coop'; state._soloPrevMode = 'coop';
+  renderSoloMenu();
+  showScreen('solo');
+}
+
+function startOfflineGame() {
+  const mode = ['coop', 'anarchy', 'team'].includes($('solo-mode')?.value) ? $('solo-mode').value : 'coop';
+  const mapId = getMapDef($('solo-map')?.value) ? $('solo-map').value : (mode === 'coop' ? 'abyss' : 'arena');
+  const difficulty = DIFFICULTIES[$('solo-diff')?.value] ? $('solo-diff').value : 'pilot';
+  const bots = Math.max(0, Math.min(6, Math.floor(Number($('solo-bots')?.value) || 0)));
+  const objective = ['core', 'blackbox', 'drill'].includes($('solo-objective')?.value) ? $('solo-objective').value : 'core';
+  const boss = !!$('solo-boss')?.checked; const hazards = !!$('solo-hazards')?.checked;
+  const callsign = cleanCallsign($('solo-callsign')?.value || savedCallsign() || 'Pilot') || 'Pilot';
+  setCallsign(callsign);
+  const prof = offlineProfile(); prof.callsign = callsign;
+  closeResultsOverlay(); hidePause(); closeGameChat(false); state.inGameChat = false; state.results = null;
+  stopPing();
+  if (state.socket) { try { state.socket.close(); } catch { /* ignore */ } state.socket = null; }
+  state.socketStatus = 'idle'; state.presenceMembers = [];
+  state.room = null; state.practice = false; state.offline = true; state.team = 0; state.joinOrder = 0;
+  state.color = PLAYER_COLORS[0];
+  saveOffline(prof);
+  syncIdentityToGame();
+  showScreen('game');
+  game.configureSession({ code: '', pid: state.pid, name: callsign, color: state.color, joinOrder: 0, team: 0, transport: null });
+  game.startOffline({ pid: state.pid, name: callsign, color: state.color, mode, mapId, difficulty, bots, objective, boss, hazards, killLimit: KILL_LIMIT, roundMinutes: 6 });
+  applyTouchSetting();
+  try { history.replaceState(null, '', location.pathname); } catch { /* ignore */ }
+  setTimeout(tryAutoLock, 140);
+}
+
+const REBINDABLE = KEY_ACTIONS.filter((a) => !['primary', 'secondary'].includes(a.id));
+function renderKeybinds() {
+  const root = $('keybind-list'); if (!root) return;
+  root.replaceChildren();
+  const kb = game.settings.keybinds || DEFAULT_KEYBINDS;
+  for (const a of REBINDABLE) {
+    const btn = el('button', `keybind-btn${state.rebindAction === a.id ? ' listening' : ''}`);
+    btn.type = 'button'; btn.dataset.action = a.id;
+    btn.append(el('span', 'kb-label', a.label), el('b', 'kb-key', state.rebindAction === a.id ? 'PRESS A KEY…' : keyLabel(kb[a.id] || a.def)));
+    btn.addEventListener('click', () => { state.rebindAction = a.id; renderKeybinds(); });
+    root.append(btn);
   }
 }
 
@@ -477,7 +837,10 @@ function handleServerRoomEvent(data) {
     state.room.status = 'playing'; state.room.matchId = data.matchId; state.room.seed = data.seed;
     state.room.mode = data.mode || state.room.mode; state.room.difficulty = data.difficulty || state.room.difficulty;
     if (data.mapId) state.room.map = data.mapId;
-    if (data.rules) Object.assign(state.room, { killLimit: data.rules.killLimit, roundMinutes: data.rules.roundMinutes, botCount: data.rules.botCount, relays: data.rules.relays });
+    if (data.rules) Object.assign(state.room, {
+      killLimit: data.rules.killLimit, roundMinutes: data.rules.roundMinutes, botCount: data.rules.botCount, relays: data.rules.relays,
+      objective: data.rules.objective || state.room.objective || 'core', boss: data.rules.boss !== false, hazards: data.rules.hazards !== false,
+    });
     startMatch(data);
   } else if (data.type === 'finished') {
     state.room.status = 'finished';
@@ -530,7 +893,11 @@ function startMatch(info) {
   state.room.status = 'playing'; state.room.matchId = info.matchId; state.room.seed = info.seed;
   state.room.mode = info.mode; state.room.difficulty = info.difficulty;
   if (info.mapId) state.room.map = info.mapId;
-  const rules = info.rules || { killLimit: state.room.killLimit, roundMinutes: state.room.roundMinutes, botCount: state.room.botCount, relays: state.room.relays };
+  const rules = info.rules || {
+    killLimit: state.room.killLimit, roundMinutes: state.room.roundMinutes, botCount: state.room.botCount, relays: state.room.relays,
+    objective: state.room.objective || 'core', boss: state.room.boss !== false, hazards: state.room.hazards !== false,
+  };
+  syncIdentityToGame();
   sendPresence();
   game.configureSession({ code: state.room.code, pid: state.pid, name: state.callsign, color: state.color, joinOrder: state.joinOrder, team: state.team, transport });
   game.beginMatch({ ...info, mapId: info.mapId || state.room.map, rules });
@@ -540,6 +907,7 @@ function startMatch(info) {
 // Capture the mouse when the browser allows it; if it refuses, leave the click-to-capture
 // prompt and lock prompt in place instead of opening the pause menu.
 function tryAutoLock() {
+  if (game.touchEnabled) return;
   if (state.screen !== 'game' || !game.matchActive || game.ended || state.inGameChat || state.resultsOpen) return;
   state.ignoreLockFailureUntil = performance.now() + 1200;
   game.requestLock();
@@ -553,10 +921,14 @@ function startInProgress(room) {
   state.team = self ? (self.team === 1 ? 1 : 0) : (state.team || 0);
   state.practice = false;
   state.color = PLAYER_COLORS[state.joinOrder % PLAYER_COLORS.length];
+  syncIdentityToGame();
   game.configureSession({ code: room.code, pid: state.pid, name: state.callsign, color: state.color, joinOrder: state.joinOrder, team: state.team, transport });
   game.joinInProgress({
     matchId: room.matchId, seed: room.seed, mode: room.mode, difficulty: room.difficulty,
-    mapId: room.map, rules: { killLimit: room.killLimit, roundMinutes: room.roundMinutes, botCount: room.botCount, relays: room.relays },
+    mapId: room.map, rules: {
+      killLimit: room.killLimit, roundMinutes: room.roundMinutes, botCount: room.botCount, relays: room.relays,
+      objective: room.objective || 'core', boss: room.boss !== false, hazards: room.hazards !== false,
+    },
   });
 }
 
@@ -591,21 +963,25 @@ function stopGameChatOnly() {
 // ---------------------------------------------------------------------------
 function handleLockChange(locked) {
   state.locked = locked;
-  if (locked) { state.ignoreLockFailureUntil = 0; hidePause(); return; }
+  if (locked) { state.ignoreLockFailureUntil = 0; state.tutorial?.notify('lock'); hidePause(); return; }
+  if (game.touchEnabled) return;
   if (performance.now() < state.ignoreLockFailureUntil) return;
   if (state.screen === 'game' && game.matchActive && !game.ended && !state.inGameChat && !state.resultsOpen) showPause();
 }
 
 function showPause() {
   if (state.resultsOpen) return;
-  state.pauseOpen = true; syncSettingsUI();
+  state.pauseOpen = true; syncSettingsUI(); renderKeybinds();
   $('pause-overlay')?.classList.remove('hidden');
-  $('pause-title').textContent = state.practice ? 'PRACTICE RANGE PAUSED' : 'MOUSE RELEASED';
+  $('pause-title').textContent = state.practice ? 'PRACTICE RANGE PAUSED' : state.offline ? 'OFFLINE SORTIE PAUSED' : 'MOUSE RELEASED';
   $('pause-sub').textContent = state.practice
     ? 'Solo drill on Foundry Ring. No crew, no rankings. Re-engage, or leave the range from the button below.'
-    : 'The mission continues while this menu is open. Re-engage to get back in the fight.';
+    : state.offline
+      ? 'Offline solo sortie. Progress is saved on this device when the mission ends.'
+      : 'The mission continues while this menu is open. Re-engage to get back in the fight.';
   const leaveBtn = $('pause-leave-btn');
-  if (leaveBtn) leaveBtn.textContent = state.practice ? 'Leave practice range' : 'Abort mission & leave room';
+  if (leaveBtn) leaveBtn.textContent = state.practice ? 'Leave practice range' : state.offline ? 'End offline sortie' : 'Abort mission & leave room';
+  state.tutorial?.notify('pause');
 }
 
 function hidePause() {
@@ -633,6 +1009,15 @@ function syncSettingsUI() {
   if ($('set-music-val')) $('set-music-val').textContent = String(Math.round((s.musicVolume ?? 0.5) * 100));
   if ($('set-fov-val')) $('set-fov-val').textContent = String(Math.round(Number(s.fov) || 78));
   if ($('mute-btn')) $('mute-btn').textContent = s.muted ? 'SOUND OFF' : 'SOUND ON';
+  if ($('set-hudscale')) $('set-hudscale').value = String(s.hudScale ?? 1);
+  if ($('set-hudscale-val')) $('set-hudscale-val').textContent = `${Math.round((s.hudScale ?? 1) * 100)}%`;
+  if ($('set-palette')) $('set-palette').value = PALETTES.includes(s.palette) ? s.palette : 'default';
+  if ($('set-renderscale')) $('set-renderscale').value = String(s.renderScale ?? 1);
+  if ($('set-renderscale-val')) $('set-renderscale-val').textContent = `${Math.round((s.renderScale ?? 1) * 100)}%`;
+  if ($('set-bloom')) $('set-bloom').checked = s.bloom !== false;
+  if ($('set-effects')) $('set-effects').value = s.effectsQuality === 'low' ? 'low' : 'high';
+  if ($('set-touch')) $('set-touch').value = s.touchMode || 'auto';
+  if ($('set-alerts')) $('set-alerts').checked = s.visualAlerts !== false;
 }
 
 // ---------------------------------------------------------------------------
@@ -740,8 +1125,17 @@ function showResultsOverlay(summary) {
   $('results-sub').textContent = t.sub;
   fillStandings($('results-table'), summary);
   fillAwards($('results-awards'), summaryAwards(summary));
+  const suffix = state.offline ? ' Offline sortie saved on this device.' : state.room ? ' The host can launch another sortie from the crew lobby.' : ' Practice range runs are not ranked.';
   const note = $('results-note');
-  if (note) note.textContent = `${modeName(summary.mode)} · ${mapName(summary.mapId, summary.mapName || 'Abyss Mine')} · ${fmtTime(summary.duration)} mission time · ${summary.players?.length || 0} pilots logged.${state.room ? ' The host can launch another sortie from the crew lobby.' : ' Practice range runs are not ranked.'}`;
+  if (note) note.textContent = `${modeName(summary.mode)} · ${mapName(summary.mapId, summary.mapName || 'Abyss Mine')} · ${fmtTime(summary.duration)} mission time · ${summary.players?.length || 0} pilots logged.${suffix}`;
+  const xpEl = $('results-xp');
+  if (xpEl) {
+    if (summary.xpGained !== undefined && summary.xpGained !== null) {
+      const ups = Array.isArray(summary.unlocks) && summary.unlocks.length ? ` · NEW UNLOCK: ${summary.unlocks.map((u) => u.name).join(', ')}` : '';
+      xpEl.textContent = `+${Math.max(0, Math.round(Number(summary.xpGained) || 0))} XP EARNED${ups}`;
+      xpEl.classList.remove('hidden');
+    } else xpEl.classList.add('hidden');
+  }
   const lobbyBtn = $('results-lobby-btn');
   if (lobbyBtn) lobbyBtn.innerHTML = state.room ? '<span class="btn-ico">▸</span> Return to crew lobby' : '<span class="btn-ico">▸</span> Back to pilot terminal';
   const leaveBtn = $('results-leave-btn');
@@ -754,8 +1148,32 @@ function closeResultsOverlay() {
   $('results-overlay')?.classList.add('hidden');
 }
 
+function handleOfflineEnd(summary) {
+  const prof = offlineProfile();
+  const meRow = (summary.players || []).find((p) => p.pid === state.pid) || { score: summary.score || 0, kills: 0, escaped: summary.outcome === 'complete' ? 1 : 0 };
+  const levelBefore = levelFromXp(prof.xp);
+  const won = summary.mode === 'coop'
+    ? summary.outcome === 'complete' && !!meRow.escaped
+    : summary.mode === 'team' ? summary.winnerTeam === (state.team === 1 ? 1 : 0) : summary.winner === state.pid;
+  const xpGained = runXp({
+    mode: summary.mode, difficulty: game.matchDifficulty || 'pilot', outcome: summary.outcome,
+    score: meRow.score, kills: meRow.kills, escaped: meRow.escaped, won, duration: summary.duration,
+  });
+  prof.xp += xpGained;
+  const unlocks = newUnlocks(levelBefore, levelFromXp(prof.xp));
+  prof.runs.unshift({ ...summary, won: won ? 1 : 0, xpGained, when: Date.now() });
+  prof.runs = prof.runs.slice(0, 30);
+  saveOffline(prof);
+  state.localRecords = prof.runs;
+  const enriched = { ...summary, xpGained, unlocks, offlineSaved: true };
+  state.results = enriched; state.resultsOpen = true;
+  showResultsOverlay(enriched);
+  if (unlocks.length) appToast(`Level up! Unlocked: ${unlocks.map((u) => u.name).join(', ')}`, 'good');
+}
+
 function handleMissionEnd(summary) {
   if (!summary) return;
+  if (state.offline) { handleOfflineEnd(summary); return; }
   if (!state.room) {
     state.results = summary; state.resultsOpen = true;
     showResultsOverlay(summary);
@@ -768,10 +1186,17 @@ function handleMissionEnd(summary) {
     state.finishSent.add(matchId);
     const code = state.room.code;
     api.finishRoom(code, summary).then((res) => {
-      if (res?.summary && state.room?.code === code && state.results?.matchId === matchId) {
-        updateResults(res.summary);
+      if (res?.profile) {
+        state.profile = res.profile; syncIdentityToGame(); renderProfile();
       }
-    }).catch(() => { /* another pilot may have logged it, or the link dropped */ });
+      if (res?.summary && state.room?.code === code && state.results?.matchId === matchId) {
+        const enriched = { ...res.summary, xpGained: res.xpGained, unlocks: res.unlocks || [] };
+        updateResults(enriched);
+      }
+    }).catch((err) => {
+      if (err?.code === 'invalid_result') appToast('The server rejected that result. Nothing was saved.', 'error');
+      /* another pilot may have logged it, or the link dropped */
+    });
   }
 }
 
@@ -833,7 +1258,7 @@ function populateRoomSettings(room) {
   sp.classList.toggle('hidden', !room.isHost);
   if (!room.isHost) return;
   const playing = room.status === 'playing';
-  const sig = JSON.stringify([room.code, room.mode, room.map, room.difficulty, room.maxPlayers, room.killLimit, room.roundMinutes, room.botCount, room.relays, room.isPrivate, room.autoStart, room.autoRematch, room.status]);
+  const sig = JSON.stringify([room.code, room.mode, room.map, room.difficulty, room.maxPlayers, room.killLimit, room.roundMinutes, room.botCount, room.relays, room.isPrivate, room.autoStart, room.autoRematch, room.status, room.objective || 'core', room.boss !== false, room.hazards !== false]);
   if (sp.dataset.sig !== sig && !sp.contains(document.activeElement)) {
     sp.dataset.sig = sig;
     const set = (id, v) => { const n = $(id); if (n) n.value = String(v); };
@@ -854,6 +1279,9 @@ function populateRoomSettings(room) {
     setChoice('rs-round', round, round ? `${round} minute${round === 1 ? '' : 's'}` : 'No limit');
     setChoice('rs-bots', bots, bots === 1 ? '1 bot' : `${bots} bots`);
     set('rs-relays', room.relays === false ? '0' : '1');
+    set('rs-objective', room.objective || 'core');
+    if ($('rs-boss')) $('rs-boss').checked = room.boss !== false;
+    if ($('rs-hazards')) $('rs-hazards').checked = room.hazards !== false;
     if ($('rs-private')) $('rs-private').checked = !!room.isPrivate;
     if ($('rs-autostart')) $('rs-autostart').checked = !!room.autoStart;
     if ($('rs-rematch')) $('rs-rematch').checked = !!room.autoRematch;
@@ -922,6 +1350,51 @@ async function kickMember(callsign, index) {
   finally { state.busy = false; }
 }
 
+async function voteKickMember(callsign, index) {
+  if (!state.room || state.busy) return;
+  state.busy = true;
+  try {
+    const res = await api.voteKick(state.room.code, { callsign, index });
+    if (res.room) state.room = res.room;
+    appToast(res.kicked ? `${callsign} was vote-kicked from the room.` : `Vote recorded (${res.votes}/${res.needed}).`, res.kicked ? 'warn' : 'info');
+    if (state.screen === 'room') renderRoom();
+  } catch (err) { showError(err.message || 'Could not record that vote.', 'room-error'); }
+  finally { state.busy = false; }
+}
+
+async function reportPlayer(callsign) {
+  if (!state.room) return;
+  try { await api.report({ target: callsign, reason: 'abuse', room: state.room.code }); appToast(`Report sent for ${callsign}.`, 'good'); }
+  catch (err) { showError(err.message || 'Could not send the report.', 'room-error'); }
+}
+
+async function openInviteModal() {
+  if (!state.room) return;
+  $('invite-overlay')?.classList.remove('hidden');
+  const list = $('invite-list'); if (list) list.replaceChildren(el('div', 'record-empty', 'Loading friends…'));
+  try { state.social = await api.social(); renderSocial(); renderInviteList(); }
+  catch (err) { if (list) list.replaceChildren(el('div', 'record-empty', err.message || 'Could not load friends.')); }
+}
+
+function renderInviteList() {
+  const list = $('invite-list'); if (!list) return;
+  list.replaceChildren();
+  const friends = state.social?.friends || [];
+  if (!friends.length) { list.append(el('div', 'record-empty', 'No friends yet. Add friends from your pilot terminal first.')); return; }
+  for (const f of friends) {
+    const row = el('div', 'social-row');
+    const dot = el('span', `social-dot${f.online ? ' on' : ''}`);
+    const info = el('div', 'social-info');
+    info.append(el('span', 'social-main', `${f.callsign || f.name || 'Pilot'} · LVL ${f.level || 1}`), el('span', 'social-sub', f.online ? 'ONLINE' : 'OFFLINE — INVITE STILL DELIVERED'));
+    const btn = el('button', 'btn btn-secondary btn-sm', state.invited.has(f.sub) ? 'INVITED' : 'INVITE'); btn.type = 'button'; btn.disabled = state.invited.has(f.sub);
+    btn.addEventListener('click', async () => {
+      try { await api.inviteFriend(f.sub); state.invited.add(f.sub); btn.textContent = 'INVITED'; btn.disabled = true; appToast(`Invite sent to ${f.callsign || f.name}.`, 'good'); }
+      catch (err) { appToast(err.message || 'Could not send the invite.', 'error'); }
+    });
+    row.append(dot, info, btn); list.append(row);
+  }
+}
+
 async function saveRoomSettings() {
   if (!state.room || state.busy) return;
   state.busy = true;
@@ -933,6 +1406,9 @@ async function saveRoomSettings() {
     roundMinutes: Math.floor(Number($('rs-round').value ?? 6)),
     botCount: Math.floor(Number($('rs-bots').value) || 0),
     relays: $('rs-relays').value === '1',
+    objective: $('rs-objective')?.value || 'core',
+    boss: !!$('rs-boss')?.checked,
+    hazards: !!$('rs-hazards')?.checked,
     isPrivate: !!$('rs-private').checked,
     autoStart: !!$('rs-autostart').checked,
     autoRematch: !!$('rs-rematch').checked,
@@ -959,6 +1435,14 @@ function renderRoom() {
   let objective = room.relays === false
     ? 'Relay shields offline. Break the reactor, then extract the whole squad'
     : 'Destroy the relay shields and the reactor, then extract the whole squad';
+  if (room.mode === 'coop') {
+    const objDef = OBJECTIVES[room.objective] || OBJECTIVES.core;
+    if (objDef.id === 'blackbox') objective = room.relays === false
+      ? 'Relay shields offline. Recover the black box data core, break the reactor, then extract the whole squad'
+      : 'Destroy the relay shields, recover the black box data core, then break the reactor and extract';
+    else if (objDef.id === 'drill') objective = 'Guard the mining drill while it cores the reactor, then extract the whole squad';
+    objective += `${room.boss !== false ? ' · Watch for Core Warden Prime' : ''}${room.hazards !== false ? ' · Mine hazards active' : ''}`;
+  }
   if (room.mode === 'team') objective = `${TEAM_NAMES[0]} vs ${TEAM_NAMES[1]} — first squad to ${killLimit} kills. No friendly fire.`;
   else if (room.mode === 'anarchy') objective = `First pilot to ${killLimit} kills${room.roundMinutes ? ` · ${room.roundMinutes} min timer` : ' · no round timer'}${room.botCount ? ` · ${room.botCount} bots` : ''}`;
   $('room-brief-objective').textContent = objective;
@@ -1030,6 +1514,15 @@ function renderRoom() {
     if (room.isHost && !m.self && clickable) {
       const kb = el('button', 'crew-kick-btn', 'KICK'); kb.type = 'button'; kb.title = `Remove ${m.callsign}`;
       kb.addEventListener('click', () => kickMember(m.callsign, m.index)); badges.append(kb);
+    } else if (!room.isHost && !m.self && !m.host && clickable) {
+      const vb = el('button', 'crew-kick-btn', 'VOTE KICK'); vb.type = 'button'; vb.title = `Vote to remove ${m.callsign}`;
+      vb.addEventListener('click', () => voteKickMember(m.callsign, m.index)); badges.append(vb);
+    }
+    if (!m.self) {
+      const mb = el('button', 'crew-safe-btn', isNameMuted(m.callsign) ? 'UNMUTE' : 'MUTE'); mb.type = 'button'; mb.title = 'Mute this pilot on your screen';
+      mb.addEventListener('click', () => toggleMuteName(m.callsign)); badges.append(mb);
+      const rb = el('button', 'crew-safe-btn', 'REPORT'); rb.type = 'button'; rb.title = `Report ${m.callsign}`;
+      rb.addEventListener('click', () => reportPlayer(m.callsign)); badges.append(rb);
     }
     badges.append(el('span', 'crew-state', online ? 'LINKED' : 'AWAY'));
     row.append(dot, identity, badges); list.append(row);
@@ -1054,7 +1547,7 @@ async function leaveRoom(silent = false) {
 }
 
 function closeResultsToRoom() {
-  if (!state.room) { cleanupLocal(); return; }
+  if (!state.room || state.offline || state.practice) { cleanupLocal(); return; }
   closeResultsOverlay(); hidePause();
   state.resultsOpen = false;
   game.leaveSession();
@@ -1069,7 +1562,8 @@ function cleanupLocal() {
   state.connectionId = null; state.socketStatus = 'idle'; state.presenceMembers = [];
   closeResultsOverlay(); hidePause(); closeGameChat(false);
   state.room = null; state.results = null; state.resultsOpen = false; state.inGameChat = false;
-  state.practice = false; state.team = 0;
+  state.practice = false; state.offline = false; state.team = 0; state.rebindAction = null; state.invited.clear();
+  state.tutorial?.stop();
   game.leaveSession();
   try { history.replaceState(null, '', location.pathname); } catch { /* ignore */ }
   showScreen('home');
@@ -1080,25 +1574,34 @@ function cleanupLocal() {
 // ---------------------------------------------------------------------------
 // Practice range, UI event wiring
 // ---------------------------------------------------------------------------
-function startPractice() {
-  if (!state.user) return;
+function startPractice(withTutorial = false) {
+  if (!state.user) { openSoloMenu(); return; }
   closeResultsOverlay(); hidePause(); closeGameChat(false); state.inGameChat = false; state.results = null;
   stopPing();
   if (state.socket) { try { state.socket.close(); } catch { /* ignore */ } state.socket = null; }
   state.socketStatus = 'idle'; state.presenceMembers = [];
-  state.room = null; state.practice = true; state.team = 0; state.joinOrder = 0;
+  state.room = null; state.practice = true; state.offline = false; state.team = 0; state.joinOrder = 0;
   state.color = PLAYER_COLORS[0];
   const callsign = currentCallsign(); setCallsign(callsign);
+  syncIdentityToGame();
   showScreen('game');
   game.configureSession({ code: '', pid: state.pid, name: callsign, color: state.color, joinOrder: 0, team: 0, transport: null });
   game.startPractice({ pid: state.pid, name: callsign, color: state.color });
+  applyTouchSetting();
+  if (withTutorial) setTimeout(() => { if (state.practice && state.screen === 'game') state.tutorial?.start(); }, 250);
+  else state.tutorial?.stop();
   try { history.replaceState(null, '', location.pathname); } catch { /* ignore */ }
   setTimeout(tryAutoLock, 140);
 }
 
+function leavePracticeOrOffline() {
+  if (state.offline || state.practice) { cleanupLocal(); return; }
+  leaveRoom();
+}
+
 $('callsign-input')?.addEventListener('input', (e) => { const v = cleanCallsign(e.target.value); state.callsign = v; saveCallsign(v); const un = $('user-name'); if (un && state.user) un.textContent = (v || 'PILOT').toUpperCase(); });
 $('create-mode')?.addEventListener('change', () => syncCreateFields(true));
-$('practice-btn')?.addEventListener('click', startPractice);
+$('practice-btn')?.addEventListener('click', () => startPractice(false));
 $('ready-btn')?.addEventListener('click', toggleReady);
 $('rs-mode')?.addEventListener('change', (e) => syncModeFields('#room-settings-panel', e.target.value));
 $('rs-save')?.addEventListener('click', saveRoomSettings);
@@ -1148,9 +1651,19 @@ $('chat-input')?.addEventListener('keydown', (e) => {
 });
 $('chat-input')?.addEventListener('blur', () => { if (state.inGameChat) closeGameChat(false); });
 $('resume-btn')?.addEventListener('click', resumeFromPause);
-$('pause-leave-btn')?.addEventListener('click', () => leaveRoom());
+$('pause-leave-btn')?.addEventListener('click', () => { if (state.offline || state.practice) leavePracticeOrOffline(); else leaveRoom(); });
 $('results-lobby-btn')?.addEventListener('click', closeResultsToRoom);
 $('results-leave-btn')?.addEventListener('click', () => leaveRoom());
+$('results-card-btn')?.addEventListener('click', async () => {
+  const sum = state.results; if (!sum) return;
+  const prof = state.offline ? offlineProfile() : state.profile;
+  const lvl = state.offline ? xpProgress(prof.xp) : prof;
+  const info = {
+    pid: state.pid, callsign: state.callsign, level: lvl?.level, title: lvl?.title || '', xpGained: sum.xpGained || 0,
+  };
+  const ok = await downloadResultCard(sum, info);
+  appToast(ok ? 'Result card saved as deep-descent-result.png.' : 'Could not build the result card here.', ok ? 'good' : 'warn');
+});
 $('mute-btn')?.addEventListener('click', () => { game.updateSettings({ muted: !game.settings.muted }); syncSettingsUI(); });
 $('set-sens')?.addEventListener('input', (e) => { game.updateSettings({ sensitivity: Number(e.target.value) }); syncSettingsUI(); });
 $('set-vol')?.addEventListener('input', (e) => { game.updateSettings({ volume: Number(e.target.value) }); syncSettingsUI(); });
@@ -1159,8 +1672,67 @@ $('set-invert')?.addEventListener('change', (e) => { game.updateSettings({ inver
 $('set-mute')?.addEventListener('change', (e) => { game.updateSettings({ muted: e.target.checked }); syncSettingsUI(); });
 $('set-fov')?.addEventListener('input', (e) => { game.updateSettings({ fov: Number(e.target.value) }); syncSettingsUI(); });
 $('set-assist')?.addEventListener('change', (e) => { game.updateSettings({ flightAssist: e.target.checked }); syncSettingsUI(); });
+$('set-hudscale')?.addEventListener('input', (e) => { game.updateSettings({ hudScale: Number(e.target.value) }); syncSettingsUI(); });
+$('set-palette')?.addEventListener('change', (e) => { game.updateSettings({ palette: e.target.value }); syncSettingsUI(); });
+$('set-renderscale')?.addEventListener('input', (e) => { game.updateSettings({ renderScale: Number(e.target.value) }); syncSettingsUI(); });
+$('set-bloom')?.addEventListener('change', (e) => { game.updateSettings({ bloom: e.target.checked }); syncSettingsUI(); });
+$('set-effects')?.addEventListener('change', (e) => { game.updateSettings({ effectsQuality: e.target.value === 'low' ? 'low' : 'high' }); syncSettingsUI(); });
+$('set-touch')?.addEventListener('change', (e) => { game.updateSettings({ touchMode: e.target.value }); syncSettingsUI(); applyTouchSetting(); });
+$('set-alerts')?.addEventListener('change', (e) => { game.updateSettings({ visualAlerts: e.target.checked }); syncSettingsUI(); });
+$('perf-mode-btn')?.addEventListener('click', () => {
+  game.updateSettings({ renderScale: 0.65, bloom: false, effectsQuality: 'low', visualAlerts: game.settings.visualAlerts });
+  syncSettingsUI(); appToast('Performance mode on: 65% render scale, no bloom, lighter effects.', 'info');
+});
+$('quality-mode-btn')?.addEventListener('click', () => {
+  game.updateSettings({ renderScale: 1, bloom: true, effectsQuality: 'high' });
+  syncSettingsUI(); appToast('Quality mode restored: full render scale, bloom on, full effects.', 'good');
+});
+
+$('tutorial-btn')?.addEventListener('click', () => startPractice(true));
+$('onboard-hint')?.addEventListener('click', () => startPractice(true));
+$('pilot-bay-btn')?.addEventListener('click', () => { renderPilotBay(); $('pilot-overlay')?.classList.remove('hidden'); });
+$('pilot-close-btn')?.addEventListener('click', () => $('pilot-overlay')?.classList.add('hidden'));
+$('hero-offline-btn')?.addEventListener('click', () => openSoloMenu());
+$('home-offline-btn')?.addEventListener('click', () => openSoloMenu());
+$('solo-back-btn')?.addEventListener('click', () => { if (state.user) { showScreen('home'); refreshHome(); } else showHero(); });
+$('solo-start-btn')?.addEventListener('click', () => startOfflineGame());
+$('solo-mode')?.addEventListener('change', () => { state._soloPrevMode = state._soloModeLast; syncSoloFields(); });
+$('invite-friends-btn')?.addEventListener('click', () => openInviteModal());
+$('invite-close-btn')?.addEventListener('click', () => $('invite-overlay')?.classList.add('hidden'));
+$('friend-code-btn')?.addEventListener('click', async () => {
+  const code = state.social?.friendCode; if (!code) return;
+  try { await navigator.clipboard.writeText(code); appToast('Friend code copied.', 'good'); }
+  catch { appToast(`Your friend code: ${code}`, 'info'); }
+});
+$('friend-form')?.addEventListener('submit', async (e) => {
+  e.preventDefault();
+  const input = $('friend-code-input'); const code = normalizeFriendCode(input?.value || '');
+  $('social-error')?.classList.add('hidden');
+  if (!code) { showError('Enter a 6 character friend code.', 'social-error'); return; }
+  try { await api.sendFriendRequest({ code }); if (input) input.value = ''; appToast('Friend request sent.', 'good'); refreshHome(); }
+  catch (err) { showError(err.message || 'Could not send the request.', 'social-error'); }
+});
+$('rec-map')?.addEventListener('change', (e) => { state.recordFilter.map = e.target.value || ''; refreshHome(); });
+$('rec-mode')?.addEventListener('change', (e) => { state.recordFilter.mode = e.target.value || ''; refreshHome(); });
 
 window.addEventListener('keydown', (e) => {
+  if (!state.rebindAction) return;
+  e.preventDefault(); e.stopPropagation();
+  const action = state.rebindAction;
+  if (e.code === 'Escape' || e.code === 'Esc') { state.rebindAction = null; renderKeybinds(); return; }
+  if (!/^(Key[A-Z]|Digit[0-9]|F([1-9]|1[0-2])|Arrow(Up|Down|Left|Right)|Shift(Left|Right)|Control(Left|Right)|Alt(Left|Right)|Space|Enter|Tab|Backspace|CapsLock|Comma|Period|Slash|Semicolon|Quote|BracketLeft|BracketRight|Backslash|Minus|Equal|Backquote)$/.test(e.code)) return;
+  const kb = { ...(game.settings.keybinds || DEFAULT_KEYBINDS) };
+  const old = kb[action];
+  for (const id of Object.keys(kb)) if (id !== action && kb[id] === e.code) kb[id] = old;
+  kb[action] = e.code;
+  state.rebindAction = null;
+  game.updateSettings({ keybinds: kb });
+  renderKeybinds(); syncSettingsUI();
+  appToast(`${KEY_ACTIONS.find((a) => a.id === action)?.label || action} bound to ${keyLabel(e.code)}.`, 'good');
+}, true);
+
+window.addEventListener('keydown', (e) => {
+  if (state.rebindAction) return;
   const t = e.target; const tag = (t?.tagName || '').toLowerCase();
   if (tag === 'input' || tag === 'textarea' || tag === 'select' || t?.isContentEditable) return;
   if (e.code === 'Escape' && state.screen === 'game' && !game.ended && !state.resultsOpen) {

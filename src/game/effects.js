@@ -41,9 +41,16 @@ export class Effects {
     this.flareRoot = new THREE.Group();
     scene.add(this.flareRoot);
     this._shotMats = new Map();
+    this.quality = 1;
+  }
+
+  setQuality(q) {
+    this.quality = Math.max(0.2, Math.min(1, Number(q) || 1));
+    if (this.points?.material) this.points.material.size = 1.5 * (0.72 + 0.28 * this.quality);
   }
 
   spawnBurst(pos, color, count = 16, speed = 18, life = 0.65, spreadBias = 0) {
+    count = Math.max(1, Math.round(count * (this.quality ?? 1)));
     _c.set(color);
     for (let n = 0; n < count; n++) {
       const i = this.cursor;

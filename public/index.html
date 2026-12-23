@@ -37,6 +37,7 @@
         <div class="hero-actions">
           <a id="signin-btn" class="btn btn-primary btn-lg" href="/auth/freebuff/signin?returnTo=%2F"><span class="btn-ico">▸</span> Sign in with Freebuff</a>
           <a href="#manual-card" class="btn btn-ghost btn-lg">Flight manual</a>
+          <button id="hero-offline-btn" class="btn btn-ghost btn-lg" type="button">Play offline</button>
         </div>
         <div class="feature-row">
           <div class="feature"><b>8</b><span>pilots per mine</span></div>
@@ -116,12 +117,23 @@
         <div class="home-col home-col-left">
           <div class="panel callsign-panel">
             <div class="panel-head"><span class="panel-kicker">01</span><h3>PILOT CALLSIGN</h3></div>
+            <div class="pilot-strip">
+              <div class="pilot-level"><span>LVL</span><b id="profile-level">1</b></div>
+              <div class="pilot-xp">
+                <div class="pilot-xp-head"><span id="profile-title">ROOKIE</span><span id="profile-xp-text">0 / 500 XP</span></div>
+                <div class="xp-bar"><div id="profile-xp-bar" class="xp-fill"></div></div>
+              </div>
+            </div>
+            <button id="onboard-hint" class="onboard-hint hidden" type="button">NEW PILOT? START FLIGHT SCHOOL ▸</button>
             <div class="callsign-row">
               <input id="callsign-input" type="text" maxlength="16" autocomplete="off" spellcheck="false" placeholder="Pilot callsign" aria-label="Callsign" />
               <span class="hint">Shown in the crew roster and on the HUD. 2–16 characters.</span>
             </div>
             <div class="practice-row">
               <button id="practice-btn" class="btn btn-secondary btn-sm" type="button"><span class="btn-ico">▸</span> Practice range (solo, no rankings)</button>
+              <button id="tutorial-btn" class="btn btn-secondary btn-sm" type="button">Flight school</button>
+              <button id="pilot-bay-btn" class="btn btn-secondary btn-sm" type="button">Pilot bay</button>
+              <button id="home-offline-btn" class="btn btn-ghost btn-sm" type="button">Play offline</button>
             </div>
           </div>
 
@@ -203,6 +215,14 @@
             </div>
             <span class="hint">Have a link? Open it directly and you will join after sign-in. Codes are 4 letters or numbers.</span>
           </form>
+
+          <div class="panel challenges-panel">
+            <div class="panel-head panel-head-row">
+              <div><span class="panel-kicker">OPS</span><h3>DAILY &amp; WEEKLY CHALLENGES</h3></div>
+              <span class="mono dim" id="challenges-reset"></span>
+            </div>
+            <div id="challenges-list" class="challenge-list"><div class="record-empty">Challenges load with your profile.</div></div>
+          </div>
         </div>
 
         <div class="home-col home-col-right">
@@ -213,10 +233,29 @@
             </div>
             <div id="room-list" class="room-list"><div class="empty-state">Scanning for open mines…</div></div>
           </div>
+          <div class="panel social-panel" id="social-panel">
+            <div class="panel-head panel-head-row">
+              <div><span class="panel-kicker">CREW</span><h3>FRIENDS &amp; INVITES</h3></div>
+              <button id="friend-code-btn" class="icon-btn" type="button" title="Copy friend code">CODE ------</button>
+            </div>
+            <div id="social-invites" class="social-list"></div>
+            <form id="friend-form" class="join-row social-form" autocomplete="off">
+              <input id="friend-code-input" type="text" maxlength="6" placeholder="FRIEND CODE" aria-label="Friend code" />
+              <button type="submit" class="btn btn-secondary btn-sm">Add friend</button>
+            </form>
+            <div id="social-requests" class="social-list"></div>
+            <div id="social-friends" class="social-list"></div>
+            <div id="social-recent" class="social-list"></div>
+            <div id="social-error" class="app-error hidden"></div>
+          </div>
           <div class="panel records-panel">
             <div class="panel-head panel-head-row">
               <div><span class="panel-kicker">RECORDS</span><h3>SECTOR RECORDS</h3></div>
               <span class="mono dim" id="records-updated"></span>
+            </div>
+            <div class="record-filters">
+              <label class="field field-small"><span>Map</span><select id="rec-map"><option value="">All maps</option><option value="abyss">Abyss Mine</option><option value="arena">Foundry Ring</option><option value="circuit">Crossfire</option></select></label>
+              <label class="field field-small"><span>Mode</span><select id="rec-mode"><option value="">All modes</option><option value="coop">Mine Run</option><option value="anarchy">Anarchy</option><option value="team">Team Anarchy</option></select></label>
             </div>
             <div id="records-awards" class="awards-row"></div>
             <div class="records-grid">
@@ -246,6 +285,68 @@
       </a>
     </footer>
     <div id="app-error" class="app-error hidden"></div>
+  </section>
+
+  <!-- ================================================================ -->
+  <!-- SOLO / OFFLINE                                                   -->
+  <!-- ================================================================ -->
+  <section id="solo-overlay" class="screen hidden">
+    <header class="topbar">
+      <div class="brand">
+        <span class="brand-mark" aria-hidden="true"><i></i><i></i><i></i></span>
+        <span class="brand-name">DEEP DESCENT</span>
+        <span class="brand-tag">OFFLINE MODE</span>
+      </div>
+      <div class="topbar-right">
+        <span class="net-pill"><span class="net-dot"></span> LOCAL PLAY</span>
+        <button id="solo-back-btn" class="btn btn-ghost btn-sm" type="button">Back</button>
+      </div>
+    </header>
+    <main class="solo-main">
+      <div class="panel solo-card">
+        <div class="eyebrow"><span></span> SOLO SORTIE // NO ACCOUNT NEEDED</div>
+        <h2 class="page-title">PLAY <em>OFFLINE.</em></h2>
+        <p class="modal-sub">Fly every mode against bots. Records, XP and unlocks stay on this device.</p>
+        <div class="settings-form solo-form">
+          <label class="field field-wide"><span>Pilot callsign</span><input id="solo-callsign" type="text" maxlength="16" autocomplete="off" spellcheck="false" placeholder="Pilot" /></label>
+          <label class="field"><span>Mode</span>
+            <select id="solo-mode">
+              <option value="coop">Mine Run — Co-op</option>
+              <option value="anarchy">Anarchy — vs pilot bots</option>
+              <option value="team">Team Anarchy — vs bots</option>
+            </select>
+          </label>
+          <label class="field"><span>Mine layout</span>
+            <select id="solo-map">
+              <option value="abyss">Abyss Mine — 17 rooms</option>
+              <option value="arena">Foundry Ring — compact</option>
+              <option value="circuit">Crossfire — compact</option>
+            </select>
+          </label>
+          <label class="field"><span>Difficulty</span>
+            <select id="solo-diff"><option value="cadet">Cadet</option><option value="pilot" selected>Pilot</option><option value="ace">Ace</option></select>
+          </label>
+          <label class="field coop-field"><span>Objective (Mine Run)</span>
+            <select id="solo-objective">
+              <option value="core">Core Run — relays + reactor</option>
+              <option value="blackbox">Black Box — recover data core</option>
+              <option value="drill">Hold the Drill — guard the rig</option>
+            </select>
+          </label>
+          <label class="field pvp-field"><span>Pilot bots</span>
+            <select id="solo-bots"><option value="1">1 bot</option><option value="2">2 bots</option><option value="3" selected>3 bots</option><option value="4">4 bots</option><option value="6">6 bots</option></select>
+          </label>
+        </div>
+        <div class="settings-checks">
+          <label class="setting-check coop-field"><input id="solo-boss" type="checkbox" checked /><span>Core Warden Prime boss (3 phases)</span></label>
+          <label class="setting-check"><input id="solo-hazards" type="checkbox" checked /><span>Environmental hazards</span></label>
+        </div>
+        <button id="solo-start-btn" class="btn btn-primary btn-lg btn-block" type="button"><span class="btn-ico">▸</span> Launch offline sortie</button>
+        <div class="solo-profile" id="solo-profile"></div>
+        <div class="solo-section"><h4>DAILY OPS (OFFLINE)</h4><div id="solo-challenges" class="challenge-list"></div></div>
+        <div class="solo-section"><h4>LOCAL RECORDS</h4><div id="solo-records" class="records-list"></div></div>
+      </div>
+    </main>
   </section>
 
   <!-- ================================================================ -->
@@ -351,11 +452,20 @@
                   <option value="0">Shield relays off</option>
                 </select>
               </label>
+              <label class="field coop-field" id="rs-objective-field"><span>Mine Run objective</span>
+                <select id="rs-objective">
+                  <option value="core">Core Run — relays + reactor</option>
+                  <option value="blackbox">Black Box — recover data core first</option>
+                  <option value="drill">Hold the Drill — guard the mining rig</option>
+                </select>
+              </label>
             </div>
             <div class="settings-checks">
               <label class="setting-check"><input id="rs-private" type="checkbox" /><span>Private room (code only)</span></label>
               <label class="setting-check"><input id="rs-autostart" type="checkbox" /><span>Auto-start in lobby when every pilot is ready</span></label>
               <label class="setting-check"><input id="rs-rematch" type="checkbox" /><span>Auto-rematch after a run when every pilot is ready</span></label>
+              <label class="setting-check coop-field"><input id="rs-boss" type="checkbox" /><span>Core Warden Prime boss (3 phases)</span></label>
+              <label class="setting-check"><input id="rs-hazards" type="checkbox" /><span>Environmental hazards (plasma vents, cryo leaks, shock fields)</span></label>
             </div>
             <div class="settings-actions">
               <button id="rs-save" class="btn btn-secondary btn-sm" type="button">Save settings</button>
@@ -364,7 +474,7 @@
           </div>
 
           <div class="panel crew-panel">
-            <div class="panel-head panel-head-row"><div><span class="panel-kicker">ROSTER</span><h3>CREW MANIFEST</h3></div><span class="mono dim" id="crew-count">0 / 8</span></div>
+            <div class="panel-head panel-head-row"><div><span class="panel-kicker">ROSTER</span><h3>CREW MANIFEST</h3></div><div class="crew-head-actions"><button id="invite-friends-btn" class="icon-btn" type="button">INVITE FRIEND</button><span class="mono dim" id="crew-count">0 / 8</span></div></div>
             <div id="crew-list" class="crew-list"></div>
           </div>
         </div>
@@ -496,6 +606,7 @@
     <div id="lock-prompt" class="lock-prompt hidden"><span class="mouse-ico">◉</span><b>CLICK TO CAPTURE MOUSE</b><span>Keyboard flight is already active. Press Enter to chat.</span></div>
     <div id="revive-hint" class="revive-hint hidden"></div>
     <div id="radio-bar" class="radio-bar"><span><kbd>V</kbd> PING</span><span><kbd>Z</kbd> ATTACK</span><span><kbd>G</kbd> DEFEND</span><span><kbd>H</kbd> HELP</span><span><kbd>J</kbd> NICE</span><span><kbd>R</kbd> REVIVE</span></div>
+    <div id="radio-cue" class="radio-cue hidden" aria-live="polite"></div>
     <div id="respawn-overlay" class="respawn-overlay hidden"><span>SHIP DESTROYED</span><strong id="respawn-count">4</strong><em id="respawn-by">REBUILDING AT THE LANDING BAY</em></div>
     <div id="waiting-overlay" class="waiting-overlay hidden"><div class="spinner"></div><h2>LINKING WITH CREW</h2><p id="waiting-text">LINKING WITH CREW…</p></div>
 
@@ -526,7 +637,36 @@
         <label class="setting-check"><input id="set-invert" type="checkbox" /><span>Invert vertical look</span></label>
         <label class="setting-check"><input id="set-assist" type="checkbox" /><span>Flight assist — auto-level horizon and damp drift</span></label>
         <label class="setting-check"><input id="set-mute" type="checkbox" /><span>Mute all sound</span></label>
+        <label class="setting-row"><span>HUD scale</span><input id="set-hudscale" type="range" min="0.8" max="1.3" step="0.05" value="1" /><b id="set-hudscale-val">100%</b></label>
+        <label class="setting-row"><span>Colour palette</span>
+          <select id="set-palette" class="setting-select">
+            <option value="default">Default</option>
+            <option value="deuteranopia">Deuteranopia (green-blind)</option>
+            <option value="protanopia">Protanopia (red-blind)</option>
+            <option value="tritanopia">Tritanopia (blue-blind)</option>
+            <option value="high-contrast">High contrast</option>
+          </select><b></b>
+        </label>
+        <label class="setting-row"><span>Render scale</span><input id="set-renderscale" type="range" min="0.5" max="1" step="0.05" value="1" /><b id="set-renderscale-val">100%</b></label>
+        <label class="setting-row"><span>Effects quality</span>
+          <select id="set-effects" class="setting-select"><option value="high">High</option><option value="low">Low (fewer particles)</option></select><b></b>
+        </label>
+        <label class="setting-row"><span>Touch controls</span>
+          <select id="set-touch" class="setting-select"><option value="auto">Auto (touch devices)</option><option value="on">Always on</option><option value="off">Off</option></select><b></b>
+        </label>
+        <label class="setting-check"><input id="set-alerts" type="checkbox" /><span>Visual alert cues (alarm border, radio banner, warning flashes)</span></label>
+        <label class="setting-check"><input id="set-bloom" type="checkbox" /><span>Glow / bloom post-processing</span></label>
       </div>
+      <div class="settings-quick">
+        <button id="perf-mode-btn" class="btn btn-secondary btn-sm" type="button">Performance mode</button>
+        <button id="quality-mode-btn" class="btn btn-ghost btn-sm" type="button">Quality mode</button>
+        <span class="hint">Performance mode lowers render scale, turns off glow and reduces particles.</span>
+      </div>
+      <details class="settings-details">
+        <summary>CONTROLS &amp; KEYBINDS</summary>
+        <div id="keybind-list" class="keybind-grid"></div>
+        <p class="hint">Click a binding, then press a key to remap it. Esc cancels. Arrow keys look and digits 1-3 select primaries; mouse buttons and gamepad sticks keep their standard layout.</p>
+      </details>
       <div class="pause-keys"><span><kbd>WASD</kbd> thrust / strafe</span><span><kbd>Space</kbd><kbd>C</kbd> up / down</span><span><kbd>Q</kbd><kbd>E</kbd> roll</span><span><kbd>Shift</kbd> boost</span><span><kbd>LMB</kbd><kbd>RMB</kbd> fire</span><span><kbd>R</kbd> revive ally</span><span><kbd>V</kbd> ping</span><span><kbd>Z</kbd><kbd>G</kbd><kbd>H</kbd><kbd>J</kbd> radio</span><span><kbd>Tab</kbd> map</span><span>Gamepad supported</span></div>
     </div>
   </div>
@@ -541,11 +681,43 @@
       <p class="modal-sub" id="results-sub"></p>
       <div id="results-awards" class="awards-row"></div>
       <div id="results-table" class="standings results-standings"></div>
+      <div id="results-xp" class="results-xp hidden"></div>
       <div class="results-actions">
         <button id="results-lobby-btn" class="btn btn-primary btn-lg"><span class="btn-ico">▸</span> Return to crew lobby</button>
+        <button id="results-card-btn" class="btn btn-secondary btn-lg" type="button">Save result card</button>
         <button id="results-leave-btn" class="btn btn-ghost" type="button">Leave room</button>
       </div>
       <p class="results-note" id="results-note">Scores are saved to the crew log. The host can launch another run from the lobby.</p>
+    </div>
+  </div>
+
+  <!-- ================================================================ -->
+  <!-- PILOT BAY (loadout + cosmetics)                                  -->
+  <!-- ================================================================ -->
+  <div id="pilot-overlay" class="modal-layer hidden">
+    <div class="modal-card pilot-card">
+      <div class="modal-kicker">PILOT BAY // SHIP CLASS, LOADOUT &amp; COSMETICS</div>
+      <h2>YOUR SHIP</h2>
+      <p class="modal-sub" id="pilot-sub">Pick a hull, a loadout and your paint. New items unlock as you level up.</p>
+      <div class="pilot-section"><h4>SHIP CLASS</h4><div id="pilot-class-list" class="pilot-options"></div></div>
+      <div class="pilot-section"><h4>WEAPON LOADOUT</h4><div id="pilot-loadout-list" class="pilot-options"></div></div>
+      <div class="pilot-section"><h4>COSMETICS</h4><div id="pilot-cosmetics" class="pilot-cosmetics"></div></div>
+      <div class="results-actions">
+        <button id="pilot-close-btn" class="btn btn-primary btn-lg" type="button"><span class="btn-ico">▸</span> Save &amp; close</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- ================================================================ -->
+  <!-- INVITE FRIENDS                                                   -->
+  <!-- ================================================================ -->
+  <div id="invite-overlay" class="modal-layer hidden">
+    <div class="modal-card invite-card">
+      <div class="modal-kicker">CREW NETWORK // PARTY INVITES</div>
+      <h2>INVITE FRIENDS</h2>
+      <p class="modal-sub">Pick an online friend. They will see your room invite on their pilot terminal.</p>
+      <div id="invite-list" class="social-list"><div class="record-empty">Loading friends…</div></div>
+      <div class="results-actions"><button id="invite-close-btn" class="btn btn-ghost" type="button">Close</button></div>
     </div>
   </div>
 

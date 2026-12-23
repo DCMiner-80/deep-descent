@@ -1,0 +1,492 @@
+// Shared v3 feature rules: ship classes, loadouts, cosmetics, progression,
+// challenges, objectives, hazards, run validation and chat safety.
+// Imported by both the browser client and the Cloudflare Worker.
+
+// ---------------------------------------------------------------------------
+// Ship classes and loadouts
+// ---------------------------------------------------------------------------
+export const SHIP_CLASSES = {
+  scout: {
+    id: 'scout', name: 'Scout', tag: 'FAST · LIGHT',
+    desc: 'High speed and turn rate, lighter shield. Built for hit-and-run pilots.',
+    speed: 1.18, accel: 1.22, turn: 1.16, shield: 0.8, damage: 0.95, scale: 0.92,
+  },
+  vanguard: {
+    id: 'vanguard', name: 'Vanguard', tag: 'BALANCED',
+    desc: 'Balanced hull, shield and handling. A reliable ship for every mission.',
+    speed: 1, accel: 1, turn: 1, shield: 1, damage: 1, scale: 1,
+  },
+  juggernaut: {
+    id: 'juggernaut', name: 'Juggernaut', tag: 'HEAVY',
+    desc: 'Extra shield and cannon damage, slower engines and wider turns.',
+    speed: 0.86, accel: 0.88, turn: 0.86, shield: 1.35, damage: 1.12, scale: 1.12,
+  },
+};
+export const SHIP_CLASS_IDS = Object.keys(SHIP_CLASSES);
+
+// Primaries are weapon indexes 0..2 (pulse, spread, plasma); secondaries 3..4 (concussion, seeker).
+export const LOADOUTS = {
+  skirmisher: {
+    id: 'skirmisher', name: 'Skirmisher', tag: 'PULSE + SPREAD / CONCUSSION',
+    desc: 'Fast-firing pulse laser, spreadfire backup and concussion missiles.',
+    primaries: [0, 1], secondaries: [3],
+  },
+  breacher: {
+    id: 'breacher', name: 'Breacher', tag: 'SPREAD + PLASMA / ALL MISSILES',
+    desc: 'Heavy close-range firepower with both missile types. No pulse laser.',
+    primaries: [1, 2], secondaries: [3, 4],
+  },
+  lancer: {
+    id: 'lancer', name: 'Lancer', tag: 'PULSE + PLASMA / SEEKER',
+    desc: 'Precise pulse and plasma cannons with homing seekers only.',
+    primaries: [0, 2], secondaries: [4],
+  },
+};
+export const LOADOUT_IDS = Object.keys(LOADOUTS);
+
+// ---------------------------------------------------------------------------
+// Cosmetics and progression
+// ---------------------------------------------------------------------------
+export const COSMETICS = {
+  skins: [
+    { id: 'standard', name: 'Factory Steel', hull: '#27323f', dark: '#111820', unlockLevel: 1 },
+    { id: 'ember', name: 'Ember Patrol', hull: '#3d2a22', dark: '#1d110d', unlockLevel: 2 },
+    { id: 'glacier', name: 'Glacier Run', hull: '#23394a', dark: '#0e1b26', unlockLevel: 3 },
+    { id: 'violet', name: 'Void Violet', hull: '#31264a', dark: '#150f24', unlockLevel: 4 },
+    { id: 'gilded', name: 'Gilded Mine', hull: '#463a20', dark: '#20190b', unlockLevel: 5 },
+    { id: 'obsidian', name: 'Obsidian Ace', hull: '#15171d', dark: '#06070a', unlockLevel: 7 },
+  ],
+  trails: [
+    { id: 'ion', name: 'Ion Blue', color: '#7fe6ff', unlockLevel: 1 },
+    { id: 'solar', name: 'Solar Flare', color: '#ffb347', unlockLevel: 3 },
+    { id: 'toxic', name: 'Toxic Lime', color: '#8dff6a', unlockLevel: 5 },
+    { id: 'nova', name: 'Nova Pink', color: '#ff6ac8', unlockLevel: 8 },
+  ],
+  badges: [
+    { id: 'rookie', name: 'Rookie', glyph: '◆', unlockLevel: 1 },
+    { id: 'ace', name: 'Ace', glyph: '✦', unlockLevel: 2 },
+    { id: 'veteran', name: 'Veteran', glyph: '★', unlockLevel: 4 },
+    { id: 'elite', name: 'Elite', glyph: '✹', unlockLevel: 6 },
+    { id: 'legend', name: 'Legend', glyph: '♛', unlockLevel: 10 },
+  ],
+  decals: [
+    { id: 'none', name: 'Clean Hull', glyph: '', unlockLevel: 1 },
+    { id: 'stripe', name: 'Wing Stripe', glyph: '〓', unlockLevel: 2 },
+    { id: 'chevron', name: 'Chevron', glyph: '︽', unlockLevel: 4 },
+    { id: 'skull', name: 'Skull Mark', glyph: '☠', unlockLevel: 6 },
+    { id: 'crown', name: 'Crown Mark', glyph: '♕', unlockLevel: 9 },
+  ],
+};
+export const COSMETIC_KINDS = ['skins', 'trails', 'badges', 'decals'];
+export const DEFAULT_COSMETICS = { skin: 'standard', trail: 'ion', badge: 'rookie', decal: 'none' };
+const COSMETIC_FIELDS = { skins: 'skin', trails: 'trail', badges: 'badge', decals: 'decal' };
+
+export function xpToReachLevel(level) {
+  const n = Math.max(1, Math.floor(Number(level) || 1));
+  return 250 * (n - 1) * n; // level 2 at 500 xp, level 3 at 1500, level 4 at 3000 ...
+}
+export const MAX_LEVEL = 50;
+export const LEVEL_TITLES = ['ROOKIE', 'ROOKIE', 'PILOT', 'ACE', 'VETERAN', 'ELITE', 'ELITE', 'MASTER', 'MASTER', 'LEGEND'];
+
+export function levelFromXp(xp) {
+  const value = Math.max(0, Math.floor(Number(xp) || 0));
+  let level = 1;
+  while (level < MAX_LEVEL && value >= xpToReachLevel(level + 1)) level++;
+  return level;
+}
+export function levelTitle(level) {
+  const l = Math.max(1, Math.min(MAX_LEVEL, Math.floor(Number(level) || 1)));
+  return LEVEL_TITLES[Math.min(LEVEL_TITLES.length - 1, l - 1)];
+}
+export function xpProgress(xp) {
+  const value = Math.max(0, Math.floor(Number(xp) || 0));
+  const level = levelFromXp(value);
+  const base = xpToReachLevel(level);
+  const next = level >= MAX_LEVEL ? base : xpToReachLevel(level + 1);
+  const span = Math.max(1, next - base);
+  const into = level >= MAX_LEVEL ? 0 : clampNum(value - base, 0, span);
+  return {
+    xp: value, level, title: levelTitle(level), into, need: level >= MAX_LEVEL ? 0 : span,
+    nextAt: level >= MAX_LEVEL ? base : next, pct: level >= MAX_LEVEL ? 100 : Math.round((into / span) * 100),
+  };
+}
+
+export function unlockedCosmetics(level) {
+  const l = Math.max(1, Math.floor(Number(level) || 1));
+  const out = {};
+  for (const kind of COSMETIC_KINDS) {
+    out[fieldName(kind)] = COSMETICS[kind].filter((c) => c.unlockLevel <= l).map((c) => c.id);
+  }
+  return out;
+}
+
+function fieldName(kind) { return COSMETIC_FIELDS[kind]; }
+
+export function cosmeticById(kind, id) {
+  const list = COSMETICS[kind] || [];
+  return list.find((c) => c.id === id) || list[0] || null;
+}
+
+// Resolve any selection to valid ids. Locked items fall back to the default pick.
+export function resolveSelection(selection = {}, level = MAX_LEVEL) {
+  const l = Math.max(1, Math.floor(Number(level) || 1));
+  const out = {};
+  for (const kind of COSMETIC_KINDS) {
+    const field = fieldName(kind);
+    const def = cosmeticById(kind, DEFAULT_COSMETICS[field]);
+    const pick = (COSMETICS[kind] || []).find((c) => c.id === selection[field] && c.unlockLevel <= l);
+    out[field] = (pick || def || {}).id || DEFAULT_COSMETICS[field];
+  }
+  const ship = SHIP_CLASSES[selection.shipClass] || SHIP_CLASSES.vanguard;
+  out.shipClass = ship.id;
+  const lo = LOADOUTS[selection.loadout] || LOADOUTS.skirmisher;
+  out.loadout = lo.id;
+  out.level = l;
+  return out;
+}
+
+export function allCosmetics() {
+  const out = [];
+  for (const kind of COSMETIC_KINDS) for (const c of COSMETICS[kind]) out.push({ kind: fieldName(kind), id: c.id, name: c.name, unlockLevel: c.unlockLevel });
+  return out;
+}
+
+// XP for one logged run. Deliberately generous but bounded.
+export function runXp(run = {}) {
+  const mode = ['coop', 'anarchy', 'team'].includes(run.mode) ? run.mode : 'coop';
+  const diff = ['cadet', 'pilot', 'ace'].includes(run.difficulty) ? run.difficulty : 'pilot';
+  const diffMult = { cadet: 0.85, pilot: 1, ace: 1.25 }[diff];
+  const score = clampNum(Number(run.score) || 0, 0, 1e7);
+  const kills = clampNum(Number(run.kills) || 0, 0, 999);
+  const escaped = !!run.escaped;
+  const won = !!run.won;
+  let xp = 40 + score / 25 + kills * 8 + (escaped ? 60 : 0) + (won ? 50 : 0);
+  if (mode === 'coop') xp += run.outcome === 'complete' ? 80 : 20;
+  else if (won) xp += 40;
+  if (Number(run.duration) > 0) xp += Math.min(40, Math.floor(Number(run.duration) / 15));
+  xp = Math.round(xp * diffMult);
+  return Math.max(0, Math.min(2500, xp));
+}
+
+export function newUnlocks(levelBefore, levelAfter) {
+  const a = Math.max(1, Math.floor(Number(levelBefore) || 1));
+  const b = Math.max(a, Math.floor(Number(levelAfter) || a));
+  const out = [];
+  for (const kind of COSMETIC_KINDS) {
+    for (const c of COSMETICS[kind]) {
+      if (c.unlockLevel > a && c.unlockLevel <= b) out.push({ kind: fieldName(kind), id: c.id, name: c.name, glyph: c.glyph || '' });
+    }
+  }
+  return out;
+}
+
+// Full profile view from a users row and optional live stats row.
+export function profileFromRow(row = {}) {
+  const valid = resolveSelection({
+    shipClass: row.ship_class, loadout: row.loadout, skin: row.skin, trail: row.trail, badge: row.badge, decal: row.decal,
+  }, levelFromXp(row.xp || 0));
+  const prog = xpProgress(row.xp || 0);
+  return {
+    ...prog,
+    shipClass: valid.shipClass,
+    loadout: valid.loadout,
+    cosmetics: { skin: valid.skin, trail: valid.trail, badge: valid.badge, decal: valid.decal },
+    unlocked: unlockedCosmetics(prog.level),
+  };
+}
+
+// ---------------------------------------------------------------------------
+// Objectives, hazards and boss
+// ---------------------------------------------------------------------------
+export const OBJECTIVES = {
+  core: {
+    id: 'core', name: 'Core Run', tag: 'CLASSIC',
+    desc: 'Break the shield relays, destroy the reactor core, then extract before meltdown.',
+  },
+  blackbox: {
+    id: 'blackbox', name: 'Black Box', tag: 'RECOVERY',
+    desc: 'Recover the black box data core first. The reactor stays sealed until the box is aboard.',
+  },
+  drill: {
+    id: 'drill', name: 'Hold the Drill', tag: 'DEFENSE',
+    desc: 'Guard the mining drill while it cores the reactor. The reactor is sealed until the drill finishes.',
+  },
+};
+export const OBJECTIVE_IDS = Object.keys(OBJECTIVES);
+export const DRILL_SECONDS = 42;
+export const BLACKBOX_RADIUS = 5.5;
+
+export const HAZARD_TYPES = {
+  plasma: { id: 'plasma', name: 'Plasma Vent', radius: 5.4, dps: 15, color: '#ff7a3d', hex: 0xff7a3d },
+  cryo: { id: 'cryo', name: 'Cryo Leak', radius: 5.8, dps: 7, slow: 0.55, color: '#6fdcff', hex: 0x6fdcff },
+  shock: { id: 'shock', name: 'Shock Field', radius: 4.8, dps: 11, color: '#c58cff', hex: 0xc58cff },
+};
+
+export const BOSS = {
+  kind: 'warden', name: 'Core Warden Prime', hpMult: 4.4, radius: 4.4, speedMult: 0.82, score: 1500,
+  phases: [
+    { at: 0.67, label: 'PHASE II — OVERCLOCKED', fireRate: 1.25, speed: 1.12, spread: 4 },
+    { at: 0.34, label: 'PHASE III — MELTDOWN', fireRate: 1.55, speed: 1.3, spread: 5 },
+  ],
+};
+
+// ---------------------------------------------------------------------------
+// Challenges (deterministic UTC daily + weekly pool)
+// ---------------------------------------------------------------------------
+const DAILY_POOL = [
+  { metric: 'missions', title: 'Sortie', desc: 'Play {target} missions', targets: [2, 3] },
+  { metric: 'escapes', title: 'Extraction', desc: 'Escape from {target} mine runs', targets: [1, 2] },
+  { metric: 'kills', title: 'Clean Sweep', desc: 'Score {target} kills', targets: [12, 18] },
+  { metric: 'score', title: 'High Score', desc: 'Earn {target} total score', targets: [1800, 2600] },
+  { metric: 'quick_escape', title: 'Quick Exit', desc: 'Escape a mine in under {bound} seconds', targets: [1], bounds: [240, 210] },
+  { metric: 'wins', title: 'Victory Run', desc: 'Win {target} mission or arena match', targets: [1, 2] },
+];
+const WEEKLY_POOL = [
+  { metric: 'missions', title: 'Full Rotation', desc: 'Play {target} missions this week', targets: [8, 10] },
+  { metric: 'escapes', title: 'Mine Clearer', desc: 'Escape from {target} mine runs this week', targets: [4, 5] },
+  { metric: 'kills', title: 'Ace Pilot', desc: 'Score {target} kills this week', targets: [45, 60] },
+  { metric: 'score', title: 'Sector Legend', desc: 'Earn {target} total score this week', targets: [7000, 9000] },
+  { metric: 'wins', title: 'Champion', desc: 'Win {target} matches this week', targets: [3, 4] },
+  { metric: 'quick_escape', title: 'Speed Runner', desc: 'Escape {target} mines in under {bound} seconds', targets: [2], bounds: [210, 200] },
+];
+
+function clampNum(v, a, b) { return Math.max(a, Math.min(b, v)); }
+function hashString(s) {
+  let h = 2166136261;
+  for (let i = 0; i < s.length; i++) { h ^= s.charCodeAt(i); h = Math.imul(h, 16777619); }
+  return h >>> 0;
+}
+function seededRandom(seed) {
+  let a = seed >>> 0;
+  return () => {
+    a = (a + 0x6d2b79f5) >>> 0;
+    let t = a;
+    t = Math.imul(t ^ (t >>> 15), t | 1);
+    t ^= t + Math.imul(t ^ (t >>> 7), t | 61);
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+}
+export function utcDayKey(now = Date.now()) { return new Date(now).toISOString().slice(0, 10); }
+export function utcWeekKey(now = Date.now()) {
+  const d = new Date(now);
+  const day = new Date(Date.UTC(d.getUTCFullYear(), d.getUTCMonth(), d.getUTCDate()));
+  const dow = day.getUTCDay() || 7;
+  day.setUTCDate(day.getUTCDate() + 4 - dow);
+  const year = day.getUTCFullYear();
+  const yearStart = new Date(Date.UTC(year, 0, 1));
+  const week = Math.ceil((((day - yearStart) / 86400000) + 1) / 7);
+  return `${year}-W${String(week).padStart(2, '0')}`;
+}
+export function utcDayBounds(now = Date.now()) {
+  const d = new Date(now);
+  const start = Date.UTC(d.getUTCFullYear(), d.getUTCMonth(), d.getUTCDate());
+  return { start, end: start + 86400000 };
+}
+export function utcWeekBounds(now = Date.now()) {
+  const d = new Date(now);
+  const day = new Date(Date.UTC(d.getUTCFullYear(), d.getUTCMonth(), d.getUTCDate()));
+  const dow = day.getUTCDay() || 7;
+  const start = day.getTime() - (dow - 1) * 86400000;
+  return { start, end: start + 7 * 86400000 };
+}
+
+function pickChallenges(pool, count, seed, scope, key, mult) {
+  const rng = seededRandom(seed);
+  const order = pool.map((_, i) => i);
+  for (let i = order.length - 1; i > 0; i--) {
+    const j = Math.floor(rng() * (i + 1));
+    [order[i], order[j]] = [order[j], order[i]];
+  }
+  const out = [];
+  for (const idx of order.slice(0, count)) {
+    const p = pool[idx];
+    const tIdx = Math.floor(rng() * p.targets.length);
+    const target = p.targets[tIdx] * mult;
+    const ch = { id: `${scope}-${key}-${p.metric}`, scope, metric: p.metric, title: p.title, target };
+    if (p.bounds) {
+      ch.bound = p.bounds[Math.min(tIdx, p.bounds.length - 1)];
+      ch.desc = p.desc.replace('{target}', String(target)).replace('{bound}', String(ch.bound));
+    } else {
+      ch.desc = p.desc.replace('{target}', String(target));
+    }
+    out.push(ch);
+  }
+  return out;
+}
+
+export function getChallenges(now = Date.now()) {
+  const dayKey = utcDayKey(now), weekKey = utcWeekKey(now);
+  const day = utcDayBounds(now), week = utcWeekBounds(now);
+  return {
+    dayKey, weekKey,
+    daily: pickChallenges(DAILY_POOL, 3, hashString('daily|' + dayKey), 'daily', dayKey, 1),
+    weekly: pickChallenges(WEEKLY_POOL, 3, hashString('weekly|' + weekKey), 'weekly', weekKey, 1),
+    dailyStart: day.start, dailyEnd: day.end, weeklyStart: week.start, weeklyEnd: week.end,
+  };
+}
+
+// Aggregate one run into challenge metrics. `runs` items: { escaped, kills, score, won, duration }.
+export function challengeProgress(challenge, runs = []) {
+  const metric = challenge.metric;
+  let value = 0;
+  for (const r of runs) {
+    if (!r) continue;
+    if (metric === 'missions') value += 1;
+    else if (metric === 'escapes') value += r.escaped ? 1 : 0;
+    else if (metric === 'kills') value += Number(r.kills) || 0;
+    else if (metric === 'score') value += Number(r.score) || 0;
+    else if (metric === 'wins') value += r.won ? 1 : 0;
+    else if (metric === 'quick_escape') value += r.escaped && Number(r.duration) <= (challenge.bound || 240) ? 1 : 0;
+  }
+  const target = Math.max(1, Number(challenge.target) || 1);
+  return { value, target, progress: Math.min(value, target), done: value >= target, pct: Math.min(100, Math.round((value / target) * 100)) };
+}
+
+// ---------------------------------------------------------------------------
+// Run result validation (server-side anti-cheat sanity gate)
+// ---------------------------------------------------------------------------
+export function validateRunResult(input = {}, context = {}) {
+  const mode = String(input.mode || context.mode || '');
+  const outcome = String(input.outcome || '');
+  if (!['coop', 'anarchy', 'team'].includes(mode)) return { ok: false, reason: 'bad_mode' };
+  const allowed = mode === 'coop' ? ['complete', 'failed'] : ['anarchy'];
+  if (!allowed.includes(outcome)) return { ok: false, reason: 'bad_outcome' };
+  const duration = Number(input.duration);
+  if (!Number.isFinite(duration) || duration < 0 || duration > 7200) return { ok: false, reason: 'bad_duration' };
+  const elapsed = Number(context.elapsedSec);
+  if (Number.isFinite(elapsed)) {
+    if (duration > Math.max(5, elapsed) + 60) return { ok: false, reason: 'duration_exceeds_match_clock' };
+  }
+  const players = Array.isArray(input.players) ? input.players : [];
+  if (!players.length) return { ok: false, reason: 'no_players' };
+  if (players.length > 8) return { ok: false, reason: 'too_many_players' };
+  const killLimit = clampNum(Math.floor(Number(context.killLimit ?? input.killLimit) || 15), 3, 30);
+  const roundMinutes = clampNum(Math.floor(Number(context.roundMinutes ?? 0) || 0), 0, 30);
+  const timerLikelyExpired = roundMinutes > 0 && duration >= roundMinutes * 60 - 8;
+  let totalKills = 0;
+  const killsPerPlayerCap = Math.max(8, Math.ceil(duration * 0.75) + 4);
+  for (const p of players) {
+    const kills = Math.floor(Number(p?.kills) || 0);
+    const deaths = Math.floor(Number(p?.deaths) || 0);
+    const score = Math.floor(Number(p?.score) || 0);
+    if (kills < 0 || deaths < 0 || score < 0) return { ok: false, reason: 'negative_stat' };
+    if (kills > killsPerPlayerCap) return { ok: false, reason: 'impossible_kills' };
+    if (score > 60000 + duration * 260 + kills * 2000) return { ok: false, reason: 'impossible_score' };
+    totalKills += kills;
+  }
+  if (totalKills > Math.max(12, Math.ceil(duration * 1.5) + 8)) return { ok: false, reason: 'impossible_total_kills' };
+  if (mode === 'coop') {
+    const escaped = players.filter((p) => p?.escaped).length;
+    if (outcome === 'complete' && escaped < 1) return { ok: false, reason: 'complete_without_escape' };
+    if (outcome === 'complete' && duration < 8) return { ok: false, reason: 'too_fast_to_escape' };
+    if (outcome === 'failed' && escaped >= players.length && duration < 5) return { ok: false, reason: 'bad_outcome' };
+    return { ok: true, escaped, totalKills };
+  }
+  if (mode === 'anarchy') {
+    const winner = String(input.winner || '');
+    const win = players.find((p) => p?.pid && p.pid === winner) || null;
+    if (!win) return { ok: false, reason: 'missing_winner' };
+    const winKills = Math.floor(Number(win.kills) || 0);
+    const validFinish = winKills >= killLimit || timerLikelyExpired;
+    if (!validFinish) return { ok: false, reason: 'winner_below_kill_limit' };
+    return { ok: true, totalKills };
+  }
+  // team anarchy
+  const winnerTeam = Number(input.winnerTeam);
+  if (winnerTeam !== 0 && winnerTeam !== 1) return { ok: false, reason: 'missing_winner_team' };
+  const teamKills = players.filter((p) => (Number(p?.team) === 1 ? 1 : 0) === winnerTeam).reduce((s, p) => s + Math.max(0, Math.floor(Number(p?.kills) || 0)), 0);
+  if (teamKills < killLimit && !timerLikelyExpired) return { ok: false, reason: 'winner_below_kill_limit' };
+  return { ok: true, totalKills, winnerTeam };
+}
+
+// ---------------------------------------------------------------------------
+// Chat safety
+// ---------------------------------------------------------------------------
+const BLOCKED_WORDS = ['fuck', 'shit', 'bitch', 'asshole', 'cunt', 'dick', 'slut', 'whore', 'nigger', 'faggot', 'retard', 'motherfucker', 'bullshit'];
+const BLOCKED_RE = new RegExp(`\\b(${BLOCKED_WORDS.join('|')})\\b`, 'gi');
+
+export function cleanChat(value, max = 140) {
+  const text = String(value || '')
+    .replace(/[\u0000-\u001f\u007f<>]/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .slice(0, max)
+    .replace(BLOCKED_RE, (m) => '*'.repeat(m.length));
+  return text;
+}
+
+export function filterCallsign(value) {
+  return cleanChat(value, 16).slice(0, 16);
+}
+
+// ---------------------------------------------------------------------------
+// Rebindable actions
+// ---------------------------------------------------------------------------
+export const KEY_ACTIONS = [
+  { id: 'forward', label: 'Thrust forward', def: 'KeyW' },
+  { id: 'back', label: 'Thrust reverse', def: 'KeyS' },
+  { id: 'strafeLeft', label: 'Strafe left', def: 'KeyA' },
+  { id: 'strafeRight', label: 'Strafe right', def: 'KeyD' },
+  { id: 'up', label: 'Ascend', def: 'Space' },
+  { id: 'down', label: 'Descend', def: 'KeyC' },
+  { id: 'rollLeft', label: 'Roll left', def: 'KeyQ' },
+  { id: 'rollRight', label: 'Roll right', def: 'KeyE' },
+  { id: 'boosting', label: 'Afterburner', def: 'ShiftLeft' },
+  { id: 'flare', label: 'Deploy flare', def: 'KeyF' },
+  { id: 'primary', label: 'Fire primary', def: 'Mouse0' },
+  { id: 'secondary', label: 'Fire secondary', def: 'Mouse2' },
+  { id: 'nextWeapon', label: 'Cycle secondary weapon', def: 'KeyX' },
+  { id: 'map', label: 'Tactical map', def: 'KeyM' },
+  { id: 'mapHold', label: 'Hold map', def: 'Tab' },
+  { id: 'revive', label: 'Revive ally', def: 'KeyR' },
+  { id: 'ping', label: 'Ping location', def: 'KeyV' },
+  { id: 'chat', label: 'Open chat', def: 'Enter' },
+];
+export const KEY_ACTION_IDS = KEY_ACTIONS.map((a) => a.id);
+export const DEFAULT_KEYBINDS = Object.fromEntries(KEY_ACTIONS.map((a) => [a.id, a.def]));
+
+export function normalizeKeybinds(raw) {
+  const out = { ...DEFAULT_KEYBINDS };
+  if (raw && typeof raw === 'object') {
+    for (const id of KEY_ACTION_IDS) {
+      const v = raw[id];
+      if (typeof v === 'string' && /^(Key[A-Z]|Digit[0-9]|F[0-9]{1,2}|Arrow(Up|Down|Left|Right)|Shift(Left|Right)|Control(Left|Right)|Alt(Left|Right)|Space|Enter|Tab|Backspace|CapsLock|Comma|Period|Slash|Semicolon|Quote|BracketLeft|BracketRight|Backslash|Minus|Equal|Backquote|Mouse[0-2])$/.test(v)) {
+        out[id] = v;
+      }
+    }
+  }
+  return out;
+}
+
+export function keyLabel(code) {
+  const s = String(code || '');
+  if (s === 'Mouse0') return 'LMB';
+  if (s === 'Mouse1') return 'MMB';
+  if (s === 'Mouse2') return 'RMB';
+  if (s === 'ShiftLeft') return 'L-Shift';
+  if (s === 'ShiftRight') return 'R-Shift';
+  if (s === 'ControlLeft') return 'L-Ctrl';
+  if (s === 'ControlRight') return 'R-Ctrl';
+  if (s === 'AltLeft') return 'L-Alt';
+  if (s === 'AltRight') return 'R-Alt';
+  if (s === 'Space') return 'Space';
+  if (s.startsWith('Key')) return s.slice(3);
+  if (s.startsWith('Digit')) return s.slice(5);
+  if (s.startsWith('Arrow')) return s.slice(5);
+  return s || '—';
+}
+
+export const PALETTES = ['default', 'deuteranopia', 'protanopia', 'tritanopia', 'high-contrast'];
+export const GRAPHICS_PRESETS = ['high', 'balanced', 'performance'];
+
+export const SAFETY_REASONS = ['abuse', 'cheating', 'spam', 'other'];
+export const FRIEND_CODE_RE = /^[A-Z0-9]{6}$/;
+
+export function normalizeFriendCode(value) {
+  return String(value || '').toUpperCase().replace(/[^A-Z0-9]/g, '').slice(0, 6);
+}
+
+export function localChallengeList(now = Date.now()) {
+  const c = getChallenges(now);
+  return { ...c, dailyResetAt: c.dailyEnd, weeklyResetAt: c.weeklyEnd };
+}

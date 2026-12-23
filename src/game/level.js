@@ -3,6 +3,7 @@ import {
   BOT_TYPES, DIFFICULTIES, ESCAPE_SECONDS, SHIP_MAX_ENERGY, SHIP_MAX_SHIELD, WEAPONS,
   KILL_LIMIT, KILL_LIMIT_MIN, KILL_LIMIT_MAX, MAX_BOTS,
 } from '../shared/config.js';
+import { OBJECTIVE_IDS, BOSS, HAZARD_TYPES, DRILL_SECONDS, BLACKBOX_RADIUS } from '../shared/features.js';
 
 // ---------------------------------------------------------------------------
 // Abyss Mine (classic 17-room expedition)
@@ -487,6 +488,15 @@ export function createWorld(seed, mode = 'coop', difficulty = 'pilot', options =
       botDefs.push({ kind, cell: cellAtPoint(home, cells).id, home, maxHp: Math.round(BOT_TYPES[kind].hp * diff.hp * 0.8), optional: false });
     }
   }
+  // Mission rules: objective, multi-phase boss and environmental hazards.
+  const objective = mode === 'coop' && OBJECTIVE_IDS.includes(rules.objective) ? rules.objective : 'core';
+  const bossEnabled = mode === 'coop' && rules.boss !== false && rules.boss !== 0;
+  const hazardsEnabled = rules.hazards !== false && rules.hazards !== 0;
+  if (bossEnabled) {
+    const rc = cellById[map.reactorCell] || cells[cells.length - 1];
+    const home = [rc.c[0] - rc.h[0] * 0.42, rc.c[1] + rc.h[1] * 0.3, rc.c[2] - rc.h[2] * 0.4];
+    botDefs.push({ kind: BOSS.kind, boss: true, cell: rc.id, home, maxHp: Math.round(BOT_TYPES[BOSS.kind].hp * diff.hp * BOSS.hpMult), optional: false });
+  }
   botDefs.forEach((b, i) => { b.id = i; });
 
   const startSpawns = map.startSpawns.map((s) => ({ p: [...s.p], q: [...s.q] }));
@@ -495,7 +505,7 @@ export function createWorld(seed, mode = 'coop', difficulty = 'pilot', options =
 
   // Shield relays protect the reactor with a damage shield until both are destroyed.
   const reactorCell = cellById[map.reactorCell] || cells[cells.length - 1];
-  const relaysEnabled = mode === 'coop' && rules.relays !== false;
+  const relaysEnabled = mode === 'coop' && rules.relays !== false && objective !== 'drill';
   const relays = relaysEnabled ? [-1, 1].map((s, i) => ({
     id: i, hp: 120, maxHp: 120, alive: true,
     pos: [
@@ -504,6 +514,38 @@ export function createWorld(seed, mode = 'coop', difficulty = 'pilot', options =
       map.reactorPos[2] + s * reactorCell.h[2] * 0.5,
     ],
   })) : [];
+
+  // Alternate objectives: recover a black box, or guard a mining drill while it cores the reactor.
+  const blackbox = objective === 'blackbox' ? (() => {
+    const pick = cells.find((c) => ['vault', 'storeroom', 'pump'].includes(c.id)) || cells.find((c) => c.kind !== 'start' && c.kind !== 'tunnel' && c.id !== reactorCell.id) || cells[0];
+    return { cell: pick.id, pos: [pick.c[0], pick.c[1] - pick.h[1] * 0.22, pick.c[2]], radius: BLACKBOX_RADIUS };
+  })() : null;
+  const drill = objective === 'drill' ? (() => {
+    const sc = cells.find((c) => c.kind === 'start') || cells[0];
+    return { cell: sc.id, pos: [sc.c[0] + sc.h[0] * 0.45, sc.c[1] - sc.h[1] * 0.3, sc.c[2] - sc.h[2] * 0.25], radius: 30, seconds: DRILL_SECONDS };
+  })() : null;
+
+  // Environmental hazards are deterministic per seed and cell layout.
+  const hazards = [];
+  if (hazardsEnabled) {
+    const zoneCells = cells.filter((c) => c.kind !== 'start' && c.kind !== 'tunnel' && c.kind !== 'reactor');
+    for (let i = zoneCells.length - 1; i > 0; i--) {
+      const j = Math.floor(rng() * (i + 1));
+      [zoneCells[i], zoneCells[j]] = [zoneCells[j], zoneCells[i]];
+    }
+    const types = ['plasma', 'cryo', 'shock'];
+    const count = Math.min(3, zoneCells.length);
+    for (let i = 0; i < count; i++) {
+      const cell = zoneCells[i];
+      const t = HAZARD_TYPES[types[i % types.length]];
+      const radius = Math.min(t.radius, Math.min(cell.h[0], cell.h[2]) * 0.5);
+      hazards.push({
+        id: i, type: t.id, name: t.name, cell: cell.id,
+        pos: [cell.c[0] + jitter(2), cell.c[1] + jitter(1.5), cell.c[2] + jitter(2)],
+        radius, dps: t.dps, slow: t.slow || 0, color: t.hex, css: t.color,
+      });
+    }
+  }
 
   const roomLights = cells.filter((c) => c.kind !== 'tunnel').map((c) => ({
     cell: c.id, pos: [...c.c], color: LIGHT_COLORS[c.kind] || 0x88bbff,
@@ -519,6 +561,7 @@ export function createWorld(seed, mode = 'coop', difficulty = 'pilot', options =
     reactorPos: [...map.reactorPos], reactorCellId: map.reactorCell,
     exitPos: [...map.exitPos], exitCellId: map.exitCell,
     relays, relaysEnabled,
+    objective, bossEnabled, hazardsEnabled, hazards, blackbox, drill,
     escapeSeconds: ESCAPE_SECONDS,
     killLimit, roundSeconds: roundMinutes * 60, roundMinutes, botCount,
     diff, startedAt: 0,

@@ -3,6 +3,7 @@
 // drops, the next peer adopts the latest snapshot and continues the same simulation.
 import * as THREE from 'three';
 import { BOT_TYPES } from '../shared/config.js';
+import { BOSS } from '../shared/features.js';
 import {
   BOT_MARGIN, makeCollisionBoxes, insideBoxes, cellAtPoint, findCellPath,
   cellPathToWaypoints, segmentInsideCells, makeRng,
@@ -46,6 +47,13 @@ export class HostSim {
     this.roundExpired = false;
     this.escaped = new Set();
     this.relays = (world.relays || []).map((r) => ({ id: r.id, pos: [...r.pos], hp: r.maxHp, maxHp: r.maxHp, alive: true }));
+    this.objective = world.objective || 'core';
+    this.blackboxCollected = this.objective !== 'blackbox';
+    this.drillSeconds = world.drill?.seconds || 42;
+    this.drillRadius = world.drill?.radius || 30;
+    this.drillProgress = this.objective === 'drill' ? 0 : 100;
+    this.drillDone = this.objective !== 'drill';
+    this.bossDefeated = false;
     this.time = 0;
     this.players = new Map();
     this.newEnemyShots = [];
@@ -57,17 +65,30 @@ export class HostSim {
   makeBot(def) {
     const bt = BOT_TYPES[def.kind];
     const modeScale = this.world.mode === 'coop' ? 1 : 0.88;
-    return {
+    const boss = !!def.boss;
+    const bot = {
       id: def.id, def, kind: def.kind, home: [...def.home], pos: [...def.home],
       quat: [0, 0, 0, 1], hp: def.maxHp, maxHp: def.maxHp, alive: true,
-      radius: bt.radius, speed: bt.speed * this.diff.speed * modeScale, target: null,
+      radius: boss ? BOSS.radius : bt.radius, speed: bt.speed * this.diff.speed * modeScale * (boss ? BOSS.speedMult : 1),
+      boss, bossPhase: 0, target: null,
       path: [], pathIdx: 0, think: this.rng() * 0.7, fireCd: 1.0 + this.rng() * 2.4,
       strafeSign: this.rng() < 0.5 ? -1 : 1, strafeTimer: 1.5 + this.rng() * 2.8,
       phase: this.rng() * TAU, respawnAt: 0, flash: 0, los: false, dist: 999, aggroUntil: 0,
     };
+    return bot;
   }
 
-  relayShieldUp() { return this.relays.some((r) => r.alive); }
+  relayShieldUp() {
+    if (this.objective === 'drill') return false;
+    return this.relays.some((r) => r.alive);
+  }
+
+  // The reactor stays sealed until the objective item is collected or the drill finishes.
+  reactorSealed() {
+    if (this.objective === 'blackbox' && !this.blackboxCollected) return true;
+    if (this.objective === 'drill' && !this.drillDone) return true;
+    return false;
+  }
 
   meta() {
     return [
@@ -76,6 +97,8 @@ export class HostSim {
       [...this.escaped].join('|'),
       this.relays.map((r) => Math.round(r.hp)).join(','),
       this.world.mode === 'coop' ? -1 : Math.max(0, Math.ceil(this.roundRemaining)),
+      this.blackboxCollected ? 1 : 0,
+      this.objective === 'drill' ? Math.round(this.drillProgress) : -1,
     ];
   }
 
@@ -140,6 +163,14 @@ export class HostSim {
       this.roundRemaining = Math.max(0, Number(meta[4]));
       if (this.roundRemaining <= 0) this.roundExpired = true;
     }
+    if (meta.length > 5) {
+      this.blackboxCollected = (this.objective !== 'blackbox') || !!Number(meta[5]);
+    }
+    if (meta.length > 6 && this.objective === 'drill') {
+      const p = Math.max(0, Math.min(100, Number(meta[6]) || 0));
+      this.drillProgress = p;
+      this.drillDone = p >= 100;
+    }
   }
 
   applyHit(botId, dmg, byPid, now) {
@@ -151,21 +182,44 @@ export class HostSim {
     b.flash = 1;
     if (byPid) b.aggroUntil = now + 22000;
     this.pendingEvents.push(['r_hit', botId, r2(b.hp), byPid, Math.round(amount)]);
+    if (b.boss) {
+      const frac = b.hp / Math.max(1, b.maxHp);
+      while (b.bossPhase < BOSS.phases.length && frac > 0 && frac <= BOSS.phases[b.bossPhase].at) {
+        const next = ++b.bossPhase;
+        this.pendingEvents.push(['boss_phase', botId, next, BOSS.phases[next - 1].label]);
+      }
+    }
     if (b.hp <= 0) {
       b.alive = false;
       this.aliveCount = Math.max(0, this.aliveCount - 1);
-      if (this.world.mode === 'coop') {
+      if (b.boss) {
+        b.respawnAt = 0;
+        this.bossDefeated = true;
+        this.pendingEvents.push(['boss_down', byPid || '', botId]);
+      } else if (this.world.mode === 'coop') {
         const delay = 26 + this.rng() * 16;
         b.respawnAt = now + delay * 1000;
       } else b.respawnAt = 0;
       const bt = BOT_TYPES[b.kind];
-      this.pendingEvents.push(['r_kill', botId, byPid, b.kind, bt.score, Math.round(b.pos[0]), Math.round(b.pos[1]), Math.round(b.pos[2])]);
+      const score = b.boss ? BOSS.score : bt.score;
+      this.pendingEvents.push(['r_kill', botId, byPid, b.kind, score, Math.round(b.pos[0]), Math.round(b.pos[1]), Math.round(b.pos[2])]);
     }
+    return this.pendingEvents.splice(0);
+  }
+
+  applyBlackboxCollect(byPid) {
+    if (this.objective !== 'blackbox' || this.blackboxCollected) return [];
+    this.blackboxCollected = true;
+    this.pendingEvents.push(['blackbox', byPid || '']);
     return this.pendingEvents.splice(0);
   }
 
   applyReactorHit(dmg, now) {
     if (this.reactorHp <= 0) return [];
+    if (this.reactorSealed()) {
+      this.pendingEvents.push(['reactor_sealed', this.objective]);
+      return this.pendingEvents.splice(0);
+    }
     const raw = Math.max(0, Math.min(300, Number(dmg) || 0));
     const amount = raw * (this.relayShieldUp() ? RELAY_SHIELD_SCALE : 1);
     this.reactorHp = Math.max(0, this.reactorHp - amount);
@@ -213,10 +267,26 @@ export class HostSim {
       this.escapeRemaining -= dt;
       if (this.escapeRemaining <= 0) { this.escapeRemaining = 0; this.timedOut = true; }
     }
+    // Drill defense objective: a living pilot must stay near the rig to keep it coring.
+    if (this.objective === 'drill' && !this.drillDone && this.world.drill) {
+      const dp = this.world.drill.pos;
+      let guarded = false;
+      for (const pl of players.values()) {
+        if (!pl.alive) continue;
+        if (dist3(pl.p, dp) <= this.drillRadius) { guarded = true; break; }
+      }
+      if (guarded) {
+        this.drillProgress = Math.min(100, this.drillProgress + (dt / Math.max(1, this.drillSeconds)) * 100);
+        if (this.drillProgress >= 100) {
+          this.drillDone = true;
+          this.pendingEvents.push(['drill_done']);
+        }
+      }
+    }
     let alive = this.aliveCount;
     for (const b of this.bots) {
       if (!b.alive) {
-        if (this.world.mode === 'coop' && b.respawnAt && now >= b.respawnAt) {
+        if (this.world.mode === 'coop' && !b.boss && b.respawnAt && now >= b.respawnAt) {
           let nearest = Infinity;
           for (const pl of players.values()) {
             if (!pl.alive) continue;
@@ -263,6 +333,7 @@ export class HostSim {
 
   updateBot(b, dt, now) {
     const bt = BOT_TYPES[b.kind];
+    const phaseCfg = b.boss && b.bossPhase > 0 ? BOSS.phases[b.bossPhase - 1] : null;
     const targetPid = this.chooseTarget(b, now);
     b.target = targetPid;
     if (!targetPid) { b.los = false; return; }
@@ -317,7 +388,7 @@ export class HostSim {
       const ml = Math.hypot(mx, my, mz);
       if (ml > 0.001) {
         mx /= ml; my /= ml; mz /= ml;
-        const step = b.speed * (engage ? 0.9 : 1.06) * dt;
+        const step = b.speed * (phaseCfg?.speed || 1) * (engage ? 0.9 : 1.06) * dt;
         this.moveBot(b, mx * step, my * step, mz * step);
         if (!face) face = [b.pos[0] + mx * 5, b.pos[1] + my * 5, b.pos[2] + mz * 5];
       }
@@ -340,8 +411,10 @@ export class HostSim {
 
     b.fireCd -= dt;
     if (tgt.alive && los && dist < bt.range && b.fireCd <= 0) {
-      b.fireCd = bt.fireRate * (0.82 + this.rng() * 0.36);
-      this.fireBot(b, bt, tp, dist);
+      const rateUp = phaseCfg?.fireRate || 1;
+      b.fireCd = (bt.fireRate / rateUp) * (0.82 + this.rng() * 0.36);
+      const bossSpread = b.boss ? (b.bossPhase >= 2 ? 5 : b.bossPhase === 1 ? 4 : 3) : null;
+      this.fireBot(b, bt, tp, dist, bossSpread);
     }
   }
 
@@ -353,15 +426,17 @@ export class HostSim {
     if (insideBoxes(this.boxes, p[0], p[1], p[2] + sz)) p[2] += sz;
   }
 
-  fireBot(b, bt, tp, dist) {
+  fireBot(b, bt, tp, dist, spreadOverride = null) {
     const ox = b.pos[0], oy = b.pos[1], oz = b.pos[2];
     let dx = tp[0] - ox, dy = tp[1] - oy, dz = tp[2] - oz;
     const inv = 1 / (Math.hypot(dx, dy, dz) || 1);
     dx *= inv; dy *= inv; dz *= inv;
     let rx = dz, rz = -dx; const rl = Math.hypot(rx, rz);
     if (rl > 1e-4) { rx /= rl; rz /= rl; } else { rx = 1; rz = 0; }
-    const spread = bt.spread;
-    const offsets = spread === 3 ? [-1, 0, 1] : spread === 2 ? [-1, 1] : [0];
+    const spread = spreadOverride ?? bt.spread;
+    const offsets = spread >= 5 ? [-2, -1, 0, 1, 2]
+      : spread === 4 ? [-1.5, -0.5, 0.5, 1.5]
+        : spread === 3 ? [-1, 0, 1] : spread === 2 ? [-1, 1] : [0];
     const speed = bt.shotSpeed;
     const modeDmg = this.world.mode === 'coop' ? 1 : 0.82;
     const dmg = Math.round(bt.dmg * this.diff.dmg * modeDmg * 10) / 10;

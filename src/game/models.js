@@ -598,10 +598,19 @@ export function buildMine(world) {
 // Ship
 // ---------------------------------------------------------------------------
 
-export function createShip(colorCss = '#42f5e6') {
+export function createShip(colorCss = '#42f5e6', opts = {}) {
   const group = new THREE.Group();
-  const hull = sharedMat(0x27323f, { roughness: 0.42, metalness: 0.82 });
-  const dark = sharedMat(0x111820, { roughness: 0.55, metalness: 0.7 });
+  const hex6 = (v) => typeof v === 'string' && /^#[0-9a-fA-F]{6}$/.test(v);
+  const customHull = hex6(opts.hull) && opts.hull.toLowerCase() !== '#27323f';
+  const customDark = hex6(opts.dark) && opts.dark.toLowerCase() !== '#111820';
+  const hull = customHull
+    ? Object.assign(new THREE.MeshStandardMaterial({ color: new THREE.Color(opts.hull), roughness: 0.42, metalness: 0.82 }), { userData: { shared: false } })
+    : sharedMat(0x27323f, { roughness: 0.42, metalness: 0.82 });
+  const dark = customDark
+    ? Object.assign(new THREE.MeshStandardMaterial({ color: new THREE.Color(opts.dark), roughness: 0.55, metalness: 0.7 }), { userData: { shared: false } })
+    : sharedMat(0x111820, { roughness: 0.55, metalness: 0.7 });
+  const trailCss = hex6(opts.trail) ? opts.trail : colorCss;
+  const trailCol = new THREE.Color(trailCss);
   const accentCol = new THREE.Color(colorCss);
   const accent = new THREE.MeshStandardMaterial({ color: accentCol, emissive: accentCol, emissiveIntensity: 0.75, roughness: 0.35, metalness: 0.6 });
   accent.userData.shared = true;
@@ -629,22 +638,25 @@ export function createShip(colorCss = '#42f5e6') {
     gun.rotation.x = -Math.PI / 2; gun.position.set(s * 0.82, -0.15, -1.55); group.add(gun);
     const fin = makeBox(0.12, 0.95, 0.95, hull); fin.position.set(s * 0.58, 0.45, 1.05); fin.rotation.z = s * -0.3; group.add(fin);
   }
-  const engineGlowMat = new THREE.MeshBasicMaterial({ color: accentCol, toneMapped: false });
+  const engineGlowMat = new THREE.MeshBasicMaterial({ color: trailCol, toneMapped: false });
   engineGlowMat.userData.shared = true;
   const engineGlows = [];
   for (const s of [-1, 1]) {
     const nozzle = new THREE.Mesh(new THREE.CylinderGeometry(0.27, 0.33, 0.35, 8), engineGlowMat);
     nozzle.rotation.x = Math.PI / 2; nozzle.position.set(s * 1.2, -0.24, 1.84); group.add(nozzle);
-    const glow = makeGlowSprite(colorCss, 2.4, 0.85);
+    const glow = makeGlowSprite(trailCss, 2.4, 0.85);
     glow.position.set(s * 1.2, -0.24, 2.05); group.add(glow); engineGlows.push(glow);
   }
   const tail = new THREE.Mesh(new THREE.CylinderGeometry(0.34, 0.42, 0.5, 8), engineGlowMat);
   tail.rotation.x = Math.PI / 2; tail.position.set(0, 0, 1.55); group.add(tail);
-  const tailGlow = makeGlowSprite(colorCss, 3.2, 0.7); tailGlow.position.set(0, 0, 1.85); group.add(tailGlow); engineGlows.push(tailGlow);
+  const tailGlow = makeGlowSprite(trailCss, 3.2, 0.7); tailGlow.position.set(0, 0, 1.85); group.add(tailGlow); engineGlows.push(tailGlow);
+  if (Number.isFinite(+opts.scale) && +opts.scale > 0.1) group.scale.setScalar(clamp01(+opts.scale));
 
-  group.userData = { engineGlows, accent, hull, engineGlowMat, color: colorCss };
+  group.userData = { engineGlows, accent, hull, engineGlowMat, color: colorCss, trail: trailCss };
   return group;
 }
+
+function clamp01(v) { return Math.max(0.1, Math.min(3, v)); }
 
 // ---------------------------------------------------------------------------
 // Robots
