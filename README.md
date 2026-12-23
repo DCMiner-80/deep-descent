@@ -246,6 +246,7 @@ src/game/net.js            HTTP API client and realtime room socket wrapper
 src/worker.js              Worker API: auth, rooms, realtime tickets, results, D1 schema
 public assets              index.html and anything copied into dist/public
 freebuff-realtime/         Local and managed Freebuff Realtime helper (see its README)
+cloudflare-redirect/      Cloudflare Worker for the short link https://deep-descent.dcminer80.dpdns.org (see its README)
 scripts/build.mjs          Bundles the app and stamps the service worker cache name with a build hash.
 scripts/check.mjs          Syntax, HUD and method checks plus a production build.
 scripts/smoke.mjs          Post-deploy checks and the local two-client room smoke test.
@@ -295,6 +296,7 @@ The game is deployed on **Freebuff Sites** at https://deep-descent-x0e4wn.freebu
   - Freebuff auth environment values (client ID, issuer).
 - Run `npm run build` before deploying. The production build is the same bundle checked by `npm run check`.
 - Preview and production are separate environments with separate D1 databases.
+- Short link: a separate Cloudflare Worker in `cloudflare-redirect/` sends `https://deep-descent.dcminer80.dpdns.org` to the production URL with a 302 redirect. It is not part of the game deploy. To change it, see `cloudflare-redirect/README.md`.
 
 ## Verification
 

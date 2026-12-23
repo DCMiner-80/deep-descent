@@ -1,0 +1,11 @@
+# Cloudflare Worker "deep-descent-link": redirects the short link to the game.
+# Deploy from the repo root:
+#   npx wrangler deploy -c cloudflare-redirect/wrangler.toml
+name = "deep-descent-link"
+main = "index.js"
+compatibility_date = "2026-12-23"
+workers_dev = false
+
+# Custom domain in the Cloudflare account that holds dcminer80.dpdns.org.
+# TIT-TAR stays on the root domain dcminer80.dpdns.org.
+routes = [{ pattern = "deep-descent.dcminer80.dpdns.org", custom_domain = true }]
