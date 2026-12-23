@@ -119,37 +119,42 @@
         </div>
       </div>
 
-            <section class="panel quick-play-panel" aria-labelledby="home-quick-title">
-        <div class="quick-head">
-          <div><span class="panel-kicker">PLAY</span><h3 id="home-quick-title" data-i18n="home.play.title">PLAY NOW</h3></div>
-          <span class="hint" data-i18n="home.play.hint">Pick a mode and launch. Online rooms need a free account.</span>
-        </div>
-        <div class="quick-actions">
-          <button id="find-game-btn" class="btn btn-primary btn-lg" type="button"><span class="btn-ico">▸</span> <span data-i18n="rooms.find">Find a game</span></button>
-          <button id="home-create-jump" class="btn btn-secondary btn-lg" type="button" data-i18n="home.action.create">Create a mine</button>
-          <button id="home-join-jump" class="btn btn-secondary btn-lg" type="button" data-i18n="home.action.join">Join with code</button>
-        </div>
-        <p class="quick-solo-label" data-i18n="home.action.solo">Solo &amp; practice</p>
-        <div class="practice-row">
-          <button id="coop-tutorial-btn" class="btn btn-secondary btn-sm" type="button" data-i18n="btn.guidedRun">Guided first run</button>
-          <button id="tutorial-btn" class="btn btn-secondary btn-sm" type="button" data-i18n="btn.flightSchool">Flight school</button>
-          <button id="practice-btn" class="btn btn-secondary btn-sm" type="button"><span class="btn-ico">▸</span> <span data-i18n="btn.practice">Practice range (solo, no rankings)</span></button>
-          <button id="home-offline-btn" class="btn btn-ghost btn-sm" type="button" data-i18n="btn.offline">Play offline</button>
-        </div>
-        <button id="onboard-hint" class="onboard-hint hidden" type="button">NEW PILOT? START FLIGHT SCHOOL ▸</button>
-      </section>
+      <div class="home-grid">
+        <div class="home-col home-col-left">
+          <div class="panel callsign-panel">
+            <div class="panel-head"><span class="panel-kicker">01</span><h3 data-i18n="panel.callsign">PILOT CALLSIGN</h3></div>
+            <div class="pilot-strip">
+              <div class="pilot-level"><span>LVL</span><b id="profile-level">1</b></div>
+              <div class="pilot-xp">
+                <div class="pilot-xp-head"><span id="profile-title">ROOKIE</span><span id="profile-xp-text">0 / 500 XP</span></div>
+                <div class="xp-bar"><div id="profile-xp-bar" class="xp-fill"></div></div>
+              </div>
+            </div>
+            <button id="onboard-hint" class="onboard-hint hidden" type="button">NEW PILOT? START FLIGHT SCHOOL ▸</button>
+            <div class="callsign-row">
+              <input id="callsign-input" type="text" maxlength="16" autocomplete="off" spellcheck="false" placeholder="Pilot callsign" data-i18n-placeholder="callsign.placeholder" aria-label="Callsign" />
+              <span class="hint" data-i18n="callsign.hint">Shown in the crew roster and on the HUD. 2–16 characters.</span>
+            </div>
+            <div class="practice-row">
+              <button id="practice-btn" class="btn btn-secondary btn-sm" type="button"><span class="btn-ico">▸</span> <span data-i18n="btn.practice">Practice range (solo, no rankings)</span></button>
+              <button id="tutorial-btn" class="btn btn-secondary btn-sm" type="button" data-i18n="btn.flightSchool">Flight school</button>
+              <button id="coop-tutorial-btn" class="btn btn-secondary btn-sm" type="button" data-i18n="btn.guidedRun">Guided first run</button>
+              <button id="pilot-bay-btn" class="btn btn-secondary btn-sm" type="button" data-i18n="btn.pilotBay">Pilot bay</button>
+              <button id="pilot-record-btn" class="btn btn-secondary btn-sm" type="button" data-i18n="btn.pilotRecord">Pilot record</button>
+              <button id="home-offline-btn" class="btn btn-ghost btn-sm" type="button" data-i18n="btn.offline">Play offline</button>
+            </div>
+          </div>
 
-      <div class="home-shell">
-        <nav class="home-tabs" role="tablist" aria-label="Main sections">
-          <button type="button" class="home-tab is-active" role="tab" id="home-tab-lobby" aria-controls="home-pane-lobby" aria-selected="true" data-home-tab="lobby" data-i18n="home.tab.lobby">Lobby</button>
-          <button type="button" class="home-tab" role="tab" id="home-tab-crew" aria-controls="home-pane-crew" aria-selected="false" data-home-tab="crew" data-i18n="home.tab.crew">Crew</button>
-          <button type="button" class="home-tab" role="tab" id="home-tab-challenges" aria-controls="home-pane-challenges" aria-selected="false" data-home-tab="challenges" data-i18n="home.tab.challenges">Challenges</button>
-          <button type="button" class="home-tab" role="tab" id="home-tab-records" aria-controls="home-pane-records" aria-selected="false" data-home-tab="records" data-i18n="home.tab.records">Records</button>
-          <button type="button" class="home-tab" role="tab" id="home-tab-profile" aria-controls="home-pane-profile" aria-selected="false" data-home-tab="profile" data-i18n="home.tab.profile">Profile</button>
-        </nav>
+          <div id="offline-import-panel" class="panel offline-import-panel hidden">
+            <div class="panel-head"><span class="panel-kicker">SYNC</span><h3>OFFLINE PROGRESS FOUND</h3></div>
+            <p class="hint" id="offline-import-text"></p>
+            <div class="settings-actions">
+              <button id="offline-import-btn" class="btn btn-primary btn-sm" type="button">Import XP to account</button>
+              <button id="offline-dismiss-btn" class="btn btn-ghost btn-sm" type="button">Not now</button>
+            </div>
+          </div>
 
-        <div class="home-pane" id="home-pane-lobby" role="tabpanel" aria-labelledby="home-tab-lobby" data-home-pane="lobby">
-        <div id="daily-panel" class="panel daily-panel">
+          <div id="daily-panel" class="panel daily-panel">
             <div class="panel-head panel-head-row">
               <div><span class="panel-kicker">DAILY</span><h3 data-i18n="daily.title">MINE OF THE DAY</h3></div>
               <span class="mono dim" id="daily-timer"></span>
@@ -165,31 +170,7 @@
             <div id="daily-past" class="daily-past"></div>
           </div>
 
-        <div class="panel rooms-panel">
-            <div class="panel-head panel-head-row">
-              <div><span class="panel-kicker">LIVE</span><h3 data-i18n="rooms.title">OPEN MINES</h3></div>
-              <button id="refresh-rooms" class="icon-btn" type="button" data-i18n="rooms.refresh">REFRESH</button>
-            </div>
-            <div id="room-list" class="room-list"><div class="empty-state">Scanning for open mines…</div></div>
-            <div id="queue-box" class="queue-box hidden">
-              <div class="queue-info"><span class="queue-dot"></span><span id="queue-text">Searching for a crew…</span></div>
-              <button id="queue-cancel-btn" class="btn btn-ghost btn-sm" type="button">Cancel</button>
-            </div>
-          </div>
-
-        <details class="panel tips-panel">
-            <summary><span class="panel-kicker">FIELD NOTES</span><span data-i18n="tips.title">BEFORE YOU LAUNCH</span></summary>
-            <ul class="tips-list">
-              <li><b>Click the view</b> to capture your mouse. Arrow keys also look around if you need a moment.</li>
-              <li><b>You are always moving.</b> Drag slows you, walls do not forgive. Use strafe and vertical thrust to dodge.</li>
-              <li><b>Watch the guide arrow.</b> It points to the reactor, then to the exit once the meltdown starts.</li>
-              <li><b>Grab supply pods</b> for shields, energy and missiles. They respawn after 35 seconds.</li>
-            </ul>
-          </details>
-        </div>
-
-        <div class="home-pane hidden" id="home-pane-crew" role="tabpanel" aria-labelledby="home-tab-crew" data-home-pane="crew">
-        <div id="party-panel" class="panel party-panel">
+          <div id="party-panel" class="panel party-panel">
             <div class="panel-head panel-head-row">
               <div><span class="panel-kicker">PARTY</span><h3 data-i18n="party.title">PARTY</h3></div>
               <span class="mono dim" id="party-status"></span>
@@ -214,16 +195,85 @@
             </div>
           </div>
 
-        <form id="join-form" class="panel join-panel" autocomplete="off">
-            <div class="panel-head"><span class="panel-kicker">03</span><h3 data-i18n="join.title">JOIN A CREW BY CODE</h3></div>
-            <div class="join-row">
-              <input id="join-code" type="text" maxlength="4" inputmode="text" autocapitalize="characters" spellcheck="false" placeholder="CODE" data-i18n-placeholder="join.placeholder" aria-label="Room code" />
-              <button type="submit" class="btn btn-secondary" id="join-btn" data-i18n="join.submit">Join room</button>
+          <div id="weekly-panel" class="panel weekly-panel">
+            <div class="panel-head panel-head-row">
+              <div><span class="panel-kicker">WEEKLY</span><h3 data-i18n="weekly.title">WEEKLY COMMUNITY SEED</h3></div>
+              <span class="mono dim" id="weekly-timer"></span>
             </div>
-            <span class="hint" data-i18n="join.hint">Have a link? Open it directly and you will join after sign-in. Codes are 4 letters or numbers.</span>
-          </form>
+            <div class="daily-grid">
+              <div class="daily-info">
+                <p id="weekly-title" class="weekly-title"></p>
+                <p id="weekly-rules" class="hint">Loading this week's mine…</p>
+                <p id="weekly-status" class="hint"></p>
+                <button id="weekly-play-btn" class="btn btn-primary btn-sm" type="button"><span class="btn-ico">▸</span> <span data-i18n="weekly.play">Start weekly run</span></button>
+              </div>
+              <div class="daily-board"><h4>TOP PILOTS THIS WEEK</h4><div id="weekly-top" class="records-list"></div></div>
+            </div>
+          </div>
 
-        <form id="create-form" class="panel create-panel" autocomplete="off">
+          <div id="seed-panel" class="panel seed-panel">
+            <div class="panel-head panel-head-row">
+              <div><span class="panel-kicker">SEEDS</span><h3 data-i18n="seed.title">SHARE-A-SEED CHALLENGES</h3></div>
+            </div>
+            <p class="hint" data-i18n="seed.rulesNote">Anyone with the code can play the same mine.</p>
+            <div class="seed-form">
+              <label class="field"><span data-i18n="seed.map">Mine</span>
+                <select id="seed-map">
+                  <option value="abyss" data-i18n="opt.map.abyss">Abyss Mine — 17 rooms</option>
+                  <option value="arena" data-i18n="opt.map.arena">Foundry Ring — compact</option>
+                  <option value="circuit" data-i18n="opt.map.circuit">Crossfire — compact</option>
+                  <option value="trench" data-i18n="opt.map.trench">Glass Trench — 6 rooms</option>
+                  <option value="spire" data-i18n="opt.map.spire">Cinder Spire — 8 rooms</option>
+                </select>
+              </label>
+              <label class="field"><span data-i18n="seed.difficulty">Robots</span>
+                <select id="seed-difficulty">
+                  <option value="cadet">Cadet</option>
+                  <option value="pilot" selected>Pilot</option>
+                  <option value="ace">Ace</option>
+                </select>
+              </label>
+              <label class="field"><span data-i18n="seed.objective">Objective</span>
+                <select id="seed-objective">
+                  <option value="core" selected>Core Run — relays + reactor</option>
+                  <option value="blackbox">Black Box — recover the data core</option>
+                  <option value="drill">Hold the Drill — guard the rig</option>
+                </select>
+              </label>
+              <label class="field"><span data-i18n="seed.modifier">Modifier</span>
+                <select id="seed-modifier">
+                  <option value="none" selected data-i18n="opt.mod.none">Standard rules</option>
+                  <option value="hazard" data-i18n="opt.mod.hazard">Hazard surge — 2x hazards, 1.5x damage</option>
+                  <option value="shield" data-i18n="opt.mod.shield">Thin shields — shields cap at 55</option>
+                  <option value="meltdown" data-i18n="opt.mod.meltdown">Fast meltdown — 45s escape timer (Mine Run)</option>
+                </select>
+              </label>
+              <label class="field field-wide"><span data-i18n="seed.titleInput">Challenge title (optional)</span>
+                <input id="seed-title-input" type="text" maxlength="32" autocomplete="off" placeholder="e.g. Relay rush" data-i18n-placeholder="seed.titlePlaceholder" />
+              </label>
+            </div>
+            <div class="seed-actions">
+              <button id="seed-create-btn" class="btn btn-secondary btn-sm" type="button" data-i18n="seed.create">Create seed challenge</button>
+              <div class="join-row seed-code-row">
+                <input id="seed-code-input" type="text" maxlength="6" inputmode="text" autocapitalize="characters" spellcheck="false" placeholder="SEED CODE" data-i18n-placeholder="seed.codePlaceholder" aria-label="Seed challenge code" />
+                <button id="seed-open-btn" class="btn btn-secondary btn-sm" type="button" data-i18n="seed.open">Open challenge</button>
+              </div>
+            </div>
+            <p id="seed-status" class="hint"></p>
+            <div id="seed-active" class="seed-active hidden">
+              <div class="seed-active-head">
+                <h4 id="seed-active-title"></h4>
+                <span id="seed-active-rules" class="hint"></span>
+              </div>
+              <div id="seed-active-top" class="records-list"></div>
+              <div class="settings-actions">
+                <button id="seed-play-btn" class="btn btn-primary btn-sm" type="button"><span class="btn-ico">▸</span> <span data-i18n="seed.play">Play seed</span></button>
+                <button id="seed-close-btn" class="btn btn-ghost btn-sm" type="button" data-i18n="seed.close">Close</button>
+              </div>
+            </div>
+          </div>
+
+          <form id="create-form" class="panel create-panel" autocomplete="off">
             <div class="panel-head"><span class="panel-kicker">02</span><h3 data-i18n="create.title">OPEN A NEW MINE</h3></div>
             <div class="form-grid">
               <label class="field field-wide">
@@ -314,7 +364,40 @@
             <button type="submit" class="btn btn-primary btn-block" id="create-btn"><span class="btn-ico">▸</span> <span data-i18n="create.submit">Create room &amp; get code</span></button>
           </form>
 
-        <div class="panel social-panel">
+          <form id="join-form" class="panel join-panel" autocomplete="off">
+            <div class="panel-head"><span class="panel-kicker">03</span><h3 data-i18n="join.title">JOIN A CREW BY CODE</h3></div>
+            <div class="join-row">
+              <input id="join-code" type="text" maxlength="4" inputmode="text" autocapitalize="characters" spellcheck="false" placeholder="CODE" data-i18n-placeholder="join.placeholder" aria-label="Room code" />
+              <button type="submit" class="btn btn-secondary" id="join-btn" data-i18n="join.submit">Join room</button>
+            </div>
+            <span class="hint" data-i18n="join.hint">Have a link? Open it directly and you will join after sign-in. Codes are 4 letters or numbers.</span>
+          </form>
+
+          <div class="panel challenges-panel">
+            <div class="panel-head panel-head-row">
+              <div><span class="panel-kicker">OPS</span><h3 data-i18n="challenges.title">DAILY &amp; WEEKLY CHALLENGES</h3></div>
+              <span class="mono dim" id="challenges-reset"></span>
+            </div>
+            <div id="challenges-list" class="challenge-list"><div class="record-empty">Challenges load with your profile.</div></div>
+          </div>
+        </div>
+
+        <div class="home-col home-col-right">
+          <div class="panel rooms-panel">
+            <div class="panel-head panel-head-row">
+              <div><span class="panel-kicker">LIVE</span><h3 data-i18n="rooms.title">OPEN MINES</h3></div>
+              <div>
+                <button id="find-game-btn" class="btn btn-secondary btn-sm" type="button" data-i18n="rooms.find">Find a game</button>
+                <button id="refresh-rooms" class="icon-btn" type="button" data-i18n="rooms.refresh">REFRESH</button>
+              </div>
+            </div>
+            <div id="room-list" class="room-list"><div class="empty-state">Scanning for open mines…</div></div>
+            <div id="queue-box" class="queue-box hidden">
+              <div class="queue-info"><span class="queue-dot"></span><span id="queue-text">Searching for a crew…</span></div>
+              <button id="queue-cancel-btn" class="btn btn-ghost btn-sm" type="button">Cancel</button>
+            </div>
+          </div>
+          <div class="panel social-panel">
             <div class="panel-head panel-head-row">
               <div><span class="panel-kicker">CREW</span><h3 data-i18n="social.title">FRIENDS &amp; INVITES</h3></div>
               <button id="friend-code-btn" class="icon-btn" type="button" title="Copy friend code">CODE ------</button>
@@ -330,98 +413,14 @@
             <div id="social-blocked" class="social-list"></div>
             <div id="social-error" class="app-error hidden"></div>
           </div>
-        </div>
-
-        <div class="home-pane hidden" id="home-pane-challenges" role="tabpanel" aria-labelledby="home-tab-challenges" data-home-pane="challenges">
-        <div id="weekly-panel" class="panel weekly-panel">
+          <div id="reports-panel" class="panel reports-panel">
             <div class="panel-head panel-head-row">
-              <div><span class="panel-kicker">WEEKLY</span><h3 data-i18n="weekly.title">WEEKLY COMMUNITY SEED</h3></div>
-              <span class="mono dim" id="weekly-timer"></span>
+              <div><span class="panel-kicker">MOD</span><h3 data-i18n="reports.title">MY REPORTS</h3></div>
+              <button id="my-reports-btn" class="icon-btn" type="button" data-i18n="reports.load">Load my reports</button>
             </div>
-            <div class="daily-grid">
-              <div class="daily-info">
-                <p id="weekly-title" class="weekly-title"></p>
-                <p id="weekly-rules" class="hint">Loading this week's mine…</p>
-                <p id="weekly-status" class="hint"></p>
-                <button id="weekly-play-btn" class="btn btn-primary btn-sm" type="button"><span class="btn-ico">▸</span> <span data-i18n="weekly.play">Start weekly run</span></button>
-              </div>
-              <div class="daily-board"><h4>TOP PILOTS THIS WEEK</h4><div id="weekly-top" class="records-list"></div></div>
-            </div>
+            <div id="my-reports-list" class="reports-list"><div class="record-empty" data-i18n="reports.empty">You have not sent any reports.</div></div>
           </div>
-
-        <div id="seed-panel" class="panel seed-panel">
-            <div class="panel-head panel-head-row">
-              <div><span class="panel-kicker">SEEDS</span><h3 data-i18n="seed.title">SHARE-A-SEED CHALLENGES</h3></div>
-            </div>
-            <p class="hint" data-i18n="seed.rulesNote">Anyone with the code can play the same mine.</p>
-            <div class="seed-form">
-              <label class="field"><span data-i18n="seed.map">Mine</span>
-                <select id="seed-map">
-                  <option value="abyss" data-i18n="opt.map.abyss">Abyss Mine — 17 rooms</option>
-                  <option value="arena" data-i18n="opt.map.arena">Foundry Ring — compact</option>
-                  <option value="circuit" data-i18n="opt.map.circuit">Crossfire — compact</option>
-                  <option value="trench" data-i18n="opt.map.trench">Glass Trench — 6 rooms</option>
-                  <option value="spire" data-i18n="opt.map.spire">Cinder Spire — 8 rooms</option>
-                </select>
-              </label>
-              <label class="field"><span data-i18n="seed.difficulty">Robots</span>
-                <select id="seed-difficulty">
-                  <option value="cadet">Cadet</option>
-                  <option value="pilot" selected>Pilot</option>
-                  <option value="ace">Ace</option>
-                </select>
-              </label>
-              <label class="field"><span data-i18n="seed.objective">Objective</span>
-                <select id="seed-objective">
-                  <option value="core" selected>Core Run — relays + reactor</option>
-                  <option value="blackbox">Black Box — recover the data core</option>
-                  <option value="drill">Hold the Drill — guard the rig</option>
-                </select>
-              </label>
-              <label class="field"><span data-i18n="seed.modifier">Modifier</span>
-                <select id="seed-modifier">
-                  <option value="none" selected data-i18n="opt.mod.none">Standard rules</option>
-                  <option value="hazard" data-i18n="opt.mod.hazard">Hazard surge — 2x hazards, 1.5x damage</option>
-                  <option value="shield" data-i18n="opt.mod.shield">Thin shields — shields cap at 55</option>
-                  <option value="meltdown" data-i18n="opt.mod.meltdown">Fast meltdown — 45s escape timer (Mine Run)</option>
-                </select>
-              </label>
-              <label class="field field-wide"><span data-i18n="seed.titleInput">Challenge title (optional)</span>
-                <input id="seed-title-input" type="text" maxlength="32" autocomplete="off" placeholder="e.g. Relay rush" data-i18n-placeholder="seed.titlePlaceholder" />
-              </label>
-            </div>
-            <div class="seed-actions">
-              <button id="seed-create-btn" class="btn btn-secondary btn-sm" type="button" data-i18n="seed.create">Create seed challenge</button>
-              <div class="join-row seed-code-row">
-                <input id="seed-code-input" type="text" maxlength="6" inputmode="text" autocapitalize="characters" spellcheck="false" placeholder="SEED CODE" data-i18n-placeholder="seed.codePlaceholder" aria-label="Seed challenge code" />
-                <button id="seed-open-btn" class="btn btn-secondary btn-sm" type="button" data-i18n="seed.open">Open challenge</button>
-              </div>
-            </div>
-            <p id="seed-status" class="hint"></p>
-            <div id="seed-active" class="seed-active hidden">
-              <div class="seed-active-head">
-                <h4 id="seed-active-title"></h4>
-                <span id="seed-active-rules" class="hint"></span>
-              </div>
-              <div id="seed-active-top" class="records-list"></div>
-              <div class="settings-actions">
-                <button id="seed-play-btn" class="btn btn-primary btn-sm" type="button"><span class="btn-ico">▸</span> <span data-i18n="seed.play">Play seed</span></button>
-                <button id="seed-close-btn" class="btn btn-ghost btn-sm" type="button" data-i18n="seed.close">Close</button>
-              </div>
-            </div>
-          </div>
-
-        <div class="panel challenges-panel">
-            <div class="panel-head panel-head-row">
-              <div><span class="panel-kicker">OPS</span><h3 data-i18n="challenges.title">DAILY &amp; WEEKLY CHALLENGES</h3></div>
-              <span class="mono dim" id="challenges-reset"></span>
-            </div>
-            <div id="challenges-list" class="challenge-list"><div class="record-empty">Challenges load with your profile.</div></div>
-          </div>
-        </div>
-
-        <div class="home-pane hidden" id="home-pane-records" role="tabpanel" aria-labelledby="home-tab-records" data-home-pane="records">
-        <div class="panel records-panel">
+          <div class="panel records-panel">
             <div class="panel-head panel-head-row">
               <div><span class="panel-kicker">RECORDS</span><h3 data-i18n="records.title">SECTOR RECORDS</h3></div>
               <span class="mono dim" id="records-updated"></span>
@@ -440,47 +439,17 @@
             <div class="records-runs-wrap"><h4 data-i18n="records.runs">RECENT RUNS</h4><div id="records-runs" class="records-list"></div></div>
             <div class="records-seasons-wrap"><h4 data-i18n="records.seasons">PAST SEASON WINNERS</h4><div id="records-seasons" class="records-list"></div></div>
           </div>
-
-        <div id="reports-panel" class="panel reports-panel">
-            <div class="panel-head panel-head-row">
-              <div><span class="panel-kicker">MOD</span><h3 data-i18n="reports.title">MY REPORTS</h3></div>
-              <button id="my-reports-btn" class="icon-btn" type="button" data-i18n="reports.load">Load my reports</button>
-            </div>
-            <div id="my-reports-list" class="reports-list"><div class="record-empty" data-i18n="reports.empty">You have not sent any reports.</div></div>
-          </div>
-        </div>
-
-        <div class="home-pane hidden" id="home-pane-profile" role="tabpanel" aria-labelledby="home-tab-profile" data-home-pane="profile">
-        <div class="panel callsign-panel">
-            <div class="panel-head"><span class="panel-kicker">01</span><h3 data-i18n="panel.callsign">PILOT CALLSIGN</h3></div>
-            <div class="pilot-strip">
-              <div class="pilot-level"><span>LVL</span><b id="profile-level">1</b></div>
-              <div class="pilot-xp">
-                <div class="pilot-xp-head"><span id="profile-title">ROOKIE</span><span id="profile-xp-text">0 / 500 XP</span></div>
-                <div class="xp-bar"><div id="profile-xp-bar" class="xp-fill"></div></div>
-              </div>
-            </div>
-            <div class="callsign-row">
-              <input id="callsign-input" type="text" maxlength="16" autocomplete="off" spellcheck="false" placeholder="Pilot callsign" data-i18n-placeholder="callsign.placeholder" aria-label="Callsign" />
-              <span class="hint" data-i18n="callsign.hint">Shown in the crew roster and on the HUD. 2–16 characters.</span>
-            </div>
-            <div class="practice-row">
-              <button id="pilot-bay-btn" class="btn btn-secondary btn-sm" type="button" data-i18n="btn.pilotBay">Pilot bay</button>
-              <button id="pilot-record-btn" class="btn btn-secondary btn-sm" type="button" data-i18n="btn.pilotRecord">Pilot record</button>
-            </div>
-          </div>
-
-        <div id="offline-import-panel" class="panel offline-import-panel hidden">
-            <div class="panel-head"><span class="panel-kicker">SYNC</span><h3>OFFLINE PROGRESS FOUND</h3></div>
-            <p class="hint" id="offline-import-text"></p>
-            <div class="settings-actions">
-              <button id="offline-import-btn" class="btn btn-primary btn-sm" type="button">Import XP to account</button>
-              <button id="offline-dismiss-btn" class="btn btn-ghost btn-sm" type="button">Not now</button>
-            </div>
+          <div class="panel tips-panel">
+            <div class="panel-head"><span class="panel-kicker">FIELD NOTES</span><h3 data-i18n="tips.title">BEFORE YOU LAUNCH</h3></div>
+            <ul class="tips-list">
+              <li><b>Click the view</b> to capture your mouse. Arrow keys also look around if you need a moment.</li>
+              <li><b>You are always moving.</b> Drag slows you, walls do not forgive. Use strafe and vertical thrust to dodge.</li>
+              <li><b>Watch the guide arrow.</b> It points to the reactor, then to the exit once the meltdown starts.</li>
+              <li><b>Grab supply pods</b> for shields, energy and missiles. They respawn after 35 seconds.</li>
+            </ul>
           </div>
         </div>
       </div>
-
     </main>
     <footer class="credit-foot" aria-label="Credits">
       <p class="credit-by">Created By Developer: <strong>Doug Cimini</strong></p>
