@@ -575,6 +575,12 @@ export function offlineImportRuns(runs, pid = '') {
     };
     if (!modes.includes(entry.mode)) continue;
     const pve = entry.mode === 'coop' || entry.mode === 'survival';
+    // Expedition runs carry the cleared-mine count so the server can award the same bonus XP.
+    const exp = entry.expedition && typeof entry.expedition === 'object' && !Array.isArray(entry.expedition) ? entry.expedition : null;
+    const expLen = exp ? Number(exp.length) : 0;
+    const expCleared = exp ? Math.floor(Number(exp.cleared)) : 0;
+    const expedition = entry.mode === 'coop' && (expLen === 3 || expLen === 5) && Number.isFinite(expCleared) && expCleared >= 0 && expCleared <= expLen
+      ? { length: expLen, cleared: expCleared } : null;
     out.push({
       mode: entry.mode,
       mapId: String(entry.mapId || ''),
@@ -585,6 +591,7 @@ export function offlineImportRuns(runs, pid = '') {
       duration: clampNum(Math.floor(Number(entry.duration) || 0), 0, 7200),
       escaped: entry.mode === 'coop' && !!entry.escaped,
       won: !pve && !!entry.won,
+      ...(expedition ? { expedition } : {}),
     });
     if (out.length >= 30) break;
   }
@@ -792,3 +799,102 @@ export function checkReplayAgainstResult(replay, result = {}) {
   }
   return { ok: true };
 }
+
+// ---------------------------------------------------------------------------
+// Expedition: an offline solo chain of 3 or 5 mines with carried progress
+// ---------------------------------------------------------------------------
+export const EXPEDITION_LENGTHS = [3, 5];
+export const EXPEDITION_TITLES = { 3: 'Descent', 5: 'Deep Descent' };
+export const EXPEDITION_MIN_SHIELD_PCT = 0.25;
+// The short route goes deeper into the larger mines; the full route visits all five layouts.
+const EXPEDITION_MAPS_3 = ['trench', 'spire', 'abyss'];
+const EXPEDITION_MAPS_5 = ['arena', 'circuit', 'trench', 'spire', 'abyss'];
+
+function normalizeExpeditionLength(value) {
+  const n = Math.floor(Number(value));
+  if (!Number.isFinite(n)) return 3;
+  return n >= 4 ? 5 : 3;
+}
+
+// Deterministic plan for an offline expedition. Every stage is a co-op Mine Run.
+// stages[i] = { index, mapId, difficulty, objective, modifier, boss, hazards }.
+export function buildExpedition({ length = 3, seed = 1 } = {}) {
+  const len = normalizeExpeditionLength(length);
+  const seedNum = Number(seed);
+  const s = Number.isFinite(seedNum) && seedNum > 0 ? (Math.floor(seedNum) >>> 0) || 1 : 1;
+  const rng = seededRandom(hashString(`dd-expedition-v1|${len}|${s}`));
+  const maps = (len === 5 ? EXPEDITION_MAPS_5 : EXPEDITION_MAPS_3).slice();
+  for (let i = maps.length - 1; i > 0; i--) {
+    const j = Math.floor(rng() * (i + 1));
+    [maps[i], maps[j]] = [maps[j], maps[i]];
+  }
+  const difficulties = len === 5 ? ['cadet', 'pilot', 'pilot', 'ace', 'ace'] : ['cadet', 'pilot', 'ace'];
+  const objectiveOffset = Math.floor(rng() * OBJECTIVE_IDS.length);
+  const modPool = Object.keys(MODIFIERS);
+  const modOffset = Math.floor(rng() * modPool.length);
+  const stages = maps.map((mapId, index) => ({
+    index,
+    mapId,
+    difficulty: difficulties[index],
+    objective: OBJECTIVE_IDS[(objectiveOffset + index) % OBJECTIVE_IDS.length],
+    modifier: modPool[(modOffset + index) % modPool.length],
+    boss: index === len - 1,
+    hazards: true,
+  }));
+  return { length: len, label: EXPEDITION_TITLES[len], seed: s, stages };
+}
+
+// XP multiplier for the final expedition run: +10% for each stage reached, capped at 1.5.
+// stageIndex is the zero-based index of the last stage reached (0 = first mine only).
+export function expeditionXpMultiplier(stageIndex, length = 3) {
+  const len = normalizeExpeditionLength(length);
+  const idx = Math.floor(Number(stageIndex));
+  // No cleared stage (negative or bad index) earns no bonus.
+  if (!Number.isFinite(idx) || idx < 0) return 1;
+  const cleared = Math.min(len, idx + 1);
+  return Math.round(Math.min(1.5, 1 + 0.1 * cleared) * 100) / 100;
+}
+export const expeditionBonus = expeditionXpMultiplier;
+
+// Validate carried progress between stages: shield fraction and upgrade card counts.
+export function sanitizeExpeditionCarry(carry) {
+  const src = carry && typeof carry === 'object' && !Array.isArray(carry) ? carry : {};
+  const rawPct = src.shieldPct === null || src.shieldPct === undefined || src.shieldPct === '' ? NaN : Number(src.shieldPct);
+  const shieldPct = Number.isFinite(rawPct) ? clampNum(rawPct, EXPEDITION_MIN_SHIELD_PCT, 1) : 1;
+  const upgrades = {};
+  if (src.upgrades && typeof src.upgrades === 'object' && !Array.isArray(src.upgrades)) {
+    for (const id of UPGRADE_IDS) {
+      if (!Object.hasOwn(src.upgrades, id)) continue;
+      const n = Math.floor(Number(src.upgrades[id]));
+      if (!Number.isFinite(n) || n <= 0) continue;
+      upgrades[id] = clampNum(n, 0, UPGRADES[id].max);
+    }
+  }
+  return { shieldPct, upgrades };
+}
+
+// ---------------------------------------------------------------------------
+// Mine Night: weekly community window, Saturday 19:00-21:00 UTC
+// ---------------------------------------------------------------------------
+// Tied to the weekly community mine: the window starts after the weekly seed
+// goes live on Monday 00:00 UTC and ends before the next weekly seed.
+export const MINE_NIGHT = { weekday: 6, startHourUtc: 19, durationMs: 2 * 60 * 60 * 1000 };
+const HOUR_MS = 60 * 60 * 1000;
+const WEEK_MS = 7 * DAY_MS;
+
+// start/end: the current window when active, otherwise the upcoming window.
+// nextStart/nextEnd: always the next window strictly after now.
+export function mineNightRange(now = Date.now()) {
+  const raw = Number(now);
+  const t = Number.isFinite(raw) ? raw : Date.now();
+  const d = new Date(t);
+  const dayStart = Date.UTC(d.getUTCFullYear(), d.getUTCMonth(), d.getUTCDate());
+  const delta = (MINE_NIGHT.weekday - d.getUTCDay() + 7) % 7;
+  let start = dayStart + delta * DAY_MS + MINE_NIGHT.startHourUtc * HOUR_MS;
+  const end = start + MINE_NIGHT.durationMs;
+  if (t >= end) start += WEEK_MS;
+  const active = t >= start && t < start + MINE_NIGHT.durationMs;
+  const nextStart = active ? start + WEEK_MS : start;
+  return { start, end: start + MINE_NIGHT.durationMs, active, nextStart, nextEnd: nextStart + MINE_NIGHT.durationMs };
+}
+

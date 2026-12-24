@@ -2,7 +2,9 @@
 // calling the prototype methods with small fake instances).
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
 import { Game } from '../src/game/game.js';
+import { createWorld, findCellPath } from '../src/game/level.js';
 import { REPLAY_MAX_CHARS } from '../src/shared/config.js';
 
 const proto = Game.prototype;
@@ -128,4 +130,18 @@ test('getReplayPayload keeps the roster order, appends late joiners, and thins s
   assert.equal(payload.samples[payload.samples.length - 1].t, samples[samples.length - 1].t);
   assert.ok(JSON.stringify(payload).length <= REPLAY_MAX_CHARS);
   for (let i = 1; i < payload.samples.length; i++) assert.ok(payload.samples[i].t > payload.samples[i - 1].t, 'samples stay in time order');
+});
+
+test('offline bots can pathfind because setupWorldVisuals stores the nav graph', () => {
+  const src = readFileSync(new URL('../src/game/game.js', import.meta.url), 'utf8');
+  assert.match(src, /this\.nav = world\.nav;/);
+  assert.ok(src.indexOf('this.nav = world.nav;') < src.indexOf('findCellPath(this.nav'), 'nav is stored before bots use it');
+  for (const [mode, mapId] of [['anarchy', 'arena'], ['survival', 'arena'], ['coop', 'abyss']]) {
+    const world = createWorld(42, mode, 'pilot', { mapId, rules: { botCount: 6 } });
+    assert.ok(world.nav && world.nav.cellMap && Object.keys(world.nav.edges).length > 0, `${mode} world has a nav graph`);
+    const ids = world.cells.map((c) => c.id);
+    const path = findCellPath(world.nav, ids[0], ids[ids.length - 1]);
+    assert.equal(path[0].cell, ids[0]);
+    assert.ok(path.length >= 1);
+  }
 });

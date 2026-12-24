@@ -94,15 +94,16 @@ const PALETTES = {
   reactor: { base: '#3a1720', dark: '#16060a', light: '#662633', accent: '#ff3d56', steel: '#a77d85', stripe: '#ffb347' },
 };
 
-function textureCanvas(key, draw) {
+function textureCanvas(key, draw, { linear = false } = {}) {
   const c = document.createElement('canvas');
   c.width = c.height = 256;
   const g = c.getContext('2d');
   draw(g, 256);
   const tex = new THREE.CanvasTexture(c);
   tex.wrapS = tex.wrapT = THREE.RepeatWrapping;
-  tex.colorSpace = THREE.SRGBColorSpace;
-  tex.anisotropy = 8;
+  // Colour maps are sRGB; bump/roughness data maps stay linear.
+  tex.colorSpace = linear ? THREE.NoColorSpace : THREE.SRGBColorSpace;
+  if (!linear) tex.anisotropy = 8;
   tex.userData.shared = true; // used by cached, shared room materials
   return tex;
 }
@@ -227,6 +228,87 @@ function shade(hex, amt) {
   return `rgb(${r},${g},${b})`;
 }
 
+// Greyscale bump art that matches panelArt's 2x2 plate layout. Seams sink in, plates bulge a
+// little, rivets and vents catch the light. Used as a bumpMap on the shared room materials.
+function bumpArt(g, rng, mode) {
+  const S = 256;
+  g.fillStyle = '#808080';
+  g.fillRect(0, 0, S, S);
+  // fine grain noise
+  for (let i = 0; i < 1400; i++) {
+    const v = 112 + Math.floor(rng() * 34);
+    g.fillStyle = `rgb(${v},${v},${v})`;
+    g.fillRect(rng() * S, rng() * S, 1 + rng() * 4, 1 + rng() * 3);
+  }
+  const cw = S / 2, ch = S / 2;
+  for (let r = 0; r < 2; r++) {
+    for (let c = 0; c < 2; c++) {
+      const x = c * cw, y = r * ch;
+      // plate face: slightly raised in the middle, darker toward the edges
+      const grad = g.createRadialGradient(x + cw / 2, y + ch / 2, 8, x + cw / 2, y + ch / 2, cw * 0.72);
+      grad.addColorStop(0, 'rgba(255,255,255,0.22)');
+      grad.addColorStop(0.65, 'rgba(255,255,255,0.04)');
+      grad.addColorStop(1, 'rgba(0,0,0,0.28)');
+      g.fillStyle = grad;
+      g.fillRect(x + 5, y + 5, cw - 10, ch - 10);
+      // bevel: top/left catch light, bottom/right sit in shadow
+      g.strokeStyle = 'rgba(255,255,255,0.55)'; g.lineWidth = 2;
+      g.beginPath(); g.moveTo(x + 5, y + ch - 6); g.lineTo(x + 5, y + 5); g.lineTo(x + cw - 6, y + 5); g.stroke();
+      g.strokeStyle = 'rgba(0,0,0,0.6)'; g.lineWidth = 2;
+      g.beginPath(); g.moveTo(x + cw - 5, y + 5); g.lineTo(x + cw - 5, y + ch - 5); g.lineTo(x + 5, y + ch - 5); g.stroke();
+      // rivets: dark dimples with a bright lip
+      for (const [rx, ry] of [[12, 12], [cw - 14, 12], [12, ch - 14], [cw - 14, ch - 14]]) {
+        g.fillStyle = 'rgba(0,0,0,0.65)'; g.beginPath(); g.arc(x + rx, y + ry, 3, 0, TAU); g.fill();
+        g.fillStyle = 'rgba(255,255,255,0.55)'; g.beginPath(); g.arc(x + rx - 1, y + ry - 1, 1.3, 0, TAU); g.fill();
+      }
+      if (mode === 'wall' && rng() < 0.55) {
+        // recessed vent grille or hatch
+        const gx = x + 22, gy = y + 24;
+        g.fillStyle = 'rgba(0,0,0,0.5)'; g.fillRect(gx, gy, 76, 40);
+        g.strokeStyle = 'rgba(255,255,255,0.4)'; g.lineWidth = 2; g.strokeRect(gx - 1, gy - 1, 78, 42);
+      } else if (mode === 'floor') {
+        // tread plate squares
+        g.strokeStyle = 'rgba(0,0,0,0.42)'; g.lineWidth = 2;
+        for (let i = 0; i < 4; i++) for (let j = 0; j < 4; j++) g.strokeRect(x + 12 + i * 28, y + 12 + j * 28, 19, 19);
+      }
+    }
+  }
+  // deep seams between plates
+  g.strokeStyle = 'rgba(0,0,0,0.85)'; g.lineWidth = 7;
+  g.beginPath(); g.moveTo(0, ch); g.lineTo(S, ch); g.moveTo(cw, 0); g.lineTo(cw, S); g.stroke();
+  g.strokeStyle = 'rgba(255,255,255,0.35)'; g.lineWidth = 1.5;
+  g.beginPath(); g.moveTo(0, ch + 5); g.lineTo(S, ch + 5); g.moveTo(cw + 5, 0); g.lineTo(cw + 5, S); g.stroke();
+}
+
+// Shared plating relief for ship hulls (reused by every ship).
+function hullBumpTexture() {
+  const key = 'ship:hullBump';
+  if (texCache.has(key)) return texCache.get(key);
+  const c = document.createElement('canvas');
+  c.width = c.height = 128;
+  const g = c.getContext('2d');
+  const rng = makeRng(0x51f7);
+  g.fillStyle = '#808080'; g.fillRect(0, 0, 128, 128);
+  for (let i = 0; i < 500; i++) {
+    const v = 114 + Math.floor(rng() * 30);
+    g.fillStyle = `rgb(${v},${v},${v})`; g.fillRect(rng() * 128, rng() * 128, 1 + rng() * 3, 1 + rng() * 2);
+  }
+  g.strokeStyle = 'rgba(0,0,0,0.72)'; g.lineWidth = 2;
+  g.beginPath(); g.moveTo(0, 44); g.lineTo(128, 44); g.moveTo(0, 92); g.lineTo(128, 92); g.moveTo(64, 0); g.lineTo(64, 128); g.stroke();
+  g.strokeStyle = 'rgba(255,255,255,0.45)'; g.lineWidth = 1;
+  g.beginPath(); g.moveTo(0, 46); g.lineTo(128, 46); g.moveTo(0, 94); g.lineTo(128, 94); g.moveTo(66, 0); g.lineTo(66, 128); g.stroke();
+  g.fillStyle = 'rgba(0,0,0,0.55)';
+  for (let x = 8; x < 128; x += 16) { g.beginPath(); g.arc(x, 40, 1.4, 0, TAU); g.fill(); g.beginPath(); g.arc(x, 88, 1.4, 0, TAU); g.fill(); }
+  for (let i = 0; i < 4; i++) { g.fillStyle = 'rgba(0,0,0,0.45)'; g.fillRect(10, 54 + i * 6, 30, 2); }
+  const tex = new THREE.CanvasTexture(c);
+  tex.wrapS = tex.wrapT = THREE.RepeatWrapping;
+  tex.colorSpace = THREE.NoColorSpace;
+  tex.repeat.set(2, 2);
+  tex.userData.shared = true;
+  texCache.set(key, tex);
+  return tex;
+}
+
 export function kindMaterials(kind) {
   if (matCache.has(kind)) return matCache.get(kind);
   const pal = PALETTES[kind] || PALETTES.start;
@@ -234,8 +316,12 @@ export function kindMaterials(kind) {
   const wallTex = textureCanvas(`${kind}:wall`, (g) => panelArt(g, pal, makeRng(seed + 11), 'wall'));
   const floorTex = textureCanvas(`${kind}:floor`, (g) => panelArt(g, pal, makeRng(seed + 23), 'floor'));
   const ceilTex = textureCanvas(`${kind}:ceil`, (g) => panelArt(g, pal, makeRng(seed + 37), 'ceil'));
+  // Matching linear bump maps give the plates, seams and rivets real light relief.
+  const wallBump = textureCanvas(`${kind}:wallBump`, (g) => bumpArt(g, makeRng(seed + 51), 'wall'), { linear: true });
+  const floorBump = textureCanvas(`${kind}:floorBump`, (g) => bumpArt(g, makeRng(seed + 67), 'floor'), { linear: true });
+  const ceilBump = textureCanvas(`${kind}:ceilBump`, (g) => bumpArt(g, makeRng(seed + 83), 'ceil'), { linear: true });
   const tile = kind === 'tunnel' ? 6.5 : 7.5;
-  for (const t of [wallTex, floorTex, ceilTex]) t.repeat.set(1 / tile, 1 / tile);
+  for (const t of [wallTex, floorTex, ceilTex, wallBump, floorBump, ceilBump]) t.repeat.set(1 / tile, 1 / tile);
   const std = (map, extra = {}) => {
     const m = new THREE.MeshStandardMaterial({
       map, roughness: 0.74, metalness: 0.38, side: THREE.DoubleSide,
@@ -246,9 +332,9 @@ export function kindMaterials(kind) {
   };
   const set = {
     pal, accentColor: new THREE.Color(pal.accent),
-    wall: std(wallTex),
-    floor: std(floorTex, { roughness: 0.82, metalness: 0.3, color: 0xd7dde2 }),
-    ceil: std(ceilTex, { roughness: 0.8, metalness: 0.25, color: 0xc2c9d2 }),
+    wall: std(wallTex, { bumpMap: wallBump, bumpScale: 0.85 }),
+    floor: std(floorTex, { roughness: 0.82, metalness: 0.3, color: 0xd7dde2, bumpMap: floorBump, bumpScale: 1.0 }),
+    ceil: std(ceilTex, { roughness: 0.8, metalness: 0.25, color: 0xc2c9d2, bumpMap: ceilBump, bumpScale: 0.7 }),
   };
   matCache.set(kind, set);
   return set;
@@ -616,6 +702,11 @@ export function createShip(colorCss = '#42f5e6', opts = {}) {
   const dark = customDark
     ? Object.assign(new THREE.MeshStandardMaterial({ color: new THREE.Color(opts.dark), roughness: 0.55, metalness: 0.7 }), { userData: { shared: false } })
     : sharedMat(0x111820, { roughness: 0.55, metalness: 0.7 });
+  // Plating relief on the hull so ships catch highlights instead of looking flat.
+  const hullBump = hullBumpTexture();
+  for (const m of [hull, dark]) {
+    if (!m.bumpMap) { m.bumpMap = hullBump; m.bumpScale = 0.32; m.needsUpdate = true; }
+  }
   const trailCss = hex6(opts.trail) ? opts.trail : colorCss;
   const trailCol = new THREE.Color(trailCss);
   const accentCol = new THREE.Color(colorCss);

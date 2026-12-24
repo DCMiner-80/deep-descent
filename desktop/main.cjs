@@ -1,11 +1,17 @@
 // Electron desktop shell for Deep Descent.
-// Loads the live game (online rooms, sign-in and updates come from the site) in its own window.
+// Loads the live game when the internet is available. If the site cannot be reached,
+// it falls back to the bundled web build in desktop/web so solo/offline play still works.
 'use strict';
 
+const path = require('node:path');
+const { existsSync } = require('node:fs');
 const { app, BrowserWindow, Menu, session, shell } = require('electron');
+const { shouldUseOffline, offlineEntry, isBundledFileUrl } = require('./offline.cjs');
 
 const APP_URL = process.env.DD_URL || 'https://deep-descent-x0e4wn.freebuff.site';
 const APP_ORIGIN = new URL(APP_URL).origin;
+const WEB_DIR = path.join(__dirname, 'web');
+const OFFLINE = offlineEntry(WEB_DIR);
 const ALLOWED_PERMISSIONS = new Set(['pointerLock', 'fullscreen', 'automatic-fullscreen', 'notifications', 'clipboard-sanitized-write']);
 
 let win = null;
@@ -19,8 +25,27 @@ function isAuthHost(hostname) {
   return h === 'freebuff.com' || h.endsWith('.freebuff.com');
 }
 
-function originOfWebContents(wc) {
-  try { return wc && typeof wc.getURL === 'function' ? new URL(wc.getURL()).origin : ''; } catch { return ''; }
+function hasOfflineBundle() {
+  return existsSync(OFFLINE.file);
+}
+
+function isOfflineUrl(value) {
+  return isBundledFileUrl(value, WEB_DIR);
+}
+
+function isErrorPageUrl(value) {
+  return typeof value === 'string' && value.startsWith('data:text/html;charset=utf-8,');
+}
+
+function currentPageUrl(wc) {
+  try { return wc && typeof wc.getURL === 'function' ? wc.getURL() : ''; } catch { return ''; }
+}
+
+// An empty, "null" or "file://" origin means the requesting page is a local file; then the current page decides.
+function originAllowed(origin, pageUrl) {
+  const o = String(origin || '');
+  if (o && o !== 'null' && o !== 'file://') return isAppOrigin(o) || isOfflineUrl(o);
+  return isOfflineUrl(pageUrl) || isAppOrigin(pageUrl);
 }
 
 function escapeHtml(value) {
@@ -41,14 +66,13 @@ function errorPage() {
 
 function configurePermissions() {
   const ses = session.defaultSession;
-  // Only the game origin gets these permissions; sign-in redirects and any other page get none.
+  // Only the game origin and the bundled offline page get these permissions; sign-in redirects and any other page get none.
   ses.setPermissionRequestHandler((wc, permission, callback, details) => {
-    const origin = (details && details.requestingOrigin) || originOfWebContents(wc);
-    callback(ALLOWED_PERMISSIONS.has(permission) && isAppOrigin(origin));
+    const origin = (details && details.requestingOrigin) || '';
+    callback(ALLOWED_PERMISSIONS.has(permission) && originAllowed(origin, currentPageUrl(wc)));
   });
   ses.setPermissionCheckHandler((wc, permission, requestingOrigin) => {
-    const origin = requestingOrigin || originOfWebContents(wc);
-    return ALLOWED_PERMISSIONS.has(permission) && isAppOrigin(origin);
+    return ALLOWED_PERMISSIONS.has(permission) && originAllowed(requestingOrigin, currentPageUrl(wc));
   });
 }
 
@@ -74,12 +98,13 @@ function createWindow() {
     return { action: 'deny' };
   });
 
-  // Top-level navigation: keep the app origin and the sign-in redirect host; send other links to the browser.
-  // Server redirects (will-redirect) are not blocked, so the OIDC sign-in chain works.
+  // Top-level navigation: keep the app origin, the bundled offline page and the sign-in redirect host;
+  // send other links to the browser. Server redirects (will-redirect) are not blocked, so the OIDC chain works.
   win.webContents.on('will-navigate', (event, url) => {
     let target;
     try { target = new URL(url); } catch { event.preventDefault(); return; }
     if (target.origin === APP_ORIGIN) return;
+    if (isOfflineUrl(url)) return;
     if (target.protocol === 'https:' && isAuthHost(target.hostname)) return;
     event.preventDefault();
     if (target.protocol === 'https:' || target.protocol === 'http:') shell.openExternal(url).catch(() => {});
@@ -92,14 +117,23 @@ function createWindow() {
     try { target = new URL(url); } catch { target = null; }
     if (!target) return;
     if (target.origin === APP_ORIGIN) return;
+    if (isOfflineUrl(url)) return;
     if (target.protocol === 'https:' && isAuthHost(target.hostname)) return;
     if (target.protocol === 'data:') return; // offline retry page
     win.loadURL(APP_URL).catch(() => {});
   });
 
-  // Show a small retry page when the site cannot be reached (ignore aborted loads, error -3).
-  win.webContents.on('did-fail-load', (_event, errorCode, _desc, _url, isMainFrame) => {
+  // When the live site cannot be reached (ignore aborted loads, error -3), play from the bundled copy.
+  // If the bundled copy is missing or also fails, show the small retry page and never loop.
+  win.webContents.on('did-fail-load', (_event, errorCode, _desc, failedUrl, isMainFrame) => {
     if (!isMainFrame || errorCode === -3 || !win || win.isDestroyed()) return;
+    const pageUrl = currentPageUrl(win.webContents);
+    const triedOffline = isOfflineUrl(failedUrl || '') || isOfflineUrl(pageUrl);
+    if (!triedOffline && hasOfflineBundle()) {
+      win.loadURL(OFFLINE.url).catch(() => {});
+      return;
+    }
+    if (isErrorPageUrl(pageUrl)) return;
     win.loadURL(errorPage()).catch(() => {});
   });
 
@@ -114,7 +148,13 @@ function createWindow() {
   }
 
   win.on('closed', () => { win = null; });
-  win.loadURL(APP_URL).catch(() => {});
+
+  if (shouldUseOffline()) {
+    if (hasOfflineBundle()) win.loadURL(OFFLINE.url).catch(() => {});
+    else win.loadURL(errorPage()).catch(() => {});
+  } else {
+    win.loadURL(APP_URL).catch(() => {});
+  }
 }
 
 if (!app.requestSingleInstanceLock()) {

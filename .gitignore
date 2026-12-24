@@ -1,5 +1,8 @@
 node_modules/
 dist/
+desktop/web/
+desktop/node_modules/
+desktop/release/
 .wrangler/
 tmp-shots/
 .dev.vars

@@ -12,7 +12,7 @@ import {
   seasonKey, seasonRange, seasonLabel, isSeasonKey, recentSeasonKeys, pickOpenRoom,
   weeklyConfig, weeklyLabel, cleanSeedTitle, cleanSeed, normalizeSeedRules, seedConfig,
   validateReplayShape, checkReplayAgainstResult, PARTY_CODE_RE, SHARE_CODE_RE,
-  UNVERIFIED_RUN_XP_CAP, plausibilityCaps,
+  UNVERIFIED_RUN_XP_CAP, plausibilityCaps, expeditionXpMultiplier,
 } from './shared/features.js';
 
 const CODE_ALPHABET = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
@@ -21,6 +21,12 @@ const ROOM_STALE_MS = 6 * 60 * 60 * 1000;
 const HOST_STALE_MS = 80 * 1000;
 const ROOM_KEEP_MS = 3 * 60 * 60 * 1000;
 const ONLINE_MS = 75 * 1000;
+// Pilots active in a room, in the queue or with a recent user row are counted as online.
+const ONLINE_PILOT_MS = 10 * 60 * 1000;
+// Quick-play opens a solo mine after this wait when no other pilot is waiting.
+const QUEUE_SOLO_MS = 25000;
+// A solo quick-play room launches with 3 wingman drones in the free slots.
+const QUEUE_SOLO_WINGMEN = 3;
 const MAP_IDS = new Set(['abyss', 'arena', 'circuit', 'trench', 'spire']);
 
 // PvE modes (Mine Run and Survival) share wingman bots, crew scaling and complete/failed outcomes.
@@ -151,7 +157,15 @@ function offlineImportXp(runs) {
       // Survival clears do not need an escape flag; Mine Run needs a complete run with an escape.
       const escaped = mode === 'coop' && outcome === 'complete' && importFlag(raw.escaped);
       const won = mode === 'survival' ? outcome === 'complete' : escaped;
-      total += runXp({ mode, difficulty, outcome, score, kills, escaped, won, duration });
+      let gain = runXp({ mode, difficulty, outcome, score, kills, escaped, won, duration });
+      // Offline Expedition runs carry a cleared-mine count; mirror the client's bonus multiplier.
+      const exp = mode === 'coop' && raw.expedition && typeof raw.expedition === 'object' && !Array.isArray(raw.expedition) ? raw.expedition : null;
+      const expLen = exp ? Number(exp.length) : 0;
+      const expCleared = exp ? Math.floor(Number(exp.cleared)) : 0;
+      if (exp && (expLen === 3 || expLen === 5) && Number.isFinite(expCleared) && expCleared >= 0 && expCleared <= expLen && expCleared > 0) {
+        gain = Math.round(gain * expeditionXpMultiplier(expCleared - 1, expLen));
+      }
+      total += gain;
     } else {
       total += runXp({ mode, difficulty, outcome, score, kills, escaped: false, won: importFlag(raw.won), duration });
     }
@@ -633,6 +647,9 @@ const SCHEMA = [
   'CREATE INDEX IF NOT EXISTS idx_members_room ON room_members(room_code)',
   'CREATE INDEX IF NOT EXISTS idx_runs_room_match ON runs(room_code, match_id)',
   'CREATE INDEX IF NOT EXISTS idx_rooms_updated ON rooms(updated_at)',
+  'CREATE INDEX IF NOT EXISTS idx_users_last_seen ON users(last_seen)',
+  'CREATE INDEX IF NOT EXISTS idx_members_last_seen ON room_members(last_seen)',
+  'CREATE INDEX IF NOT EXISTS idx_queue_seen ON match_queue(seen_at)',
   'CREATE TABLE IF NOT EXISTS rate_events (user_sub TEXT NOT NULL, kind TEXT NOT NULL, created_at INTEGER NOT NULL)',
   'CREATE INDEX IF NOT EXISTS idx_rate_events_user ON rate_events(user_sub, kind, created_at)',
   'CREATE INDEX IF NOT EXISTS idx_friendships_req ON friendships(requester_sub, status)',
@@ -1179,6 +1196,21 @@ async function listRooms(env, user) {
   }));
 }
 
+// Count distinct pilots active in the last 10 minutes: in a room, waiting in the queue, or with a recent user row.
+async function onlinePilotCount(env, user, now) {
+  const row = await env.DB.prepare(
+    `SELECT COUNT(*) AS c FROM (
+       SELECT user_sub FROM room_members WHERE last_seen > ?
+       UNION
+       SELECT user_sub FROM match_queue WHERE seen_at > ?
+       UNION
+       SELECT sub AS user_sub FROM users WHERE last_seen > ?
+     )`,
+  ).bind(now - ONLINE_PILOT_MS, now - 60000, now - ONLINE_PILOT_MS).first();
+  const count = Math.max(0, Math.floor(Number(row?.c) || 0));
+  return Math.max(1, count || (user?.sub ? 1 : 0));
+}
+
 async function hostAuthorized(env, code, room, user, now) {
   if (room.host_sub === user.sub) return true;
   const hostRow = await env.DB.prepare('SELECT last_seen FROM room_members WHERE room_code = ? AND user_sub = ?').bind(code, room.host_sub).first();
@@ -1442,7 +1474,7 @@ async function queuePartner(env, sub, now) {
   ).bind(sub, now - 60000, sub, sub).first();
   return row || null;
 }
-async function createPublicRoom(env, hostSub, hostCallsign, guests, now) {
+async function createPublicRoom(env, hostSub, hostCallsign, guests, now, opts = {}) {
   let code = '';
   for (let i = 0; i < 12; i++) {
     const c = makeCode();
@@ -1454,12 +1486,17 @@ async function createPublicRoom(env, hostSub, hostCallsign, guests, now) {
   const seed = makeSeed();
   const taken = new Set();
   const hostName = uniqueCallsign(hostCallsign, taken);
+  // Solo quick-play: keep three slots open and fill them with wingmen when the host launches.
+  const solo = !!opts.solo;
+  const maxPlayers = solo ? Math.min(MAX_PLAYERS, 1 + Math.max(0, Math.min(MAX_WINGMEN, QUEUE_SOLO_WINGMEN))) : MAX_PLAYERS;
+  const botCount = solo ? cleanCoopBots(QUEUE_SOLO_WINGMEN) : 0;
+  const fillBots = solo ? 1 : 0;
   const stmts = [
     env.DB.prepare('DELETE FROM match_replays WHERE room_code = ?').bind(code),
     env.DB.prepare('DELETE FROM result_confirmations WHERE room_code = ?').bind(code),
     env.DB.prepare(
       'INSERT INTO rooms (code, name, mode, difficulty, max_players, host_sub, status, seed, match_id, map, is_private, kill_limit, round_minutes, bot_count, fill_bots, relays, auto_start, auto_rematch, objective, boss, hazards, modifier, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
-    ).bind(code, name, 'coop', 'pilot', MAX_PLAYERS, hostSub, 'lobby', seed, 0, 'abyss', 0, KILL_LIMIT, DEFAULT_ROUND_MINUTES, 0, 0, 1, 0, 0, 'core', 1, 1, 'none', now, now),
+    ).bind(code, name, 'coop', 'pilot', maxPlayers, hostSub, 'lobby', seed, 0, 'abyss', 0, KILL_LIMIT, DEFAULT_ROUND_MINUTES, botCount, fillBots, 1, 0, 0, 'core', 1, 1, 'none', now, now),
     env.DB.prepare('INSERT INTO room_members (room_code, user_sub, callsign, joined_at, last_seen, team, ready) VALUES (?, ?, ?, ?, ?, 0, 0)')
       .bind(code, hostSub, hostName, now, now),
   ];
@@ -2322,7 +2359,7 @@ async function handleApi(request, env, user, ctx = null) {
         .bind(user.sub, partner.user_sub, now - 60000, user.sub).run();
       if (claim?.meta?.changes) claimed = partner;
     }
-    if ((claimed || !partner) && (claimed || now - joinedAt >= 35000)) {
+    if ((claimed || !partner) && (claimed || now - joinedAt >= QUEUE_SOLO_MS)) {
       let hostSub = user.sub, hostName = callsign, guests = [];
       const subs = [user.sub];
       if (claimed) {
@@ -2336,12 +2373,14 @@ async function handleApi(request, env, user, ctx = null) {
         await leaveOtherRooms(env, claimed.user_sub, '____');
       }
       await leaveOtherRooms(env, user.sub, '____');
-      const code = await createPublicRoom(env, hostSub, hostName, guests, now);
+      // No partner after the wait: open a solo-ready room that fills with wingmen on launch.
+      const solo = !claimed;
+      const code = await createPublicRoom(env, hostSub, hostName, guests, now, solo ? { solo: true } : {});
       if (!code) return fail('room_exists', 503);
       await env.DB.prepare(`DELETE FROM match_queue WHERE user_sub IN (${subs.map(() => '?').join(',')})`).bind(...subs).run();
       await bumpMetric(env, 'rooms_created', now);
       await safePublish(env, `room:${code}`, 'room', { type: 'member' });
-      return json({ room: await roomView(env, code, user), opened: true, matched: !!claimed });
+      return json({ room: await roomView(env, code, user), opened: true, matched: !!claimed, ...(solo ? { solo: true } : {}) });
     }
     const countRow = await env.DB.prepare('SELECT COUNT(*) AS c FROM match_queue WHERE seen_at > ?').bind(now - 60000).first();
     return json({ waiting: true, since: joinedAt, count: Math.max(1, Number(countRow?.c) || 1) });
@@ -2893,8 +2932,8 @@ async function handleApi(request, env, user, ctx = null) {
 
   if (path === '/api/rooms' && method === 'GET') {
     await ensureSchema(env);
-    const rooms = await listRooms(env, user);
-    return json({ rooms });
+    const [rooms, online] = await Promise.all([listRooms(env, user), onlinePilotCount(env, user, now)]);
+    return json({ rooms, online });
   }
 
   if (path === '/api/rooms' && method === 'POST') {

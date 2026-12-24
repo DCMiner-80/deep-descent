@@ -414,7 +414,7 @@ test('POST /api/queue/join is rate limited and refuses suspended accounts', asyn
   assert.equal(evil.status, 403);
 });
 
-test('GET /api/queue reports waiting, hands back a room, and opens one alone after 35 seconds', async () => {
+test('GET /api/queue reports waiting, hands back a room, and opens one alone after 25 seconds', async () => {
   // Not queued and not in a room.
   const idle = makeEnv();
   const r0 = await worker.fetch(req('/api/queue', { user: 'alice' }), idle.env);
@@ -454,11 +454,12 @@ test('GET /api/queue reports waiting, hands back a room, and opens one alone aft
   assert.equal(cap.state.room.host_sub, 'dev:alice');
   assert.equal(cap.state.room.name, "alice's Run");
   assert.equal(a.room.code, cap.state.room.code);
-  assert.equal(a.room.crew, 1);
+  assert.equal(a.solo, true, 'a lone pilot gets the solo quick-play room');
+  assert.equal(a.room.crew, 4, '1 pilot + 3 wingmen in the lobby');
   assert.deepEqual(runCalls(auto.calls, /DELETE FROM match_queue WHERE user_sub IN \(\?\)/i)[0].args, ['dev:alice']);
   assert.ok(runCalls(auto.calls, /INSERT INTO metrics/i).some((c) => c.args[0] === 'rooms_created'));
 
-  // Partner arrived in the meantime: match both even before 35 s.
+  // Partner arrived in the meantime: match both even before 25 s.
   const cap2 = captureRoomWrites();
   const paired = makeEnv({
     first: [

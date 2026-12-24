@@ -25,6 +25,7 @@ import { Effects } from './effects.js';
 import { t } from '../client/i18n.js';
 import { HostSim } from './host.js';
 import { GameAudio } from './audio.js';
+import { normalizeUpgrades, carriedShield, shieldFraction } from './carry.js';
 import { drawRadar, drawMap, drawThreats } from './hud.js';
 import {
   SHIP_CLASSES, LOADOUTS, COSMETICS, cosmeticById, resolveSelection, cleanChat, normalizeKeybinds,
@@ -42,6 +43,7 @@ const AUTO_PERF_WARMUP_MS = 1200;
 const AUTO_PERF_MIN_FPS = 28;
 const AUTO_PERF_SEVERE_FPS = 22;
 const AUTO_PERF_FLOOR = 0.5;
+const SHADOW_LIGHT_INTENSITY = 130;
 const HERO_SEED = 0x5eed11;
 const _v1 = new THREE.Vector3();
 const _v2 = new THREE.Vector3();
@@ -281,6 +283,9 @@ export class Game {
       this.renderer.outputColorSpace = THREE.SRGBColorSpace;
       this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
       this.renderer.toneMappingExposure = 1.15;
+      // Shadows are optional: applyGraphics() turns them on only for the Quality preset.
+      this.renderer.shadowMap.enabled = false;
+      this.renderer.shadowMap.type = THREE.PCFShadowMap;
 
       this.scene = new THREE.Scene();
       this.scene.background = new THREE.Color(0x050a12);
@@ -309,6 +314,19 @@ export class Game {
       this.scene.add(this.reactorLight);
       this.flareLights = [new THREE.PointLight(0xffc46a, 0, 50, 1.6), new THREE.PointLight(0xffc46a, 0, 50, 1.6)];
       for (const l of this.flareLights) this.scene.add(l);
+      // One cheap spot light above the camera casts ship and robot shadows on the mine walls.
+      // It stays off (and costs nothing) unless the Quality preset enables shadows in applyGraphics().
+      this.shadowsOn = false;
+      this.shadowLight = new THREE.SpotLight(0xcfe9ff, 0, 62, 0.72, 0.65, 1.4);
+      this.shadowLight.castShadow = false;
+      this.shadowLight.visible = false;
+      this.shadowLight.shadow.mapSize.set(1024, 1024);
+      this.shadowLight.shadow.camera.near = 1.5;
+      this.shadowLight.shadow.camera.far = 72;
+      this.shadowLight.shadow.bias = -0.0008;
+      this.shadowLight.shadow.normalBias = 0.06;
+      this.scene.add(this.shadowLight);
+      this.scene.add(this.shadowLight.target);
 
       this.dust = createDustField(650);
       this.scene.add(this.dust);
@@ -316,6 +334,7 @@ export class Game {
       this.heroShip = createShip('#42f5e6');
       this.heroShip.scale.setScalar(1.25);
       this.heroShip.visible = false;
+      this.heroShip.traverse((o) => { if (o.isMesh) o.castShadow = true; });
       this.scene.add(this.heroShip);
       this.accents = [];
       this.hasWebGL = true;
@@ -360,6 +379,7 @@ export class Game {
   // Graphics options: render scale, bloom toggle and effects density.
   applyGraphics() {
     if (!this.renderer) return;
+    const s = this.settings || {};
     const auto = this.autoPerf || {};
     const scale = this.effectiveRenderScale();
     const pr = Math.max(0.5, Math.min(window.devicePixelRatio || 1, 1.5) * scale);
@@ -368,6 +388,56 @@ export class Game {
     if (this.bloomPass) this.bloomPass.enabled = this.settings.bloom !== false && !auto.bloomOff;
     const lowFx = this.settings.effectsQuality === 'low' || !!auto.effectsLow;
     this.effects?.setQuality?.(lowFx ? 0.4 : 1);
+    // Real-time shadows only on the Quality preset. Low effects quality, Performance mode and any
+    // auto-performance step-down keep them off, so weaker machines never pay for the extra pass.
+    const shadowsOn = s.effectsQuality === 'high' && !lowFx && !(Number(auto.factor) < 0.999);
+    this.applyShadows(shadowsOn);
+  }
+
+  // Turn the shadow-casting light and shadow map on or off without rebuilding lights.
+  applyShadows(on) {
+    const want = !!on && !!this.renderer && !!this.shadowLight;
+    if (this.shadowsOn === want) return;
+    this.shadowsOn = want;
+    if (this.renderer?.shadowMap) {
+      this.renderer.shadowMap.enabled = want;
+      this.renderer.shadowMap.needsUpdate = true;
+    }
+    const sl = this.shadowLight;
+    if (!sl) return;
+    sl.castShadow = want;
+    sl.visible = want;
+    sl.intensity = want ? SHADOW_LIGHT_INTENSITY : 0;
+    if (!want && sl.shadow) {
+      // Free the shadow map while shadows are off; the renderer builds a new one when they return.
+      try {
+        if (sl.shadow.map && sl.shadow.map.dispose) sl.shadow.map.dispose();
+        sl.shadow.map = null;
+        if (typeof sl.shadow.dispose === 'function') sl.shadow.dispose();
+      } catch { /* shadow cleanup is optional */ }
+    }
+  }
+
+  // Keep the shadow spot just above and behind the camera, aimed where the pilot is looking.
+  updateShadowLight() {
+    const sl = this.shadowLight;
+    if (!sl || !this.shadowsOn || !this.camera) return;
+    this.camera.getWorldDirection(_v1);
+    const o = this.camera.position;
+    sl.position.set(o.x - _v1.x * 0.6, o.y + 5.0, o.z - _v1.z * 0.6);
+    sl.target.position.set(o.x + _v1.x * 34, o.y + _v1.y * 34 - 1.6, o.z + _v1.z * 34);
+    sl.target.updateMatrixWorld();
+  }
+
+  // Point the 3D audio listener along the camera so world sounds pan and fade with distance.
+  updateAudioListener() {
+    if (!this.audio || !this.camera) return;
+    this.camera.getWorldDirection(_v1);
+    _v2.set(0, 1, 0).applyQuaternion(this.camera.quaternion);
+    this.audio.setListener(
+      this.camera.position.x, this.camera.position.y, this.camera.position.z,
+      _v1.x, _v1.y, _v1.z, _v2.x, _v2.y, _v2.z,
+    );
   }
 
   // Auto performance: step quality down when a live match runs slow. Saved settings never change.
@@ -618,6 +688,7 @@ export class Game {
     this.world = world;
     this.cells = world.cells;
     this.cellMap = Object.fromEntries(world.cells.map((c) => [c.id, c]));
+    this.nav = world.nav;
     this.playerBoxes = makeCollisionBoxes(world.cells, PLAYER_RADIUS);
     this.shotBoxes = makeCollisionBoxes(world.cells, 0.12);
     this.botBoxes = makeCollisionBoxes(world.cells, 1.9);
@@ -627,6 +698,8 @@ export class Game {
     this.scene.add(this.worldRoot);
 
     this.mine = buildMine(world);
+    // Mine walls, floors and ceilings receive the shadows cast by ships and robots.
+    this.mine.traverse((o) => { if (o.isMesh) o.receiveShadow = true; });
     this.worldRoot.add(this.mine);
     this.reactor = createReactor(world);
     this.worldRoot.add(this.reactor);
@@ -713,6 +786,7 @@ export class Game {
         group.visible = false;
         this.worldRoot.add(group);
         if (def.ally) group.scale.setScalar(0.82);
+        group.traverse((o) => { if (o.isMesh) o.castShadow = true; });
         this.botRender[def.id] = {
           id: def.id, kind: def.kind, cell: def.cell, group, bar: group.userData.bar,
           pos: new THREE.Vector3(...def.home), quat: new THREE.Quaternion(), flash: 0,
@@ -889,6 +963,7 @@ export class Game {
         l.intensity = 210 * clamp(fl.life / 1.4, 0, 1) * (0.85 + 0.15 * Math.sin(this.time * 22 + i));
       } else l.intensity = 0;
     }
+    this.updateShadowLight();
   }
 
   frame(now) {
@@ -901,6 +976,7 @@ export class Game {
       this.updateWorldAmbient(dt);
       this.updateLights(dt);
       this.effects.update(dt, this.camera);
+      this.updateAudioListener();
       this.composer.render();
       return;
     }
@@ -909,6 +985,7 @@ export class Game {
     this.updateWorldAmbient(dt);
     this.updateLights(dt);
     this.effects.update(dt, this.camera);
+    this.updateAudioListener();
     this.composer.render();
   }
 
@@ -1621,6 +1698,7 @@ export class Game {
     const cls = SHIP_CLASSES[idn.shipClass] || SHIP_CLASSES.vanguard;
     const ship = createShip(color, { hull: skin.hull, dark: skin.dark, trail: trail.color, scale: cls.scale });
     pl.shipColor = this.shipKeyFor(pl);
+    ship.traverse((o) => { if (o.isMesh) o.castShadow = true; });
     const parent = this.worldRoot || this.scene;
     parent.add(ship);
     ship.position.copy(pl.pos); ship.quaternion.copy(pl.quat);
@@ -1863,7 +1941,7 @@ export class Game {
         this.recordReplayEvent('objective', { by: this.replayNameOf(pid) });
         const bp = this.world?.blackbox?.pos || [0, 0, 0];
         this.spawnSparkBurst(bp, '#ffd24a', 18, 6);
-        this.audio.pickup();
+        this.audio.pickup(bp);
         if (pid === this.pid) {
           this.addToast('BLACK BOX RECOVERED — REACTOR UNSEALED', 'good');
           this.addFeed('BLACK BOX SECURED — REACTOR CORE EXPOSED', 'good');
@@ -1902,7 +1980,7 @@ export class Game {
         if (this.hostSim) this.hostSim.bossDefeated = true;
         const p = this.world?.reactorPos || [0, 0, 0];
         this.effects.explosion(p, 3.0, 0xff2f8f, this.camera);
-        this.audio.explosion(2.4, this.me ? this.me.p.distanceTo(_v1.set(p[0], p[1], p[2])) : 60);
+        this.audio.explosion(2.4, this.me ? this.me.p.distanceTo(_v1.set(p[0], p[1], p[2])) : 60, p);
         this.showBanner('CORE WARDEN PRIME DESTROYED', byPid === this.pid ? 'BOSS KILL +1500' : `${this.nameOf(byPid)} LANDED THE KILL`, 2.8);
         break;
       }
@@ -2070,7 +2148,7 @@ export class Game {
         this.effects.explosion([bx, by, bz], 1.2, 0xffa53d, this.camera);
         this.effects.spawnBurst([bx, by, bz], 0xffc46a, 12, 10, 0.4);
         const d = this.me ? this.me.p.distanceTo(_v1.set(bx, by, bz)) : 60;
-        if (d < 70) this.audio.explosion(1.1, d);
+        if (d < 70) this.audio.explosion(1.1, d, [bx, by, bz]);
         if (this.me && this.me.alive && !this.ended && now >= this.me.invulnUntil && d <= radius) {
           this.applyLocalDamage(bdmg, null, null, now, new THREE.Vector3(bx, by, bz));
         }
@@ -2082,7 +2160,7 @@ export class Game {
         this.recordReplayEvent('objective', { by: this.replayNameOf(pid) });
         const ip = this.world?.intel?.pos || [0, 0, 0];
         this.spawnSparkBurst(ip, '#ffd24a', 18, 6);
-        this.audio.pickup();
+        this.audio.pickup(ip);
         this.ensureScore(pid).score += INTEL.score;
         if (pid === this.pid) {
           this.addToast(t('game.toast.intelRecovered', { score: INTEL.score }), 'good');
@@ -2116,7 +2194,7 @@ export class Game {
     if (byPid && byPid !== 'ally') this.ensureScore(byPid).score += score;
     const dist = this.me ? this.me.p.distanceTo(_v1.set(pos[0], pos[1], pos[2])) : 50;
     this.effects.explosion(pos, 1.9, bt.color, this.camera);
-    this.audio.explosion(1.7, dist);
+    this.audio.explosion(1.7, dist, pos);
     if (dist < 60) this.shake = Math.min(1.8, this.shake + 0.45 * (1 - dist / 60));
     if (byPid === this.pid) {
       this.addToast(t('game.toast.botDestroyed', { name: bt.name.toUpperCase(), score }), 'good');
@@ -2153,7 +2231,7 @@ export class Game {
         const p = [base[0] + dx, base[1] + dy, base[2] + dz];
         this.effects.explosion(p, delay === 0 ? 2.8 : 2.0, dx === 0 ? 0xffd36b : 0xff5a36, this.camera);
         const dist = this.me ? this.me.p.distanceTo(_v1.set(p[0], p[1], p[2])) : 100;
-        this.audio.explosion(2.4, dist);
+        this.audio.explosion(2.4, dist, p);
       }, delay);
     }
   }
@@ -2199,7 +2277,7 @@ export class Game {
     const pos = [rec.targetPos.x, rec.targetPos.y, rec.targetPos.z];
     const dist = this.me ? this.me.p.distanceTo(rec.targetPos) : 50;
     this.effects.explosion(pos, 2.2, new THREE.Color(rec.color).getHex(), this.camera);
-    this.audio.explosion(2.1, dist);
+    this.audio.explosion(2.1, dist, pos);
     if (dist < 55) this.shake = Math.min(1.6, this.shake + 0.35);
     const vs = this.ensureScore(victimPid); vs.deaths++;
     this.recordReplayEvent('death', { target: this.replayNameOf(victimPid) });
@@ -2852,7 +2930,7 @@ export class Game {
       const delay = p.power ? 45000 : 35000;
       st.active = false; st.respawnAt = now + delay;
       this.outEvents.push(['pickup', p.id, this.pid]);
-      this.audio.pickup();
+      this.audio.pickup(p.pos);
       this.addToast(label, 'good');
       this.addFeed(`${this.name} grabbed ${p.power ? (POWERUP_TYPES[p.type]?.name || 'POWER-UP') : 'a supply pod'}`, 'info');
       this.spawnSparkBurst([p.pos[0], p.pos[1], p.pos[2]], color, 14, 5);
@@ -2966,7 +3044,7 @@ export class Game {
     this.effects.explosion(pArr, 1.0, spec.color, this.camera);
     this.effects.spawnBurst(pArr, spec.color, 14, 12, 0.4);
     const d = this.me ? this.me.p.distanceTo(pos) : 25;
-    if (d < 70) this.audio.explosion(0.9, d * 1.8);
+    if (d < 70) this.audio.explosion(0.9, d * 1.8, pArr);
     let first = true;
     if (this.isPve() && this.hostSim) {
       for (const h of this.botRender) {
@@ -3143,7 +3221,7 @@ export class Game {
       if (heavy) {
         this.effects.explosion(pArr, isSecondaryWeapon(s.w) ? 0.8 : 0.5, spec.color, this.camera);
         const d = this.me ? this.me.p.distanceTo(pos) : 30;
-        if (d < 40) this.audio.explosion(0.5, d * 2);
+        if (d < 40) this.audio.explosion(0.5, d * 2, pArr);
       }
       return;
     }
@@ -3167,7 +3245,7 @@ export class Game {
       if (heavy) {
         this.effects.explosion(pArr, boomSize, spec.color, this.camera);
         const d = this.me ? this.me.p.distanceTo(pos) : 25;
-        this.audio.explosion(boomLevel, d * 1.8);
+        this.audio.explosion(boomLevel, d * 1.8, pArr);
       }
       return;
     }
@@ -3194,7 +3272,7 @@ export class Game {
       if (heavy) {
         this.effects.explosion(pArr, boomSize, spec.color, this.camera);
         const d = this.me ? this.me.p.distanceTo(pos) : 25;
-        this.audio.explosion(boomLevel, d * 1.8);
+        this.audio.explosion(boomLevel, d * 1.8, pArr);
       }
       void b;
       return;
@@ -3226,7 +3304,7 @@ export class Game {
       if (heavy) {
         this.effects.explosion(tp, boomSize, spec.color, this.camera);
         const d = this.me ? this.me.p.distanceTo(pos) : 25;
-        this.audio.explosion(boomLevel, d * 1.8);
+        this.audio.explosion(boomLevel, d * 1.8, tp);
       }
     }
   }
@@ -3312,7 +3390,7 @@ export class Game {
       const visual = this.effects.createEnemyShotVisual(style);
       this.effects.shotRoot.add(visual); visual.position.copy(pos);
       this.enemyShots.push({ pos, dir, speed: clamp(+e[7] || 50, 10, 140), dmg: clamp(+e[6] || 5, 0.5, 80), style, color: st.color, css: st.css, rad: st.rad, life: 4.4, visual });
-      if (played < 2 && this.me) { this.audio.enemyShot(pos.distanceTo(this.me.p)); played++; }
+      if (played < 2 && this.me) { this.audio.enemyShot(pos.distanceTo(this.me.p), [pos.x, pos.y, pos.z]); played++; }
       while (this.enemyShots.length > 120) { const old = this.enemyShots.shift(); this.effects.shotRoot.remove(old.visual); }
     }
   }
@@ -4064,6 +4142,27 @@ export class Game {
     this.serverSyncAcc = 0;
     const now = performance.now();
     this.resetMe(spawnPointForMatch(world, mode, 0, this.team), now);
+    // Expedition carry: apply upgrade cards from the previous mine, then set the shield as a
+    // share of the new shield cap (Hull Plating changes the cap, so compute it after upgrades).
+    const carry = opts.carry && typeof opts.carry === 'object' ? opts.carry : null;
+    let carryShown = false;
+    if (carry) {
+      const maxes = Object.fromEntries(UPGRADE_IDS.map((id) => [id, UPGRADES[id]?.max || 1]));
+      const carriedUpgrades = normalizeUpgrades(carry.upgrades, UPGRADE_IDS, maxes);
+      for (const [id, count] of Object.entries(carriedUpgrades)) this.upgrades[id] = count;
+      const carryPct = Number(carry.shieldPct);
+      this.me.shield = carriedShield(this.maxShield(), carryPct);
+      this.me.energy = SHIP_MAX_ENERGY;
+      // Ordnance Rack raises secondary ammo caps; fill the racks for the carried run.
+      this.me.ammo = SECONDARY_WEAPONS.map((w) => this.ammoCap(w));
+      this.renderUpgradeTraits();
+      carryShown = Object.keys(carriedUpgrades).length > 0 || (Number.isFinite(carryPct) && carryPct < 1);
+    }
+    // Expedition banner text: stage number and mine name replace the generic solo banner.
+    const expedition = opts.expedition && typeof opts.expedition === 'object' ? opts.expedition : null;
+    const expStage = expedition ? Math.max(1, Math.floor(Number(expedition.stage) || 1)) : 0;
+    const expTotal = expedition ? Math.max(expStage, Math.floor(Number(expedition.total) || expStage)) : 0;
+    const expTag = expedition ? `MINE ${expStage}/${expTotal}` : '';
     this.camera.fov = clamp(this.settings.fov || 78, 60, 110); this.camera.updateProjectionMatrix();
     this.dom.mapOverlay?.classList.add('hidden');
     this.setVisible('waiting-overlay', false);
@@ -4075,10 +4174,13 @@ export class Game {
     const sub = mode === 'coop' ? `${String(world.mapName || '').toUpperCase()} // OFFLINE SOLO`
       : mode === 'survival' ? `${String(world.mapName || '').toUpperCase()} // DEFEND THE REACTOR FOR ${SURVIVAL.waves} WAVES`
         : `OFFLINE VS ${pilotBots} PILOT BOT${pilotBots === 1 ? '' : 'S'}`;
-    const bannerTitle = opts.bannerTitle ? String(opts.bannerTitle) : `SOLO // ${modeLabel}`;
-    const bannerSub = opts.bannerSub ? String(opts.bannerSub) : sub;
+    const bannerTitle = opts.bannerTitle ? String(opts.bannerTitle) : expedition ? (expedition.title ? String(expedition.title) : 'EXPEDITION') : `SOLO // ${modeLabel}`;
+    const expSub = `${String(world.mapName || '').toUpperCase()} // ${expTag}`;
+    const bannerSub = opts.bannerSub ? String(opts.bannerSub) : expedition ? expSub : sub;
     this.showBanner(bannerTitle, bannerSub, 3.0);
     this.addFeed(pve ? 'OFFLINE SORTIE — PROGRESS IS SAVED ON THIS DEVICE' : `OFFLINE ${modeLabel} — FIRST TO ${world.killLimit} KILLS`, 'info');
+    if (expedition) this.addFeed(`EXPEDITION — ${expTag} — ${String(world.mapName || '').toUpperCase()}`, 'warn');
+    if (carryShown) this.addFeed('EXPEDITION CARRY — UPGRADES AND SHIELD DAMAGE CARRIED OVER', 'good');
     if (world.modifier !== 'none') this.addFeed(`MODIFIER — ${MODIFIERS[world.modifier]?.short || world.modifier.toUpperCase()}`, 'warn');
     if (wingmen > 0) this.addFeed(`${wingmen} WINGMAN DRONE${wingmen === 1 ? '' : 'S'} LAUNCHED — THEY HUNT ROBOTS FOR YOU`, 'good');
     if (mode === 'survival') this.addFeed(`SURVIVAL — KEEP ROBOTS AWAY FROM THE REACTOR FOR ${SURVIVAL.waves} WAVES · UPGRADE CARDS EVERY THIRD WAVE`, 'warn');
@@ -4087,6 +4189,18 @@ export class Game {
     if (mode === 'coop' && world.objective === 'drill') this.addFeed('GUARD THE MINING DRILL UNTIL IT CORES THE REACTOR', 'info');
     if (mode === 'coop' && world.bossEnabled) this.addFeed('CORE WARDEN PRIME GUARDS THE REACTOR — THREE PHASES', 'danger');
     this.netAcc = 0; this.helloCooldown = 999;
+  }
+
+  // Snapshot of the current run for the next Expedition mine. Still safe after the match ends.
+  getExpeditionCarry() {
+    const upgrades = {};
+    for (const id of UPGRADE_IDS) {
+      const n = this.upgradeCount(id);
+      if (n > 0) upgrades[id] = n;
+    }
+    const max = this.maxShield();
+    const shieldPct = this.me ? shieldFraction(this.me.shield, max) : 0;
+    return { shieldPct, upgrades };
   }
 
   spawnOfflineBots(count, mode, playerTeam) {
@@ -4224,7 +4338,7 @@ export class Game {
         } else {
           this.spawnSparkBurst([to[0] + (Math.random() - 0.5) * 3, to[1] + (Math.random() - 0.5) * 3, to[2] + (Math.random() - 0.5) * 3], col, 3, 4);
         }
-        if (this.me) this.audio.enemyShot(rec.pos.distanceTo(this.me.p));
+        if (this.me) this.audio.enemyShot(rec.pos.distanceTo(this.me.p), [rec.pos.x, rec.pos.y, rec.pos.z]);
       }
     }
   }
@@ -4254,7 +4368,7 @@ export class Game {
     }
     this.effects.explosion(pos, 2.0, new THREE.Color(target.color || '#ff8a8f').getHex(), this.camera);
     const dist = this.me ? this.me.p.distanceTo(target.pos) : 40;
-    this.audio.explosion(1.8, dist);
+    this.audio.explosion(1.8, dist, pos);
     if (attackerPid === this.pid) {
       this.addToast(t('game.toast.targetDestroyed', { name: target.name.toUpperCase() }), 'good');
       this.addFeed(`YOU ▸ ${target.name} +100`, 'self');

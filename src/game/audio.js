@@ -37,6 +37,82 @@ export class GameAudio {
     this.musicBus = null;
     this.musicFx = null;
     this.music = null;
+    // 3D listener for positioned sounds (updated from the camera every frame).
+    this.listener = { x: 0, y: 0, z: 0, fx: 0, fy: 0, fz: -1, ux: 0, uy: 1, uz: 0 };
+  }
+
+  // True when this AudioContext can place sounds in 3D (all modern browsers).
+  hasPanner() {
+    return !!(this.ctx && typeof this.ctx.createPanner === 'function');
+  }
+
+  // Store the camera position and orientation used for all positioned sounds.
+  setListener(x, y, z, fx = 0, fy = 0, fz = -1, ux = 0, uy = 1, uz = 0) {
+    if (![x, y, z, fx, fy, fz, ux, uy, uz].every(Number.isFinite)) return;
+    const l = this.listener;
+    l.x = x; l.y = y; l.z = z; l.fx = fx; l.fy = fy; l.fz = fz; l.ux = ux; l.uy = uy; l.uz = uz;
+    this.applyListener();
+  }
+
+  // Copy the stored listener into the Web Audio listener (new AudioParam API or the old setPosition API).
+  applyListener() {
+    if (!this.ctx) return;
+    try {
+      const L = this.ctx.listener, l = this.listener;
+      if (!L) return;
+      if (L.positionX) {
+        L.positionX.value = l.x; L.positionY.value = l.y; L.positionZ.value = l.z;
+        L.forwardX.value = l.fx; L.forwardY.value = l.fy; L.forwardZ.value = l.fz;
+        L.upX.value = l.ux; L.upY.value = l.uy; L.upZ.value = l.uz;
+      } else if (L.setPosition) {
+        L.setPosition(l.x, l.y, l.z);
+        L.setOrientation(l.fx, l.fy, l.fz, l.ux, l.uy, l.uz);
+      }
+    } catch { /* listener is optional */ }
+  }
+
+  // Stereo pan fallback for a world position: -1 is left, +1 is right of the listener.
+  panFor(pos) {
+    if (!Array.isArray(pos) || pos.length < 3) return 0;
+    const l = this.listener;
+    const dx = pos[0] - l.x, dy = pos[1] - l.y, dz = pos[2] - l.z;
+    const d = Math.hypot(dx, dy, dz);
+    if (d < 0.001) return 0;
+    // Right vector = forward x up.
+    const rx = l.fy * l.uz - l.fz * l.uy, ry = l.fz * l.ux - l.fx * l.uz, rz = l.fx * l.uy - l.fy * l.ux;
+    return Math.max(-1, Math.min(1, (dx * rx + dy * ry + dz * rz) / d));
+  }
+
+  // Output chain for one sound: a PannerNode when a world position is given (true 3D panning and
+  // distance fade), otherwise the old StereoPanner or a direct link to the master bus.
+  outChain(pan = 0, pos = null, opts = {}) {
+    const ctx = this.ctx;
+    if (!ctx) return null;
+    if (Array.isArray(pos) && pos.length >= 3 && this.hasPanner()) {
+      try {
+        const p = ctx.createPanner();
+        p.panningModel = opts.panningModel === 'HRTF' ? 'HRTF' : 'equalpower';
+        p.distanceModel = 'inverse';
+        p.refDistance = Math.max(0.5, Number.isFinite(+opts.refDistance) && +opts.refDistance > 0 ? +opts.refDistance : 16);
+        p.maxDistance = Math.max(p.refDistance + 1, Number.isFinite(+opts.maxDistance) ? +opts.maxDistance : 150);
+        p.rolloffFactor = Number.isFinite(+opts.rolloff) ? Math.max(0, +opts.rolloff) : 0.9;
+        if (p.positionX) {
+          p.positionX.value = pos[0]; p.positionY.value = pos[1]; p.positionZ.value = pos[2];
+        } else if (p.setPosition) p.setPosition(pos[0], pos[1], pos[2]);
+        p.connect(this.master);
+        return p;
+      } catch { /* fall back to stereo pan below */ }
+    }
+    const fallbackPan = Number.isFinite(pan) && pan ? pan : (Array.isArray(pos) ? this.panFor(pos) : 0);
+    if (fallbackPan && typeof ctx.createStereoPanner === 'function') {
+      try {
+        const sp = ctx.createStereoPanner();
+        sp.pan.value = Math.max(-1, Math.min(1, fallbackPan));
+        sp.connect(this.master);
+        return sp;
+      } catch { /* direct link below */ }
+    }
+    return null;
   }
 
   init() {
@@ -69,6 +145,7 @@ export class GameAudio {
       const wet = this.ctx.createGain(); wet.gain.value = 0.34;
       delay.connect(feedback); feedback.connect(delay); delay.connect(wet); wet.connect(this.musicBus);
       this.musicFx = { delay, feedback, wet };
+      this.applyListener();
       this.startMusic();
       if (this.ctx.state === 'suspended') this.ctx.resume().catch(() => {});
     } catch { this.ctx = null; }
@@ -94,7 +171,7 @@ export class GameAudio {
     }
   }
 
-  tone({ type = 'sine', freq = 440, endFreq = null, dur = 0.15, gain = 0.08, delay = 0, pan = 0 }) {
+  tone({ type = 'sine', freq = 440, endFreq = null, dur = 0.15, gain = 0.08, delay = 0, pan = 0, pos = null, spatial = null }) {
     if (!this.ctx || this.muted) return;
     const t0 = this.ctx.currentTime + delay;
     const osc = this.ctx.createOscillator();
@@ -105,15 +182,13 @@ export class GameAudio {
     g.gain.setValueAtTime(0.0001, t0);
     g.gain.exponentialRampToValueAtTime(Math.max(0.0002, gain), t0 + 0.012);
     g.gain.exponentialRampToValueAtTime(0.0001, t0 + dur);
-    let out = g;
-    if (pan && this.ctx.createStereoPanner) {
-      const p = this.ctx.createStereoPanner(); p.pan.value = Math.max(-1, Math.min(1, pan)); g.connect(p); out = p;
-    }
-    osc.connect(g); out.connect(this.master);
+    osc.connect(g);
+    const out = this.outChain(pan, pos, spatial || {});
+    g.connect(out || this.master);
     osc.start(t0); osc.stop(t0 + dur + 0.03);
   }
 
-  noise({ dur = 0.25, gain = 0.12, freq = 900, endFreq = null, q = 0.8, type = 'lowpass', delay = 0 }) {
+  noise({ dur = 0.25, gain = 0.12, freq = 900, endFreq = null, q = 0.8, type = 'lowpass', delay = 0, pan = 0, pos = null, spatial = null }) {
     if (!this.ctx || this.muted || !this.noiseBuffer) return;
     const t0 = this.ctx.currentTime + delay;
     const src = this.ctx.createBufferSource(); src.buffer = this.noiseBuffer;
@@ -124,7 +199,9 @@ export class GameAudio {
     g.gain.setValueAtTime(0.0001, t0);
     g.gain.exponentialRampToValueAtTime(Math.max(0.0002, gain), t0 + 0.015);
     g.gain.exponentialRampToValueAtTime(0.0001, t0 + dur);
-    src.connect(filt); filt.connect(g); g.connect(this.master);
+    src.connect(filt); filt.connect(g);
+    const out = this.outChain(pan, pos, spatial || {});
+    g.connect(out || this.master);
     src.start(t0); src.stop(t0 + dur + 0.05);
   }
 
@@ -143,10 +220,17 @@ export class GameAudio {
     }
   }
 
-  enemyShot(dist = 40) {
+  // Robot shot. With a world position the PannerNode handles pan and distance fade.
+  enemyShot(dist = 40, pos = null) {
+    const positioned = this.hasPanner() && Array.isArray(pos) && pos.length >= 3;
+    if (positioned) {
+      if (dist > 140) return;
+      this.tone({ type: 'square', freq: 540, endFreq: 190, dur: 0.13, gain: 0.028, pos });
+      return;
+    }
     const k = Math.max(0, 1 - dist / 95);
     if (k <= 0.02) return;
-    this.tone({ type: 'square', freq: 540, endFreq: 190, dur: 0.13, gain: 0.028 * k });
+    this.tone({ type: 'square', freq: 540, endFreq: 190, dur: 0.13, gain: 0.028 * k, pos });
   }
 
   missile() {
@@ -183,20 +267,32 @@ export class GameAudio {
     this.tone({ type: 'square', freq: 1320, endFreq: 1760, dur: 0.12, gain: 0.04, delay: 0.08 });
   }
 
-  explosion(size = 1, dist = 0) {
-    const k = Math.max(0, 1 - dist / 130) * (0.55 + Math.min(1.2, size) * 0.55);
-    if (k <= 0.02) return;
-    this.noise({ dur: 0.55 + size * 0.25, gain: 0.22 * k, freq: 1100, endFreq: 90, q: 0.6 });
-    this.tone({ type: 'sine', freq: 120, endFreq: 32, dur: 0.45 + size * 0.2, gain: 0.2 * k });
+  // Explosion at a world position (pos = [x, y, z]) or, for old call sites, at a distance only.
+  explosion(size = 1, dist = 0, pos = null) {
+    const positioned = this.hasPanner() && Array.isArray(pos) && pos.length >= 3;
+    const level = 0.55 + Math.min(1.2, size) * 0.55;
+    let k;
+    if (positioned) {
+      if (dist > 150) return;
+      k = level; // the PannerNode fades the sound with distance
+    } else {
+      k = Math.max(0, 1 - dist / 130) * level;
+      if (k <= 0.02) return;
+    }
+    const p = positioned ? pos : null;
+    this.noise({ dur: 0.55 + size * 0.25, gain: 0.22 * k, freq: 1100, endFreq: 90, q: 0.6, pos: p });
+    this.tone({ type: 'sine', freq: 120, endFreq: 32, dur: 0.45 + size * 0.2, gain: 0.2 * k, pos: p });
   }
 
   hit() { this.tone({ type: 'sine', freq: 1250, endFreq: 900, dur: 0.045, gain: 0.035 }); }
   kill() { this.tone({ type: 'triangle', freq: 700, endFreq: 1500, dur: 0.16, gain: 0.05 }); }
 
-  pickup() {
-    this.tone({ type: 'sine', freq: 520, dur: 0.1, gain: 0.06 });
-    this.tone({ type: 'sine', freq: 780, dur: 0.11, gain: 0.06, delay: 0.08 });
-    this.tone({ type: 'sine', freq: 1160, dur: 0.16, gain: 0.06, delay: 0.16 });
+  // Pickup chime; pass a world position for a supply pod picked up by another pilot.
+  pickup(pos = null) {
+    const p = Array.isArray(pos) && pos.length >= 3 ? pos : null;
+    this.tone({ type: 'sine', freq: 520, dur: 0.1, gain: 0.06, pos: p });
+    this.tone({ type: 'sine', freq: 780, dur: 0.11, gain: 0.06, delay: 0.08, pos: p });
+    this.tone({ type: 'sine', freq: 1160, dur: 0.16, gain: 0.06, delay: 0.16, pos: p });
   }
 
   damage() {

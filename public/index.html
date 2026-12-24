@@ -38,9 +38,11 @@
         <h1>DESCEND<br /><em>DEEPER.</em></h1>
         <p class="lede" data-i18n="hero.lede">Pilot a six-degree-of-freedom attack ship through a live, hostile mine. Break the reactor core with your crew, fight through the meltdown, or go free-for-all in Anarchy.</p>
         <div class="hero-actions">
-          <a id="signin-btn" class="btn btn-primary btn-lg" href="/auth/freebuff/signin?returnTo=%2F"><span class="btn-ico">▸</span> <span data-i18n="hero.signin">Sign in with Freebuff</span></a>
+          <button id="hero-play-btn" class="btn btn-primary btn-lg" type="button"><span class="btn-ico">▸</span> <span data-i18n="hero.playNow">Play now — no account</span></button>
+          <a id="signin-btn" class="btn btn-secondary btn-lg" href="/auth/freebuff/signin?returnTo=%2F"><span class="btn-ico">▸</span> <span data-i18n="hero.signinOnline">Sign in for online play</span></a>
           <a href="#manual-card" class="btn btn-ghost btn-lg" data-i18n="hero.manual">Flight manual</a>
-          <button id="hero-offline-btn" class="btn btn-ghost btn-lg" type="button" data-i18n="hero.offline">Play offline</button>
+          <button id="hero-offline-btn" class="btn btn-ghost btn-sm hero-more-btn" type="button" data-i18n="hero.moreSolo">More solo options</button>
+          <a id="discord-link" class="btn btn-ghost btn-sm hidden" target="_blank" rel="noopener noreferrer" data-i18n="hero.discord">Join the community Discord</a>
           <button id="hero-install-btn" class="btn btn-ghost btn-lg install-app-btn hidden" type="button" data-i18n="hero.install">Install app</button>
         </div>
         <div class="feature-row">
@@ -49,7 +51,9 @@
           <div class="feature"><b>6DOF</b><span data-i18n="hero.feat.dof">full 3D flight</span></div>
           <div class="feature"><b>3</b><span data-i18n="hero.feat.modes">online modes</span></div>
         </div>
-        <p class="signin-note" data-i18n="hero.note">Sign-in is free with your Freebuff account. No download. Your friends join with a 4-letter room code.</p>
+        <p class="hero-mine-night" data-i18n="hero.mineNight">MINE NIGHT — every Saturday 19:00–21:00 UTC</p>
+        <p class="signin-note" data-i18n="hero.note">Play now starts an offline mission at once — no account and no download. Sign in to open online rooms, play with friends and save progress to your account.</p>
+        <p class="hero-media-jump"><a href="#media">▾ Watch the 44-second gameplay trailer and see screenshots</a></p>
       </div>
 
       <aside class="manual-card" id="manual-card">
@@ -69,6 +73,46 @@
         <div class="manual-foot">No gravity. No brakes. Six ways to move, and a reactor that wants you dead.</div>
       </aside>
     </main>
+
+    <section class="hero-media" id="media" aria-label="Gameplay trailer and screenshots">
+      <div class="media-head">
+        <div class="eyebrow"><span></span> GAMEPLAY // TRAILER + SCREENSHOTS</div>
+        <h2>SEE THE MINE BEFORE YOU FLY</h2>
+        <p class="media-note">44-second trailer and six real in-game captures. No cinematics, no mock-ups.</p>
+      </div>
+      <div class="media-trailer">
+        <video id="trailer-video" controls playsinline preload="metadata" poster="./assets/media/screenshot-solo-anarchy.jpg" width="1600" height="900">
+          <source src="./assets/media/deep-descent-trailer.mp4" type="video/mp4" />
+          <p>Your browser cannot play the trailer. <a href="./assets/media/deep-descent-trailer.mp4">Open the trailer file</a>.</p>
+        </video>
+      </div>
+      <div class="media-grid">
+        <figure class="media-shot">
+          <a href="./assets/media/screenshot-guided-run.jpg" target="_blank" rel="noopener"><img loading="lazy" decoding="async" src="./assets/media/screenshot-guided-run.jpg" alt="Guided first run: Abyss Mine landing bay with two wingmen and the step 1 tutorial card" width="1600" height="900" /></a>
+          <figcaption><b>Guided first run</b><span>Play now starts here: learn to fly, break the relays, escape.</span></figcaption>
+        </figure>
+        <figure class="media-shot">
+          <a href="./assets/media/screenshot-mine-flight.jpg" target="_blank" rel="noopener"><img loading="lazy" decoding="async" src="./assets/media/screenshot-mine-flight.jpg" alt="Six-axis flight through a textured mine corridor with HUD, radar and tactical callouts" width="1600" height="900" /></a>
+          <figcaption><b>Six-axis flight</b><span>Thrust, strafe and roll in full 3D mine corridors.</span></figcaption>
+        </figure>
+        <figure class="media-shot">
+          <a href="./assets/media/screenshot-solo-anarchy.jpg" target="_blank" rel="noopener"><img loading="lazy" decoding="async" src="./assets/media/screenshot-solo-anarchy.jpg" alt="Solo Anarchy on Foundry Ring with six pilot bots and a six-minute round timer" width="1600" height="900" /></a>
+          <figcaption><b>Solo Anarchy</b><span>Six pilot bots, no lobby wait. First to 15 kills wins.</span></figcaption>
+        </figure>
+        <figure class="media-shot">
+          <a href="./assets/media/screenshot-survival.jpg" target="_blank" rel="noopener"><img loading="lazy" decoding="async" src="./assets/media/screenshot-survival.jpg" alt="Survival on Foundry Ring: defend the reactor for ten waves with wingmen" width="1600" height="900" /></a>
+          <figcaption><b>Survival</b><span>Hold the reactor through ten waves with wingmen at your side.</span></figcaption>
+        </figure>
+        <figure class="media-shot">
+          <a href="./assets/media/screenshot-expedition.jpg" target="_blank" rel="noopener"><img loading="lazy" decoding="async" src="./assets/media/screenshot-expedition.jpg" alt="Expedition mine 1 of 5 on Crossfire: carry shield damage and upgrades between mines" width="1600" height="900" /></a>
+          <figcaption><b>Expedition</b><span>Chain 3 to 5 mines and carry shield damage and upgrades.</span></figcaption>
+        </figure>
+        <figure class="media-shot">
+          <a href="./assets/media/screenshot-tactical-map.jpg" target="_blank" rel="noopener"><img loading="lazy" decoding="async" src="./assets/media/screenshot-tactical-map.jpg" alt="Tactical overview map of Foundry Ring with rooms, relays, hostiles and power-ups" width="1600" height="900" /></a>
+          <figcaption><b>Tactical map</b><span>Every room, relay, hostile and power-up on one screen.</span></figcaption>
+        </figure>
+      </div>
+    </section>
 
     <footer class="hero-foot">
       <span>CO-OP MINE RUN</span><i></i><span>ANARCHY DEATHMATCH</span><i></i><span>TEAM ANARCHY</span><i></i><span>REALTIME OVER THE INTERNET</span>
@@ -208,6 +252,11 @@
                 <button id="weekly-play-btn" class="btn btn-primary btn-sm" type="button"><span class="btn-ico">▸</span> <span data-i18n="weekly.play">Start weekly run</span></button>
               </div>
               <div class="daily-board"><h4>TOP PILOTS THIS WEEK</h4><div id="weekly-top" class="records-list"></div></div>
+            </div>
+            <div id="mine-night" class="mine-night">
+              <div class="mine-night-head"><span class="panel-kicker">COMMUNITY</span><b data-i18n="weekly.mineNight">MINE NIGHT</b></div>
+              <p id="mine-night-status" class="mine-night-status">Saturdays 19:00–21:00 UTC</p>
+              <p class="hint" data-i18n="mineNight.note">Every Saturday 19:00–21:00 UTC. Play the weekly community mine with other pilots.</p>
             </div>
           </div>
 
@@ -386,7 +435,7 @@
         <div class="home-col home-col-right">
           <div class="panel rooms-panel">
             <div class="panel-head panel-head-row">
-              <div><span class="panel-kicker">LIVE</span><h3 data-i18n="rooms.title">OPEN MINES</h3></div>
+              <div><span class="panel-kicker">LIVE</span><h3 data-i18n="rooms.title">OPEN MINES</h3><span id="online-count" class="online-count hidden" aria-live="polite"></span></div>
               <div>
                 <button id="find-game-btn" class="btn btn-secondary btn-sm" type="button" data-i18n="rooms.find">Find a game</button>
                 <button id="refresh-rooms" class="icon-btn" type="button" data-i18n="rooms.refresh">REFRESH</button>
@@ -488,12 +537,19 @@
           <label class="field"><span>Mode</span>
             <select id="solo-mode">
               <option value="coop">Mine Run — Co-op</option>
+              <option value="expedition" data-i18n="opt.expedition">Expedition — chain 3 or 5 mines</option>
               <option value="anarchy">Anarchy — vs pilot bots</option>
               <option value="team">Team Anarchy — vs bots</option>
               <option value="survival">Survival — Defend the reactor</option>
             </select>
           </label>
-          <label class="field"><span>Mine layout</span>
+          <label class="field expedition-field hidden"><span data-i18n="solo.expeditionLength">Expedition length</span>
+            <select id="solo-expedition-length">
+              <option value="3" data-i18n="solo.expedition3">3 mines — Descent</option>
+              <option value="5" data-i18n="solo.expedition5">5 mines — Deep Descent</option>
+            </select>
+          </label>
+          <label class="field expedition-hide"><span>Mine layout</span>
             <select id="solo-map">
               <option value="abyss">Abyss Mine — 17 rooms</option>
               <option value="arena">Foundry Ring — compact</option>
@@ -502,10 +558,10 @@
               <option value="spire">Cinder Spire — 8 rooms</option>
             </select>
           </label>
-          <label class="field"><span>Difficulty</span>
+          <label class="field expedition-hide"><span>Difficulty</span>
             <select id="solo-diff"><option value="cadet">Cadet</option><option value="pilot" selected>Pilot</option><option value="ace">Ace</option></select>
           </label>
-          <label class="field coop-field"><span>Objective (Mine Run)</span>
+          <label class="field coop-field expedition-hide"><span>Objective (Mine Run)</span>
             <select id="solo-objective">
               <option value="core">Core Run — relays + reactor</option>
               <option value="blackbox">Black Box — recover data core</option>
@@ -518,7 +574,7 @@
           <label class="field coop-field"><span>Wingman bots (Mine Run / Survival)</span>
             <select id="solo-wingmen"><option value="0" selected>0 wingmen</option><option value="1">1 wingman</option><option value="2">2 wingmen</option><option value="3">3 wingmen</option><option value="4">4 wingmen</option></select>
           </label>
-          <label class="field"><span>Match modifier</span>
+          <label class="field expedition-hide"><span>Match modifier</span>
             <select id="solo-modifier" class="modifier-select">
               <option value="none" selected>Standard rules</option>
               <option value="hazard">Hazard surge — 2x hazards, 1.5x damage</option>
@@ -527,11 +583,12 @@
             </select>
           </label>
         </div>
+        <p class="hint expedition-field expedition-hint hidden" data-i18n="solo.expeditionHint">Chain 3 or 5 mines in one sortie. Upgrade cards and carried shield damage follow you to the next mine. If you fail to escape, the expedition ends.</p>
         <div class="settings-checks">
-          <label class="setting-check coop-field"><input id="solo-boss" type="checkbox" checked /><span>Core Warden Prime boss (3 phases)</span></label>
-          <label class="setting-check"><input id="solo-hazards" type="checkbox" checked /><span>Environmental hazards</span></label>
+          <label class="setting-check coop-field expedition-hide"><input id="solo-boss" type="checkbox" checked /><span>Core Warden Prime boss (3 phases)</span></label>
+          <label class="setting-check expedition-hide"><input id="solo-hazards" type="checkbox" checked /><span>Environmental hazards</span></label>
         </div>
-        <button id="solo-start-btn" class="btn btn-primary btn-lg btn-block" type="button"><span class="btn-ico">▸</span> Launch offline sortie</button>
+        <button id="solo-start-btn" class="btn btn-primary btn-lg btn-block" type="button"><span class="btn-ico">▸</span> <span id="solo-start-label">Launch offline sortie</span></button>
         <div class="solo-profile" id="solo-profile"></div>
         <div class="solo-section"><h4>DAILY OPS (OFFLINE)</h4><div id="solo-challenges" class="challenge-list"></div></div>
         <div class="solo-section"><h4>LOCAL RECORDS</h4><div id="solo-records" class="records-list"></div></div>
@@ -936,6 +993,7 @@
       <div id="results-table" class="standings results-standings"></div>
       <div id="results-xp" class="results-xp hidden"></div>
       <div class="results-actions">
+        <button id="results-next-btn" class="btn btn-primary btn-lg hidden" type="button"><span class="btn-ico">▸</span> <span id="results-next-label">Descend to the next mine</span></button>
         <button id="results-lobby-btn" class="btn btn-primary btn-lg"><span class="btn-ico">▸</span> <span data-i18n="results.lobby">Return to crew lobby</span></button>
         <button id="results-card-btn" class="btn btn-secondary btn-lg" type="button" data-i18n="results.card">Save result card</button>
         <button id="results-share-btn" class="btn btn-secondary btn-lg" type="button" data-i18n="results.share">Share result</button>

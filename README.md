@@ -4,9 +4,11 @@ Deep Descent is a browser-based 3D 6DOF mine shooter inspired by classic Descent
 
 **Play now:** https://deep-descent-x0e4wn.freebuff.site
 
+**Play now — no account** is the main button on the landing page. It starts offline solo at once. Sign-in is only needed for online rooms and saved progress.
+
 ## Download desktop app
 
-Windows, Linux and macOS builds are on the [Releases page](https://github.com/DCMiner-80/deep-descent/releases/latest). The current release is **v1.1.1**.
+Windows, Linux and macOS builds are on the [Releases page](https://github.com/DCMiner-80/deep-descent/releases/latest). The current release is **v1.2.0**.
 
 | OS | File |
 | --- | --- |
@@ -14,11 +16,19 @@ Windows, Linux and macOS builds are on the [Releases page](https://github.com/DC
 | Linux (x64) | `Deep-Descent-<version>-linux-x86_64.AppImage` or `Deep-Descent-<version>-linux-amd64.deb` |
 | macOS (Intel and Apple silicon) | `Deep-Descent-<version>-mac-x64.dmg`, `-mac-arm64.dmg` or `.zip` |
 
-The desktop app is a thin Electron window that opens the live game site (https://deep-descent-x0e4wn.freebuff.site). Online rooms, accounts and offline modes work the same as in the browser. Desktop data (offline progress, settings) is kept in the app profile folder, separate from the browser.
+The desktop app loads the live game site (https://deep-descent-x0e4wn.freebuff.site) when the internet is available. When the site cannot be reached, it falls back to a bundled copy of the game in `desktop/web/` and opens it with `?offline=1`; that copy needs no internet and no account. Start the app with `--offline` or set `DD_OFFLINE=1` to always use the bundled copy. The bundle is built by `node desktop/prepare-offline.mjs` (or `npm run prepare:web` in `desktop/`); the release workflow runs it before packaging. Release v1.1.1 and older were thin windows that loaded the live site. Release v1.2.0 and newer include the bundled offline copy. Desktop data (offline progress, settings) is kept in the app profile folder, separate from the browser.
 
 Releases are not code-signed. On Windows, if SmartScreen warns, pick **More info** then **Run anyway**. On macOS, right-click the app and pick **Open**, or allow it in **System Settings → Privacy & Security**. On Linux, run the AppImage or install the `.deb`.
 
 Desktop source is in `desktop/`. Build from source with `cd desktop && npm ci && npm run dist:win` (or `dist:linux`, `dist:mac`). Pushing a `v*` tag runs `.github/workflows/release.yml`, builds all three platforms and creates a GitHub Release.
+
+## Launch media and outreach
+
+- **Landing page media:** The landing page has a Media section with a 44-second gameplay trailer (`public/assets/media/deep-descent-trailer.mp4`, built from real in-game captures with a generated score) and six screenshots: `screenshot-guided-run.jpg`, `screenshot-mine-flight.jpg`, `screenshot-solo-anarchy.jpg`, `screenshot-survival.jpg`, `screenshot-expedition.jpg` and `screenshot-tactical-map.jpg`. `screenshot-home.jpg` shows the new landing page.
+- **Discord link:** The hero has a community Discord button. It stays hidden until `COMMUNITY_DISCORD_URL` in `src/client/main.js` is set to a valid invite URL.
+- **Launch kit and portals:** `docs/launch-kit.md` has community drafts, rules, Mine Night copy and the owner checklist. `docs/portal-submission.md` has the portal rules and build plan for itch.io, CrazyGames, Poki and GameDistribution.
+- **Ads are on hold:** No paid ads run now. Decide after 4 to 6 weeks with `/admin/reports` (returning pilots and the funnel: pilots, rooms, daily and weekly runs, offline launches and finishes).
+- **Owner actions still needed:** Posting to Reddit, DescentBB, itch.io and portals needs the owner's accounts. Creating the Discord server and sending streamer messages also need the owner.
 
 ## Features
 
@@ -31,6 +41,8 @@ Desktop source is in `desktop/`. Build from source with `cd desktop && npm ci &&
 - **Practice range:** A solo drill on Foundry Ring. No crew, no rankings.
 - **Offline solo (no account needed):** Play Mine Run, Anarchy or Team Anarchy against bots from the landing screen or the home screen. Offline sorties save XP, unlocks, local challenges and recent runs in this browser only. After the first visit the game also starts with no connection, and a supported browser can install it as an app.
 - **Offline progress import:** When you sign in on a device that has offline sorties, the home screen offers a one-time import of offline XP to your account. The server recomputes the XP from the saved runs; local records stay on the device.
+- **Play now with no account:** The main button on the landing page starts an offline mission at once. Sign-in is only for online rooms, friends and saved account progress.
+- **Expedition (offline solo):** Chain 3 mines (Descent) or 5 mines (Deep Descent) in one run. Each stage is a co-op Mine Run with a rotating objective and modifier, rising difficulty (Cadet up to Ace) and a boss on the final mine. The next stage starts with carried shield damage (same percentage, never below 25% of the shield cap) and every upgrade card from the previous stage. One local run record is saved when the expedition ends. Run XP gets a multiplier that grows with progress through the chain, up to +50%.
 
 ### Mine of the Day, wingmen, crew scaling and modifiers
 
@@ -76,7 +88,7 @@ Desktop source is in `desktop/`. Build from source with `cd desktop && npm ci &&
 ### Accessibility, graphics and touch
 
 - **Flight school:** A short interactive tutorial on the practice range teaches mouse capture, thrust, weapons, the map and the pause menu. New pilots see a prompt on the home screen. After the basics, an advanced track teaches the afterburner, flares, pings and radio, then a short briefing on relays, Core Warden Prime, hazards and revives. Every advanced lesson has a Next lesson button for touch and gamepad players.
-- **Guided first Mine Run:** The **Guided first run** button on the home screen starts an offline solo Mine Run on Abyss Mine at Cadet difficulty with two wingmen and a four-step card: move, break a shield relay, damage the reactor, then escape through the exit. The game reads your live state for each step. Finishing saves a local `dd_tutorial_coop_done` flag, marks the button as done and sends the `coop_tutorial_done` metric.
+- **Guided first Mine Run (default start):** **Play now** on the landing page starts the guided first run for new pilots, and the **Guided first run** button on the home screen starts it again at any time. It is an offline solo Mine Run on Abyss Mine at Cadet difficulty with two wingmen and a four-step card: move, break a shield relay, damage the reactor, then escape through the exit. The game reads your live state for each step. Finishing saves a local `dd_tutorial_coop_done` flag, marks the button as done and sends the `coop_tutorial_done` metric. After that, Play now uses the default offline Mine Run settings.
 - **Text size and screen shake:** The pause menu has a text size setting (Normal or Large) that scales the interface, and a Screen shake toggle. Turning screen shake off removes camera shake during hits and explosions.
 - **Gamepad status:** A status line in the pause menu shows the connected gamepad name or "No gamepad detected". It updates when a gamepad connects or disconnects.
 - **Languages:** The interface is available in English, Spanish and Portuguese. Use the language selector in the home header or in the pause menu. The choice is saved in this browser (`dd_lang`).
@@ -85,6 +97,7 @@ Desktop source is in `desktop/`. Build from source with `cd desktop && npm ci &&
 - **HUD scale:** Scale the HUD corner panels from 80% to 130%.
 - **Visual alert cues:** Toggle the alarm frame, screen vignettes and radio banner.
 - **Graphics options:** Render scale, glow/bloom toggle, effects quality and one-click Performance and Quality modes. Auto performance is on by default: when the frame rate drops during a match, it lowers the display quality for that match without changing your saved settings.
+- **Quality pass:** Effects quality **High** turns on a shadow pass (ships, robots and pickups cast shadows on mine surfaces), walls, floors, ceilings and ship hulls use cached procedural bump textures, and world sounds are 3D positioned (see Audio).
 - **Touch controls:** On-screen sticks and buttons for phones and tablets, with Auto, Always on and Off modes. The HUD adapts to small screens.
 
 ### Result cards and validation
@@ -105,6 +118,7 @@ Desktop source is in `desktop/`. Build from source with `cd desktop && npm ci &&
 ### Weekly community mine and share-a-seed challenges
 
 - **Weekly community mine:** Every ISO week (UTC, Monday 00:00 to the next Monday) gives all pilots the same co-op seed, map, difficulty, objective and modifier. The home screen shows the current week's rules, a countdown, the top 10 pilots (best run per pilot), your best run and past winners (last 7 weeks). Runs use a single-use weekly start token, the same stat checks as the daily run, and a limit of 30 runs per pilot per week. The weekly board is stored in `weekly_runs` and `weekly_starts`.
+- **Mine Night:** Every Saturday 19:00–21:00 UTC is Mine Night, tied to the weekly community mine. The landing page shows the window; the home screen shows the next window with a countdown and a LIVE NOW status during the window. Play the weekly community seed with other pilots during those two hours.
 - **Share-a-seed challenges:** Any signed-in pilot can create a challenge with a map, difficulty, objective, modifier, an optional seed number and an optional title (32 characters). The Worker returns a six-character code. Other pilots open the challenge by code (or with a `?seed=CODE` link on the home screen) and see its rules, play count, top 10 and their own best run. Playing a seed challenge issues a start token, checks the run like a daily run and increments the play count on finish. Creating, starting and finishing are signed-in actions with rate limits.
 
 ### Match replays and server checks
@@ -127,6 +141,7 @@ Desktop source is in `desktop/`. Build from source with `cd desktop && npm ci &&
 ### Audio
 
 - All sound is synthesized at runtime with Web Audio. The game ships with no audio files.
+- World sounds are 3D positioned: enemy shots, explosions, robot hits and pickups use Web Audio PannerNode with the camera position and heading as the listener.
 - An original retro synth soundtrack loops through the menu, lobby and matches, with bass, arpeggio, lead, pads and drums.
 - Master volume and mute control all sound. A separate Music volume slider in the pause menu controls only the soundtrack. Set it to 0 to turn the music off.
 - Music starts after the first click or tap, as browser autoplay rules require.
@@ -145,7 +160,7 @@ Every layout works with every mode, and the host can pick Cinder Spire in rooms 
 
 ### Lobby and crew tools
 
-- **Find a game (quick-play queue):** The Find a game button on the home screen checks for an open mine to join first. If none is open, the pilot waits in a short server-side queue for about a minute: a second waiting pilot starts one shared public room with them, and if no partner arrives in 35 seconds the pilot gets a new public room. The queue box shows how many pilots are waiting, and Cancel leaves the queue.
+- **Find a game (quick-play queue):** The Find a game button on the home screen checks for an open mine to join first. If none is open, the pilot waits in a short server-side queue: a second waiting pilot starts one shared public room with them. If no other pilot joins within 25 seconds, the Worker opens a public room with the pilot and three wingman bots (up to four crew) and the game launches it for the host, so a solo pilot is in a match in under a minute. The queue box shows how many pilots are waiting, and Cancel leaves the queue. The Open Mines panel on the home screen shows how many pilots are online and lists open rooms.
 - **Fill empty slots with bots:** The host can turn on Fill empty slots with bots in every mode. In Anarchy and Team Anarchy the game adds hostile robots for every empty pilot slot, up to six. In Mine Run it fills empty pilot slots with wingman drones, up to four. Pilots who drop in mid-match get the same bots and the same crew size the launch used.
 - **Reconnect:** If the realtime link drops, or a background tab wakes up, the game retries, rejoins the room and resyncs crew state from the host.
 - Four-character room codes, invite links and an Open Mines list.
@@ -235,6 +250,7 @@ Local data stays in `.wrangler/state`.
 | --- | --- |
 | `npm run dev` | Build, then start the local realtime helper and app Worker. |
 | `npm run build` | Bundle the browser app, CSS, fonts and Worker into `dist/`. |
+| `node desktop/prepare-offline.mjs` | Copy the built game into `desktop/web/` for the offline desktop fallback (the desktop dist scripts run it automatically). |
 | `npm run check` | Syntax-check all source files, verify HUD element IDs and game method calls, then run a production build. |
 | `npm test` | Run the Node test suite: shared rules (XP, unlocks, challenges, result validation, chat filter, keybinds, weekly seed, seed challenges, replays), Worker routes and helpers (including parties, weekly, seeds, replays, share links, push, client errors and admin tools), Web Push crypto (RFC 8291 test vector), i18n dictionaries and client wiring, map layouts and tutorial tracks. |
 | `npm run smoke` | Check a deployed site (default production) for the app shell, assets, health, session, service worker and manifest. Use `npm run smoke -- --local` to reuse or start the local Workers and run a two-client room flow. |
@@ -248,6 +264,7 @@ public/index.html          App shell, screens, HUD markup and manual
 public/sw.js               Service worker: caches the app shell and static files for offline play; handles push and notificationclick
 public/manifest.webmanifest App manifest: installable app name, icons and colors
 public/icons/              App icons (192, 512 and maskable 512 PNG)
+public/assets/media/       Landing page gameplay trailer (MP4) and six screenshots
 src/client/main.js         Boot, auth screens, lobby UI, settings, chat, results, offline play, social UI, parties, weekly/seed panels, sharing, reports, error tracking
 src/client/styles.css      App styles
 src/client/tutorial.js     Flight School onboarding (basic, advanced and guided first Mine Run tracks)
@@ -265,6 +282,7 @@ src/game/models.js         Procedural Three.js ships, robots, reactor, exit pad 
 src/game/hud.js            Radar, tactical map and HUD drawing helpers
 src/game/effects.js        Explosions, sparks, engine glows and visual effects
 src/game/audio.js          Procedural Web Audio sound effects and the looping retro soundtrack
+src/game/carry.js          Expedition carry helpers: shield share and upgrade normalization
 src/game/net.js            HTTP API client and realtime room socket wrapper
 src/worker.js              Worker API: auth, rooms, realtime tickets, results, D1 schema
 public assets              index.html and anything copied into dist/public
@@ -283,6 +301,11 @@ tests/worker-*.test.mjs   Route tests: daily run, queue, blocks, profile, season
 tests/features-batch2.test.mjs  Weekly/seed/replay helpers, i18n completeness, HTML ids, net.js methods and client wiring checks
 tests/push-crypto.test.mjs      Web Push crypto: base64url, VAPID JWT and RFC 8291 Appendix A test vector
 tests/tutorial.test.mjs   Flight school tracks
+tests/expedition.test.mjs, tests/game-expedition.test.mjs, tests/mine-night.test.mjs, tests/client-play.test.mjs, tests/client-expedition.test.mjs, tests/worker-quickplay.test.mjs, tests/desktop-offline.test.mjs, tests/graphics-audio.test.mjs  Launch tests: Expedition, Mine Night, Play now, quick-play solo wingmen, offline desktop, graphics and audio
+desktop/offline.cjs        Electron offline fallback helpers
+desktop/prepare-offline.mjs Copies the built game into desktop/web for the bundled offline copy
+docs/launch-kit.md         Launch kit: community rules, drafts, Mine Night copy, owner checklist
+docs/portal-submission.md  Portal rules and build plan (itch.io, CrazyGames, Poki, GameDistribution)
 .github/workflows/ci.yml   CI workflow: check, tests and local smoke on push and pull requests
 .github/workflows/uptime.yml  Scheduled production smoke check every 15 minutes
 freebuff-site.json         Freebuff Sites deploy manifest
@@ -310,6 +333,8 @@ The game is deployed on **Freebuff Sites** at https://deep-descent-x0e4wn.freebu
 - Build output: `dist/worker.js` (Worker module) and `dist/public/` (static assets, including `sw.js`, `manifest.webmanifest` and `icons/`), described by `freebuff-site.json` with `realtime: true`.
 - Freebuff Sites injects the `DB` (D1), `REALTIME` and `ASSETS` bindings and the auth settings on deploy.
 - Optional: set `ADMIN_SUBS` in the site environment to the comma-separated Freebuff user IDs (`sub` values) that may review reports at `/admin/reports`. If it is not set, nobody can open the reports page.
+- Discord link: set `COMMUNITY_DISCORD_URL` in `src/client/main.js` to a permanent invite URL and rebuild. The Discord button stays hidden while it is empty.
+- Desktop releases: run `node desktop/prepare-offline.mjs` before packaging so `desktop/web/` has the current build; the release workflow does this automatically.
 - After each deploy, run `npm run smoke` (defaults to the production URL) or `npm run smoke -- --url <origin>`. It bypasses caches, prints one line per check and exits non-zero on failure. A 502 "Site unavailable" answer means the origin needs a redeploy. The Uptime workflow runs the same check against production every 15 minutes once the repository is pushed to GitHub; check the Actions tab for failures.
 - For any other Workers deployment, provide:
   - a D1 database bound as `DB`,
@@ -324,6 +349,14 @@ The game is deployed on **Freebuff Sites** at https://deep-descent-x0e4wn.freebu
 ## Verification
 
 Run `npm run check` to verify syntax, HUD ID consistency, game method resolution and the production build. Run `npm test` to run the Node test suite. Run `npm run smoke -- --local` to build, start the local Workers and run the static checks plus a two-client room flow. CI runs all three on every push and pull request. For a manual end-to-end test, run `npm run dev`, open two tabs with `?dev=alice` and `?dev=bob`, create a room, join it in the second tab, and test lobby settings, chat and a match. You can also open the home screen and launch an offline solo sortie without signing in.
+
+**Launch features check (local, v1.2.0):** `npm run check` passes (syntax 19/19, 63 HUD IDs, methods resolve, build ok) and `npm test` passes 279/279. `node desktop/prepare-offline.mjs` copies 46 files (about 15.6 MB, including the trailer) into `desktop/web/`. The offline flows were run in headless Chrome against the static build: Guided first run, default Mine Run, solo Anarchy (6 bots), Survival and Expedition (5 mines) all started, the game clock advanced and there were no page exceptions. The landing page Media section was checked in Chrome: six 1600×900 screenshots load, the anchor link scrolls to the section, and the trailer reports 44.0 s at 1920×1080 and plays.
+
+**Packaged desktop app (v1.2.0, local):** `npm run dist:win` in `desktop/` built the NSIS installer `Deep-Descent-Setup-1.2.0.exe` and the `win-unpacked` app. The packaged `win-unpacked` app was launched with `--offline` and inspected over the Chrome DevTools protocol: it loaded `file:///.../resources/app.asar/web/index.html?offline=1`, showed the hero with "Play now — no account" and no sign-in button, and made zero HTTP(S) requests. With the network set to offline in DevTools, clicking Play now started the Guided First Run (HUD visible, Step 1/4 "Move your ship", clock advanced from 00:01 to 00:04) with no console errors. The only failed request was a background metrics beacon to `file:///C:/api/metrics`, which has no effect on play. The installer wizard itself was not run; the test used the packaged `win-unpacked` files.
+
+**Signed-in home (local, real Worker + D1 + realtime):** Two dev guest sessions were run in headless Chrome against the local Worker with the real D1 database and realtime helper. Alice's home showed "1 pilot online" and no open rooms. After Bob signed in, the count changed to "2 pilots online"; Bob created an open room "Night Shift QA" (code 3KHH, Mine Run, Abyss Mine, Lobby), and Alice's home then showed "2 pilots online" and the room card "3KHH Night Shift QA … Pilot · 1/8 pilots · host bob … JOIN" with no console errors. `/api/rooms` returned the same room and `online: 2`.
+
+**Not verified in this pass:** the signed-in home on the live site with a real Freebuff account (no Freebuff account session was available on this machine; production was checked signed out), pointer-lock mouse play in a visible browser, and real portal or community posting (needs owner accounts).
 
 ## Built with
 

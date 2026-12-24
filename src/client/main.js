@@ -15,6 +15,7 @@ import {
   SHIP_CLASSES, LOADOUTS, COSMETICS, COSMETIC_KINDS, resolveSelection, cleanChat, KEY_ACTIONS, DEFAULT_KEYBINDS,
   keyLabel, normalizeFriendCode, getChallenges, challengeProgress, OBJECTIVES, PALETTES, runXp, newUnlocks,
   levelFromXp, xpProgress, isKeyCode, offlineImportRuns,
+  buildExpedition, expeditionXpMultiplier, sanitizeExpeditionCarry, mineNightRange,
 } from '../shared/features.js';
 import { Tutorial, tutorialDone, advancedTutorialDone, coopTutorialDone } from './tutorial.js';
 import { TouchControls, isTouchDevice } from './touch.js';
@@ -34,20 +35,32 @@ const state = {
   connectionId: null, presenceMembers: [], screen: 'loading', results: null, resultsOpen: false,
   pauseOpen: false, inGameChat: false, finishSent: new Set(), homeTimer: null, pingTimer: null,
   busy: false, returnRoom: '', homeLoading: false, lastRoomRefresh: 0, ignoreLockFailureUntil: 0,
-  practice: false, offline: false, team: 0, records: null,
+  practice: false, offline: false, offlineShell: false, team: 0, records: null, onlineCount: null,
   identity: resolveSelection({}), profile: null, offlineProfile: null, recordFilter: { map: '', mode: '', season: '' },
   social: null, challenges: null, muted: new Set(), rebindAction: null, invited: new Set(),
   daily: null, dailyInfo: null, dailyTimer: null, queue: { active: false, timer: null },
   blocked: new Set(), confirmSent: new Set(), recordOpen: false,
   party: null, partyTimer: null, partyEntering: '', partyEnteredRoom: '', partyEnterFailed: '',
   weeklyInfo: null, seedActive: null, pendingSeed: '', challengeRun: null, replaySent: new Set(),
-  myReports: null,
+  myReports: null, expedition: null,
 };
 
 const modeName = (mode) => (MODES[mode] || MODES.coop).name;
 const isPveMode = (mode) => mode === 'coop' || mode === 'survival';
 const mapName = (id, fallback = 'Abyss Mine') => getMapDef(id)?.name || fallback;
 const clampPct = (n) => Math.max(0, Math.min(100, Number(n) || 0));
+// The desktop app's bundled shell loads this page from disk (file:) or with ?offline=1: solo modes only.
+const OFFLINE_SHELL = location.protocol === 'file:' || new URLSearchParams(location.search).get('offline') === '1';
+// Community Discord invite. Leave empty until the server exists; set an https invite URL to show the link.
+const COMMUNITY_DISCORD_URL = '';
+function applyCommunityLink() {
+  const link = $('discord-link');
+  if (!link) return;
+  let url = null;
+  try { url = COMMUNITY_DISCORD_URL ? new URL(COMMUNITY_DISCORD_URL) : null; } catch { url = null; }
+  if (url && url.protocol === 'https:') { link.href = url.href; link.classList.remove('hidden'); }
+  else { link.classList.add('hidden'); link.removeAttribute('href'); }
+}
 
 function profileSelection(p) {
   const c = p?.cosmetics || {};
@@ -395,6 +408,7 @@ function addLobbyChat(data) {
 // Session start / auth screens
 // ---------------------------------------------------------------------------
 async function boot() {
+  applyCommunityLink();
   state.pid = getPid();
   const params = new URLSearchParams(location.search);
   const q = (params.get('room') || '').toUpperCase().replace(/[^A-Z0-9]/g, '').slice(0, 4);
@@ -402,6 +416,17 @@ async function boot() {
   const sp = (params.get('seed') || '').toUpperCase().replace(/[^A-Z0-9]/g, '').slice(0, 6);
   if (sp.length === 6) state.pendingSeed = sp;
   if (params.get('dev')) sessionStorage.setItem('dd_dev_user', params.get('dev'));
+
+  if (OFFLINE_SHELL) {
+    state.offlineShell = true;
+    $('loading-overlay')?.classList.add('hidden');
+    $('signin-btn')?.classList.add('hidden');
+    const note = document.querySelector('#hero-overlay [data-i18n="hero.note"]');
+    if (note) { note.setAttribute('data-i18n', 'hero.offlineShellNote'); note.textContent = t('hero.offlineShellNote'); }
+    loadMuted(); applyTouchSetting();
+    showScreen('hero');
+    return;
+  }
 
   let session = null;
   try { session = await api.session(); } catch (err) { console.warn('session check failed', err); }
@@ -446,7 +471,7 @@ function stopHomeRefresh() {
 
 function startDailyTimer() {
   if (state.dailyTimer) return;
-  state.dailyTimer = setInterval(() => { if (state.screen === 'home') { renderDailyTimer(); renderWeeklyTimer(); } }, 1000);
+  state.dailyTimer = setInterval(() => { if (state.screen === 'home') { renderDailyTimer(); renderWeeklyTimer(); renderMineNight(); } }, 1000);
 }
 
 function stopDailyTimer() {
@@ -465,7 +490,12 @@ async function refreshHome() {
     api.listRooms(), api.me(), api.leaderboard(Object.keys(lbParams).length ? lbParams : undefined), api.social(), api.challenges(), api.daily(), api.weekly(), api.party(),
   ]);
   state.homeLoading = false;
-  if (roomsRes.status === 'fulfilled') { state.rooms = roomsRes.value.rooms || []; renderRoomList(); }
+  if (roomsRes.status === 'fulfilled') {
+    state.rooms = roomsRes.value.rooms || [];
+    const online = Number(roomsRes.value.online);
+    state.onlineCount = roomsRes.value.online !== undefined && Number.isFinite(online) && online >= 0 ? Math.floor(online) : null;
+    renderOnlineCount(); renderRoomList();
+  }
   else if (roomsRes.reason?.status === 401) { location.reload(); return; }
   else { renderRoomList(roomsRes.reason?.message || 'Could not load open mines.'); }
   if (meRes.status === 'fulfilled') {
@@ -495,6 +525,7 @@ async function refreshHome() {
   else if (!state.weeklyInfo) renderWeekly();
   if (partyRes.status === 'fulfilled') applyParty(partyRes.value?.party || null);
   refreshOfflineImport();
+  renderMineNight();
 }
 
 function renderProfile() {
@@ -701,7 +732,7 @@ async function startDailyRun() {
     state.room = null; state.practice = false; state.offline = false; state.team = 0; state.joinOrder = 0;
     state.color = PLAYER_COLORS[0];
     state.daily = { token: res.token, dayKey: res.dayKey, config: c };
-    state.challengeRun = null; closeReplay();
+    state.challengeRun = null; state.expedition = null; closeReplay();
     syncIdentityToGame();
     showScreen('game');
     game.configureSession({ code: '', pid: state.pid, name: callsign, color: state.color, joinOrder: 0, team: 0, transport: null });
@@ -762,7 +793,11 @@ function applyTextSize(size) {
 function updateCoopTutorialButton() {
   const btn = $('coop-tutorial-btn');
   if (!btn) return;
-  btn.textContent = coopTutorialDone() ? `${t('btn.guidedRun')} ✓` : t('btn.guidedRun');
+  const done = coopTutorialDone();
+  btn.textContent = done ? `${t('btn.guidedRun')} ✓` : t('btn.guidedRun');
+  // New pilots see the guided run as the main action until they finish it once.
+  btn.classList.toggle('btn-primary', !done);
+  btn.classList.toggle('btn-secondary', done);
 }
 
 function startCoopTutorial() {
@@ -770,8 +805,8 @@ function startCoopTutorial() {
   stopPing(); stopQueuePolling(true);
   if (state.socket) { try { state.socket.close(); } catch { /* ignore */ } state.socket = null; }
   state.socketStatus = 'idle'; state.presenceMembers = [];
-  state.room = null; state.practice = false; state.offline = false; state.daily = null; state.challengeRun = null; closeReplay();
-  state.team = 0; state.joinOrder = 0; state.color = PLAYER_COLORS[0];
+  state.room = null; state.practice = false; state.offline = true; state.daily = null; state.challengeRun = null; closeReplay();
+  state.team = 0; state.joinOrder = 0; state.color = PLAYER_COLORS[0]; state.expedition = null;
   const callsign = currentCallsign(); setCallsign(callsign);
   syncIdentityToGame();
   showScreen('game');
@@ -781,9 +816,25 @@ function startCoopTutorial() {
     bots: 0, wingmen: 2, objective: 'core', boss: false, hazards: true, relays: true, modifier: 'none', killLimit: 0, roundMinutes: 0,
     bannerTitle: 'GUIDED FIRST RUN', bannerSub: 'ABYSS MINE // CADET // 2 WINGMEN',
   });
+  api.metric('offline_launch').catch(() => {});
   applyTouchSetting();
   try { history.replaceState(null, '', location.pathname); } catch { /* ignore */ }
   setTimeout(() => { if (state.screen === 'game') { state.tutorial?.start('coop'); tryAutoLock(); } }, 300);
+}
+
+// One-click start from the landing page: no account needed. First visit starts the guided run;
+// after that it drops straight into a default offline Mine Run with two wingmen.
+function playNow() {
+  if (state.busy) return;
+  if (!coopTutorialDone()) { startCoopTutorial(); return; }
+  const set = (id, v) => { const n = $(id); if (n) n.value = String(v); };
+  set('solo-mode', 'coop'); set('solo-map', 'abyss'); set('solo-diff', 'pilot');
+  set('solo-wingmen', '2'); set('solo-objective', 'core'); set('solo-modifier', 'none'); set('solo-bots', '3');
+  const boss = $('solo-boss'); if (boss) boss.checked = true;
+  const hazards = $('solo-hazards'); if (hazards) hazards.checked = true;
+  const cs = $('solo-callsign'); if (cs) cs.value = currentCallsign() || offlineProfile().callsign || savedCallsign() || '';
+  syncSoloFields();
+  startOfflineGame();
 }
 
 // --- Global client error reporting (best effort, max 5 per page load) ---
@@ -892,6 +943,23 @@ function renderWeeklyTimer() {
   const days = Math.floor(s / 86400);
   if (days > 0) timer.textContent = `ENDS IN ${days}D ${pad2(Math.floor((s % 86400) / 3600))}:${pad2(Math.floor((s % 3600) / 60))}`;
   else timer.textContent = `ENDS IN ${pad2(Math.floor(s / 3600))}:${pad2(Math.floor((s % 3600) / 60))}:${pad2(s % 60)} UTC`;
+}
+// --- Mine Night: weekly community window (Saturday 19:00-21:00 UTC), tied to the weekly mine ---
+function mineNightCountdown(ms) {
+  const mins = Math.max(0, Math.ceil(ms / 60000));
+  if (mins < 1) return '<1m';
+  const days = Math.floor(mins / 1440), hours = Math.floor((mins % 1440) / 60), rest = mins % 60;
+  if (days > 0) return `${days}d ${hours}h`;
+  if (hours > 0) return `${hours}h ${rest}m`;
+  return `${rest}m`;
+}
+function renderMineNight() {
+  const node = $('mine-night-status'); if (!node) return;
+  const now = Date.now();
+  const range = mineNightRange(now);
+  const box = $('mine-night');
+  if (box) box.classList.toggle('is-live', !!range.active);
+  node.textContent = range.active ? t('mineNight.live') : t('mineNight.next', { in: mineNightCountdown(range.start - now) });
 }
 async function refreshWeekly() {
   if (!state.user) return;
@@ -1020,6 +1088,7 @@ async function launchChallengeRun(kind, code = '') {
     state.color = PLAYER_COLORS[0];
     const seedTitle = kind === 'seed' ? (state.seedActive?.code === code ? state.seedActive.title : '') : '';
     state.challengeRun = { kind, code: kind === 'seed' ? code : '', token: res.token, config: c, title: seedTitle || code };
+    state.expedition = null;
     syncIdentityToGame();
     showScreen('game');
     game.configureSession({ code: '', pid: state.pid, name: callsign, color: state.color, joinOrder: 0, team: 0, transport: null });
@@ -1206,6 +1275,7 @@ onLanguageChange(() => {
   renderSeed();
   renderReports();
   renderDailyTimer();
+  renderMineNight();
 });
 
 // ---------------------------------------------------------------------------
@@ -1346,13 +1416,20 @@ function syncModifierSelect(select, mode) {
 }
 
 function syncSoloFields() {
-  const mode = $('solo-mode')?.value || 'coop';
+  const rawMode = $('solo-mode')?.value || 'coop';
+  const expedition = rawMode === 'expedition';
+  const mode = expedition ? 'coop' : rawMode;
   const pve = isPveMode(mode);
   const coop = mode === 'coop';
   const pvp = !pve;
   document.querySelectorAll('#solo-overlay .pvp-field').forEach((n) => n.classList.toggle('hidden', !pvp));
   document.querySelectorAll('#solo-overlay .coop-field').forEach((n) => n.classList.toggle('hidden', !coop));
-  // Wingman pickers apply to both PvE modes (Mine Run and Survival).
+  document.querySelectorAll('#solo-overlay .expedition-field').forEach((n) => n.classList.toggle('hidden', !expedition));
+  // Expedition controls the map, difficulty, objective, modifier, boss and hazards itself.
+  document.querySelectorAll('#solo-overlay .expedition-hide').forEach((n) => {
+    n.classList.toggle('hidden', n.classList.contains('coop-field') ? (!coop || expedition) : expedition);
+  });
+  // Wingman pickers apply to both PvE modes (Mine Run and Survival) and Expedition.
   const wingmenLabel = $('solo-wingmen')?.closest('label');
   if (wingmenLabel) wingmenLabel.classList.toggle('hidden', !pve);
   syncModifierSelect($('solo-modifier'), mode);
@@ -1361,6 +1438,8 @@ function syncSoloFields() {
     if (!coop && mapSel.value === 'abyss') mapSel.value = 'arena';
     else if (coop && mapSel.value === 'arena') mapSel.value = 'abyss';
   }
+  const startLabel = $('solo-start-label');
+  if (startLabel) startLabel.textContent = expedition ? t('solo.launchExpedition') : t('solo.launch');
 }
 
 function renderSoloMenu() {
@@ -1392,8 +1471,11 @@ function renderSoloMenu() {
     if (!prof.runs.length) recRoot.append(el('div', 'record-empty', 'No offline sorties logged yet. Pick a mode and launch.'));
     prof.runs.slice(0, 8).forEach((r, i) => {
       const m = MODES[r.mode] || MODES.coop;
-      const tag = r.mode === 'coop' ? (r.outcome === 'complete' ? 'ESCAPED' : 'FAILED') : r.mode === 'survival' ? (r.outcome === 'complete' ? 'SURVIVED' : 'FAILED') : (r.won ? 'WIN' : 'LOSS');
-      recRoot.append(recordRow(i + 1, `${m.name} · ${mapName(r.mapId)}`, String(r.score ?? 0), `${tag} · ${fmtTime(r.duration)}${r.xpGained ? ` · +${r.xpGained} XP` : ''}`));
+      const exp = r.expedition && typeof r.expedition === 'object' ? r.expedition : null;
+      const tag = exp ? `EXPEDITION ${Math.max(0, Number(exp.cleared) || 0)}/${Math.max(1, Number(exp.length) || 3)}`
+        : r.mode === 'coop' ? (r.outcome === 'complete' ? 'ESCAPED' : 'FAILED') : r.mode === 'survival' ? (r.outcome === 'complete' ? 'SURVIVED' : 'FAILED') : (r.won ? 'WIN' : 'LOSS');
+      const title = exp ? `Expedition ${exp.label || ''} · ${mapName(r.mapId)}` : `${m.name} · ${mapName(r.mapId)}`;
+      recRoot.append(recordRow(i + 1, title, String(r.score ?? 0), `${tag} · ${fmtTime(r.duration)}${r.xpGained ? ` · +${r.xpGained} XP` : ''}`));
     });
   }
   syncSoloFields();
@@ -1409,7 +1491,9 @@ function openSoloMenu() {
 }
 
 function startOfflineGame() {
-  const mode = MODES[$('solo-mode')?.value] ? $('solo-mode').value : 'coop';
+  const picked = $('solo-mode')?.value || 'coop';
+  if (picked === 'expedition') { startExpeditionRun(); return; }
+  const mode = MODES[picked] ? picked : 'coop';
   const pve = isPveMode(mode);
   const survival = mode === 'survival';
   const mapId = getMapDef($('solo-map')?.value) ? $('solo-map').value : (mode === 'coop' ? 'abyss' : 'arena');
@@ -1427,7 +1511,7 @@ function startOfflineGame() {
   if (state.socket) { try { state.socket.close(); } catch { /* ignore */ } state.socket = null; }
   state.socketStatus = 'idle'; state.presenceMembers = [];
   state.room = null; state.practice = false; state.offline = true; state.daily = null; state.challengeRun = null; closeReplay(); state.team = 0; state.joinOrder = 0;
-  state.color = PLAYER_COLORS[0];
+  state.color = PLAYER_COLORS[0]; state.expedition = null;
   saveOffline(prof);
   syncIdentityToGame();
   showScreen('game');
@@ -1438,6 +1522,61 @@ function startOfflineGame() {
     ...(survival ? { bannerTitle: 'SURVIVAL', bannerSub: `${mapName(mapId).toUpperCase()} // DEFEND THE REACTOR // 10 WAVES` } : {}),
   });
   api.metric('offline_launch').catch(() => {});
+  applyTouchSetting();
+  try { history.replaceState(null, '', location.pathname); } catch { /* ignore */ }
+  setTimeout(tryAutoLock, 140);
+}
+
+// --- Expedition: chain 3 or 5 offline mines, carrying shield damage and upgrades ---
+function soloWingmenChoice() {
+  return Math.max(0, Math.min(MAX_WINGMEN, Math.floor(Number($('solo-wingmen')?.value) || 0)));
+}
+
+function soloCallsignChoice() {
+  const callsign = cleanCallsign($('solo-callsign')?.value || savedCallsign() || 'Pilot') || 'Pilot';
+  setCallsign(callsign);
+  return callsign;
+}
+
+function startExpeditionRun() {
+  const length = Number($('solo-expedition-length')?.value) === 5 ? 5 : 3;
+  const seed = Math.floor(Math.random() * 0xffffffff) || 1;
+  const plan = buildExpedition({ length, seed });
+  const callsign = soloCallsignChoice();
+  const prof = offlineProfile(); prof.callsign = callsign; saveOffline(prof);
+  state.expedition = {
+    plan, length: plan.length, seed: plan.seed, stageIndex: 0, cleared: 0, wingmen: soloWingmenChoice(),
+    totals: { score: 0, kills: 0, duration: 0 }, carry: null, pendingNext: null, callsign,
+  };
+  launchExpeditionStage(0, null);
+}
+
+function launchExpeditionStage(index, carry) {
+  const exp = state.expedition; if (!exp) return;
+  const stage = exp.plan.stages[index]; if (!stage) return;
+  closeResultsOverlay(); hidePause(); closeGameChat(false); state.inGameChat = false; state.results = null;
+  stopPing();
+  if (state.socket) { try { state.socket.close(); } catch { /* ignore */ } state.socket = null; }
+  state.socketStatus = 'idle'; state.presenceMembers = [];
+  state.room = null; state.practice = false; state.offline = true; state.daily = null; state.challengeRun = null; closeReplay();
+  state.team = 0; state.joinOrder = 0; state.color = PLAYER_COLORS[0];
+  state.tutorial?.stop();
+  exp.stageIndex = index; exp.pendingNext = null;
+  exp.carry = carry ? sanitizeExpeditionCarry(carry) : null;
+  const callsign = exp.callsign || soloCallsignChoice();
+  setCallsign(callsign);
+  syncIdentityToGame();
+  showScreen('game');
+  game.configureSession({ code: '', pid: state.pid, name: callsign, color: state.color, joinOrder: 0, team: 0, transport: null });
+  const opts = {
+    pid: state.pid, name: callsign, color: state.color, mode: 'coop', mapId: stage.mapId, difficulty: stage.difficulty,
+    bots: 0, wingmen: exp.wingmen, objective: stage.objective, boss: stage.boss, hazards: stage.hazards,
+    relays: true, modifier: stage.modifier, killLimit: 0, roundMinutes: 0,
+    expedition: { stage: index + 1, total: exp.length, title: exp.plan.label.toUpperCase() },
+  };
+  if (exp.carry) opts.carry = exp.carry;
+  game.startOffline(opts);
+  if (index === 0) api.metric('offline_launch').catch(() => {});
   applyTouchSetting();
   try { history.replaceState(null, '', location.pathname); } catch { /* ignore */ }
   setTimeout(tryAutoLock, 140);
@@ -1457,6 +1596,18 @@ function renderKeybinds() {
   }
 }
 
+function renderOnlineCount() {
+  const node = $('online-count'); if (!node) return;
+  const raw = state.onlineCount;
+  const n = Number(raw);
+  if (raw === null || raw === undefined || !Number.isFinite(n) || n < 0) {
+    node.textContent = ''; node.classList.add('hidden'); return;
+  }
+  node.classList.remove('hidden');
+  node.textContent = n === 0 ? t('rooms.onlineNone') : n === 1 ? t('rooms.onlineOne', { n }) : t('rooms.onlineMany', { n });
+  node.title = t('rooms.onlineTitle');
+}
+
 function renderRoomList(errorMsg = '') {
   const root = $('room-list');
   if (!root) return;
@@ -1464,7 +1615,7 @@ function renderRoomList(errorMsg = '') {
   if (errorMsg) { root.append(el('div', 'empty-state', errorMsg)); return; }
   if (!state.rooms.length) {
     const box = el('div', 'empty-state');
-    box.append(el('b', '', 'No open mines right now.'), el('span', '', 'Create one and share the 4-letter code with your crew.'));
+    box.append(el('b', '', t('rooms.emptyTitle')), el('span', '', t('rooms.emptySub')));
     root.append(box); return;
   }
   for (const r of state.rooms) {
@@ -1579,6 +1730,8 @@ function renderRecords() {
 function showHero() {
   const back = '/' + (state.returnRoom ? `?room=${state.returnRoom}` : '');
   const link = $('signin-btn'); if (link) link.href = `/auth/freebuff/signin?returnTo=${encodeURIComponent(back)}`;
+  if (state.offlineShell) $('signin-btn')?.classList.add('hidden');
+  applyCommunityLink();
   showScreen('hero');
 }
 
@@ -1599,18 +1752,46 @@ function updateQueueBox(res) {
   if (!txt) return;
   const count = Math.max(1, Number(res?.count) || 1);
   const secs = res?.since ? Math.max(0, Math.floor((Date.now() - Number(res.since)) / 1000)) : 0;
-  txt.textContent = `Searching for a crew… (${count} pilot${count === 1 ? '' : 's'} waiting${secs >= 3 ? ` · ${secs}s` : ''})`;
+  const secText = secs >= 3 ? ` · ${secs}s` : '';
+  txt.textContent = count === 1
+    ? t('queue.waitingWingOne', { secs: secText })
+    : t('queue.waitingWingMany', { n: count, secs: secText });
 }
 
 async function enterQueuedRoom(res) {
   stopQueuePolling(false);
   const room = res?.room; if (!room) return;
+  const solo = !!res.solo;
   if (res.matched) appToast(t('toast.crewFound', { code: room.code }), 'good');
+  else if (solo) appToast(t('toast.soloWingmen'), 'good');
   else if (res.opened) appToast('No open mines. Opened a new one — share the code!', 'good');
   else appToast(t('toast.joiningCrew', { code: room.code }), 'good');
   state.room = room; state.results = null;
   history.replaceState(null, '', `/?room=${room.code}`);
   await enterRoom(room.status === 'playing');
+  // A lone pilot hosts a quick-play room with wingman bots: start the match without a lobby wait.
+  if (solo && room.isHost) setTimeout(() => { autoLaunchQuickPlay(room.code); }, 800);
+}
+
+async function autoLaunchQuickPlay(code, attempt = 0) {
+  const room = state.room;
+  if (!code || !room || room.code !== code || state.screen !== 'room' || !room.isHost) return;
+  if (room.status === 'playing') return;
+  // A quick click (READY, settings) can hold the busy flag for a moment: retry briefly before giving up.
+  if (state.busy) {
+    if (attempt < 3) setTimeout(() => { autoLaunchQuickPlay(code, attempt + 1); }, 600);
+    else appToast(t('toast.soloLaunchFail'), 'warn');
+    return;
+  }
+  state.busy = true;
+  try {
+    const res = await api.startRoom(code);
+    if (state.room?.code === code) handleStartFromResponse(res);
+  } catch {
+    appToast(t('toast.soloLaunchFail'), 'warn');
+  } finally {
+    state.busy = false;
+  }
 }
 
 function startQueuePolling(initial) {
@@ -1820,7 +2001,7 @@ function startMatch(info) {
   adoptRoomCallsign(state.room);
   const self = state.room.members.find((m) => m.self);
   if (self) { state.joinOrder = self.index; state.team = self.team === 1 ? 1 : 0; state.color = PLAYER_COLORS[state.joinOrder % PLAYER_COLORS.length]; }
-  state.practice = false; state.daily = null; state.challengeRun = null; state.offline = false;
+  state.practice = false; state.daily = null; state.challengeRun = null; state.offline = false; state.expedition = null;
   state.room.status = 'playing'; state.room.matchId = info.matchId; state.room.seed = info.seed;
   state.room.mode = info.mode; state.room.difficulty = info.difficulty;
   if (info.mapId) state.room.map = info.mapId;
@@ -2072,7 +2253,22 @@ function showResultsOverlay(summary) {
   if (!summary) return;
   state.results = summary; state.resultsOpen = true;
   hidePause(); stopGameChatOnly(); game.releaseLock();
+  const exp = state.expedition;
+  const expPending = !!(exp && Number.isInteger(exp.pendingNext) && exp.pendingNext > 0);
+  const expFinished = !!(summary && summary.expeditionSummary);
   const out = outcomeText(summary);
+  if (expPending) {
+    const nextStage = exp.plan.stages[exp.pendingNext];
+    out.kicker = `EXPEDITION ${String(exp.plan.label || '').toUpperCase()} // MINE ${exp.stageIndex + 1} OF ${exp.length} CLEARED`;
+    out.title = 'MINE CLEARED';
+    out.cls = 'good';
+    out.sub = `${mapName(summary.mapId, summary.mapName || 'Abyss Mine')} is silent. Shield and upgrades carry to ${mapName(nextStage?.mapId)}.`;
+  } else if (expFinished) {
+    out.kicker = `EXPEDITION ${String(summary.expeditionLabel || '').toUpperCase()} // ${summary.expeditionCleared || 0} OF ${summary.expeditionLength || 3} MINES`;
+    out.title = summary.expeditionWon ? 'EXPEDITION COMPLETE' : 'EXPEDITION FAILED';
+    out.cls = summary.expeditionWon ? 'gold' : 'bad';
+    out.sub = summary.expeditionWon ? `The full descent is clear — ${summary.expeditionSummary}.` : `The descent ends here — ${summary.expeditionSummary}.`;
+  }
   $('results-kicker').textContent = out.kicker;
   $('results-title').textContent = out.title;
   $('results-title').className = out.cls;
@@ -2081,7 +2277,16 @@ function showResultsOverlay(summary) {
   fillAwards($('results-awards'), summaryAwards(summary));
   const suffix = state.offline ? ' Offline sortie saved on this device.' : summary.dailyResult ? ' Mine of the Day run.' : summary.challengeKind === 'weekly' ? ' Weekly community seed run.' : summary.challengeKind === 'seed' ? ' Seed challenge run.' : state.room ? ' The host can launch another sortie from the crew lobby.' : ' Practice range runs are not ranked.';
   const note = $('results-note');
-  if (note) note.textContent = `${modeName(summary.mode)} · ${mapName(summary.mapId, summary.mapName || 'Abyss Mine')} · ${fmtTime(summary.duration)} mission time · ${summary.players?.length || 0} pilots logged.${suffix}`;
+  if (note) {
+    if (expPending) {
+      const nextStage = exp.plan.stages[exp.pendingNext];
+      note.textContent = `Expedition ${exp.plan.label} · mine ${exp.stageIndex + 1} of ${exp.length} cleared · ${fmtTime(summary.duration)} mine time. Shield and upgrades carry to ${mapName(nextStage?.mapId)} (mine ${exp.pendingNext + 1} of ${exp.length}).`;
+    } else if (expFinished) {
+      note.textContent = `Expedition ${summary.expeditionLabel || ''} · ${summary.expeditionSummary} · ${fmtTime(summary.duration)} total mission time. Offline sortie saved on this device.`;
+    } else {
+      note.textContent = `${modeName(summary.mode)} · ${mapName(summary.mapId, summary.mapName || 'Abyss Mine')} · ${fmtTime(summary.duration)} mission time · ${summary.players?.length || 0} pilots logged.${suffix}`;
+    }
+  }
   const xpEl = $('results-xp');
   if (xpEl) {
     if (summary.xpGained !== undefined && summary.xpGained !== null) {
@@ -2090,16 +2295,23 @@ function showResultsOverlay(summary) {
       xpEl.classList.remove('hidden');
     } else xpEl.classList.add('hidden');
   }
+  const nextBtn = $('results-next-btn');
+  if (nextBtn) nextBtn.classList.toggle('hidden', !expPending);
+  const nextLabel = $('results-next-label');
+  if (nextLabel) nextLabel.textContent = expPending ? t('results.nextMineN', { n: exp.pendingNext + 1, m: exp.length }) : t('results.nextMine');
   const lobbyBtn = $('results-lobby-btn');
-  if (lobbyBtn) lobbyBtn.innerHTML = state.room ? `<span class="btn-ico">▸</span> ${t('results.lobby')}` : `<span class="btn-ico">▸</span> ${t('results.lobbyHome')}`;
+  if (lobbyBtn) {
+    lobbyBtn.innerHTML = state.room ? `<span class="btn-ico">▸</span> ${t('results.lobby')}` : `<span class="btn-ico">▸</span> ${t('results.lobbyHome')}`;
+    lobbyBtn.classList.toggle('hidden', expPending);
+  }
   const leaveBtn = $('results-leave-btn');
-  if (leaveBtn) leaveBtn.classList.toggle('hidden', !state.room);
+  if (leaveBtn) leaveBtn.classList.toggle('hidden', !state.room || expPending);
   const shareBtn = $('results-share-btn');
-  if (shareBtn) shareBtn.classList.toggle('hidden', !state.user);
+  if (shareBtn) shareBtn.classList.toggle('hidden', !state.user || expPending);
   const shareBox = $('results-share');
   if (shareBox) shareBox.classList.add('hidden');
   const replayBtn = $('results-replay-btn');
-  const canReplay = !!(state.room && (summary.matchId || state.room.matchId) && !state.offline && !summary.dailyResult && !summary.challengeKind && !state.practice);
+  const canReplay = !!(state.room && (summary.matchId || state.room.matchId) && !state.offline && !summary.dailyResult && !summary.challengeKind && !state.practice && !expPending);
   if (replayBtn) replayBtn.classList.toggle('hidden', !canReplay);
   $('results-overlay').classList.remove('hidden');
 }
@@ -2110,7 +2322,81 @@ function closeResultsOverlay() {
   $('results-overlay')?.classList.add('hidden');
 }
 
+// --- Expedition stage end: carry shield damage and upgrades to the next mine, or finish the run ---
+function handleExpeditionEnd(summary) {
+  const exp = state.expedition; if (!exp) return;
+  const stage = exp.plan.stages[exp.stageIndex] || exp.plan.stages[0];
+  const meRow = (summary.players || []).find((p) => p.pid === state.pid) || { score: summary.score || 0, kills: 0, escaped: summary.outcome === 'complete' ? 1 : 0 };
+  exp.totals.score += Math.max(0, Math.round(Number(meRow.score) || 0));
+  exp.totals.kills += Math.max(0, Math.round(Number(meRow.kills) || 0));
+  exp.totals.duration += Math.max(0, Math.round(Number(summary.duration) || 0));
+  const success = summary.outcome === 'complete' && !!meRow.escaped;
+  if (success && exp.stageIndex < exp.length - 1) {
+    let rawCarry = null;
+    try { rawCarry = typeof game.getExpeditionCarry === 'function' ? game.getExpeditionCarry() : null; } catch { rawCarry = null; }
+    exp.carry = sanitizeExpeditionCarry(rawCarry);
+    exp.cleared = Math.max(exp.cleared, exp.stageIndex + 1);
+    exp.pendingNext = exp.stageIndex + 1;
+    const next = exp.plan.stages[exp.pendingNext];
+    const enriched = {
+      ...summary, expeditionLabel: exp.plan.label, expeditionLength: exp.length, expeditionCleared: exp.cleared,
+      expeditionStage: exp.stageIndex + 1, expeditionNextMap: mapName(next.mapId),
+    };
+    state.results = enriched; state.resultsOpen = true;
+    showResultsOverlay(enriched);
+    return;
+  }
+  finishExpedition(success, summary, stage);
+}
+
+function finishExpedition(won, summary, stage) {
+  const exp = state.expedition; if (!exp) return;
+  if (won) exp.cleared = Math.max(exp.cleared, exp.stageIndex + 1);
+  const cleared = Math.max(0, Math.min(exp.length, exp.cleared));
+  const totals = exp.totals;
+  const prof = offlineProfile();
+  const levelBefore = levelFromXp(prof.xp);
+  const outcome = won ? 'complete' : 'failed';
+  const base = runXp({
+    mode: 'coop', difficulty: stage.difficulty, outcome,
+    score: totals.score, kills: totals.kills, escaped: won, won, duration: totals.duration,
+  });
+  const multiplier = cleared <= 0 ? 1 : expeditionXpMultiplier(Math.min(exp.length - 1, cleared - 1), exp.length);
+  const xpGained = Math.max(0, Math.round(base * multiplier));
+  prof.xp += xpGained;
+  const unlocks = newUnlocks(levelBefore, levelFromXp(prof.xp));
+  const importRun = {
+    mode: 'coop', mapId: stage.mapId, difficulty: stage.difficulty, outcome,
+    score: totals.score, kills: totals.kills, duration: totals.duration, escaped: !!won, won: !!won,
+    expedition: { length: exp.length, cleared },
+  };
+  const label = exp.plan.label;
+  prof.runs.unshift({
+    ...summary, mode: 'coop', mapId: stage.mapId, mapName: mapName(stage.mapId), difficulty: stage.difficulty,
+    outcome, score: totals.score, kills: totals.kills, duration: totals.duration, escaped: won ? 1 : 0,
+    won: won ? 1 : 0, xpGained, importRun, when: Date.now(),
+    expedition: { label, length: exp.length, cleared },
+  });
+  prof.runs = prof.runs.slice(0, 30);
+  saveOffline(prof);
+  const clearedText = `${cleared}/${exp.length} mines`;
+  const summaryLine = won ? `${clearedText} · expedition complete` : `${clearedText} · failed at mine ${exp.stageIndex + 1}`;
+  const players = (summary.players || []).map((p) => (p && p.pid === state.pid ? { ...p, score: totals.score, kills: totals.kills } : p));
+  const enriched = {
+    ...summary, mode: 'coop', outcome, score: totals.score, duration: totals.duration, players,
+    xpGained, unlocks, offlineSaved: true,
+    expeditionLabel: label, expeditionWon: won, expeditionCleared: cleared, expeditionLength: exp.length, expeditionSummary: summaryLine,
+  };
+  state.expedition = null;
+  state.results = enriched; state.resultsOpen = true;
+  showResultsOverlay(enriched);
+  if (unlocks.length) appToast(t('toast.levelUpUnlocked', { list: unlocks.map((u) => u.name).join(', ') }), 'good');
+  appToast(won ? t('toast.expeditionComplete', { label, cleared: clearedText }) : t('toast.expeditionFailed', { cleared: clearedText }), won ? 'good' : 'warn');
+  api.metric('offline_finish').catch(() => {});
+}
+
 function handleOfflineEnd(summary) {
+  if (state.expedition) { handleExpeditionEnd(summary); return; }
   const prof = offlineProfile();
   const meRow = (summary.players || []).find((p) => p.pid === state.pid) || { score: summary.score || 0, kills: 0, escaped: summary.outcome === 'complete' ? 1 : 0 };
   const levelBefore = levelFromXp(prof.xp);
@@ -2632,7 +2918,7 @@ function cleanupLocal() {
   state.connectionId = null; state.socketStatus = 'idle'; state.presenceMembers = [];
   closeResultsOverlay(); hidePause(); closeGameChat(false); closeReplay();
   state.room = null; state.results = null; state.resultsOpen = false; state.inGameChat = false;
-  state.practice = false; state.offline = false; state.daily = null; state.challengeRun = null; state.team = 0; state.rebindAction = null; state.invited.clear();
+  state.practice = false; state.offline = false; state.daily = null; state.challengeRun = null; state.team = 0; state.rebindAction = null; state.invited.clear(); state.expedition = null;
   state.tutorial?.stop();
   state.confirmSent.clear(); state.finishSent.clear(); state.replaySent.clear();
   game.leaveSession();
@@ -2651,7 +2937,7 @@ function startPractice(withTutorial = false) {
   stopPing();
   if (state.socket) { try { state.socket.close(); } catch { /* ignore */ } state.socket = null; }
   state.socketStatus = 'idle'; state.presenceMembers = [];
-  state.room = null; state.practice = true; state.offline = false; state.daily = null; state.challengeRun = null; closeReplay(); state.team = 0; state.joinOrder = 0;
+  state.room = null; state.practice = true; state.offline = false; state.daily = null; state.challengeRun = null; closeReplay(); state.team = 0; state.joinOrder = 0; state.expedition = null;
   state.color = PLAYER_COLORS[0];
   const callsign = currentCallsign(); setCallsign(callsign);
   syncIdentityToGame();
@@ -2718,8 +3004,23 @@ $('chat-input')?.addEventListener('keydown', (e) => {
 });
 $('chat-input')?.addEventListener('blur', () => { if (state.inGameChat) closeGameChat(false); });
 $('resume-btn')?.addEventListener('click', resumeFromPause);
-$('pause-leave-btn')?.addEventListener('click', () => { if (state.offline || state.practice || state.daily) cleanupLocal(); else leaveRoom(); });
+$('pause-leave-btn')?.addEventListener('click', () => {
+  // Leaving an expedition mid-mine abandons the cleared stages, so ask first.
+  if (state.expedition && state.screen === 'game') {
+    if (!window.confirm(t('confirm.abandonExpedition'))) return;
+    state.expedition = null;
+  }
+  if (state.offline || state.practice || state.daily) cleanupLocal(); else leaveRoom();
+});
 $('results-lobby-btn')?.addEventListener('click', closeResultsToRoom);
+$('results-next-btn')?.addEventListener('click', () => {
+  const exp = state.expedition;
+  if (!exp || !Number.isInteger(exp.pendingNext) || exp.pendingNext <= 0) return;
+  const next = exp.pendingNext;
+  const carry = exp.carry;
+  closeResultsOverlay();
+  launchExpeditionStage(next, carry);
+});
 $('results-leave-btn')?.addEventListener('click', () => leaveRoom());
 $('results-card-btn')?.addEventListener('click', async () => {
   const sum = state.results; if (!sum) return;
@@ -2773,6 +3074,7 @@ $('pilot-bay-btn')?.addEventListener('click', async () => {
 });
 $('pilot-close-btn')?.addEventListener('click', () => $('pilot-overlay')?.classList.add('hidden'));
 $('hero-offline-btn')?.addEventListener('click', () => openSoloMenu());
+$('hero-play-btn')?.addEventListener('click', () => playNow());
 $('home-offline-btn')?.addEventListener('click', () => openSoloMenu());
 $('offline-import-btn')?.addEventListener('click', () => { importOfflineProgress(); });
 $('offline-dismiss-btn')?.addEventListener('click', () => {
@@ -2916,7 +3218,7 @@ for (const btn of document.querySelectorAll('.install-app-btn')) {
     syncInstallButtons();
   });
 }
-if ('serviceWorker' in navigator) {
+if ('serviceWorker' in navigator && location.protocol !== 'file:' && !OFFLINE_SHELL) {
   const register = () => { navigator.serviceWorker.register('./sw.js', { scope: './' }).catch((err) => console.warn('service worker failed', err)); };
   if (document.readyState === 'complete') register(); else window.addEventListener('load', register, { once: true });
 }

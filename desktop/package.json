@@ -1,16 +1,20 @@
 {
   "name": "deep-descent",
   "productName": "Deep Descent",
-  "version": "1.1.1",
+  "version": "1.2.0",
   "description": "Deep Descent - 3D 6DOF mine shooter",
   "author": "DCMiner-80",
   "homepage": "https://github.com/DCMiner-80/deep-descent",
   "private": true,
   "main": "main.cjs",
   "scripts": {
+    "prepare:web": "node prepare-offline.mjs",
     "start": "electron .",
+    "predist:win": "node prepare-offline.mjs",
     "dist:win": "electron-builder --win --x64 --publish never",
+    "predist:linux": "node prepare-offline.mjs",
     "dist:linux": "electron-builder --linux --x64 --publish never",
+    "predist:mac": "node prepare-offline.mjs",
     "dist:mac": "electron-builder --mac --publish never"
   },
   "build": {
@@ -22,7 +26,9 @@
     },
     "files": [
       "main.cjs",
-      "package.json"
+      "offline.cjs",
+      "package.json",
+      "web/**"
     ],
     "asar": true,
     "win": {

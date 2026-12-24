@@ -146,7 +146,7 @@ test('blocks stop room joins, friend requests, invites and queue matches', async
   const listed = makeEnv();
   const rooms = await worker.fetch(req('/api/rooms', { user: 'alice' }), listed.env);
   assert.equal(rooms.status, 200);
-  assert.deepEqual(await rooms.json(), { rooms: [] });
+  assert.deepEqual(await rooms.json(), { rooms: [], online: 1 });
   const roomSql = allCalls(listed.calls, /FROM rooms r\s+WHERE r.status IN/i)[0];
   assert.match(roomSql.sql, /NOT EXISTS \(SELECT 1 FROM blocks b WHERE \(b\.blocker_sub = \? AND b\.blocked_sub = r\.host_sub\) OR \(b\.blocker_sub = r\.host_sub AND b\.blocked_sub = \?\)\)/);
   assert.deepEqual(roomSql.args.slice(-3), ['dev:alice', 'dev:alice', 'dev:alice']);
