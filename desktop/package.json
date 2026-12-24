@@ -4,6 +4,7 @@
   "version": "1.0.0",
   "description": "Deep Descent - 3D 6DOF mine shooter",
   "author": "DCMiner-80",
+  "homepage": "https://github.com/DCMiner-80/deep-descent",
   "private": true,
   "main": "main.cjs",
   "scripts": {

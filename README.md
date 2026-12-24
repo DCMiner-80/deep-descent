@@ -11,7 +11,7 @@ Windows, Linux and macOS builds are on the [Releases page](https://github.com/DC
 | OS | File |
 | --- | --- |
 | Windows (x64) | `Deep-Descent-Setup-<version>.exe` installer |
-| Linux (x64) | `Deep-Descent-<version>-linux-x64.AppImage` or `.deb` |
+| Linux (x64) | `Deep-Descent-<version>-linux-x86_64.AppImage` or `Deep-Descent-<version>-linux-amd64.deb` |
 | macOS (Intel and Apple silicon) | `Deep-Descent-<version>-mac-x64.dmg`, `-mac-arm64.dmg` or `.zip` |
 
 The desktop app is a thin Electron window that opens the live game site (https://deep-descent-x0e4wn.freebuff.site). Online rooms, accounts and offline modes work the same as in the browser. Desktop data (offline progress, settings) is kept in the app profile folder, separate from the browser.
