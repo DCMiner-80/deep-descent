@@ -815,12 +815,25 @@ function authFor(env) {
   return authCache.get(key);
 }
 
+const SCHEMA_RETRY_MS = 75;
+
 function ensureSchema(env) {
   if (!schemaPromise) {
-    schemaPromise = (async () => {
-      for (const sql of SCHEMA) await env.DB.prepare(sql).run();
+    const apply = async () => {
+      // One batch is a single round trip and a single transaction; sequential DDL on a cold isolate is slow and flaky.
+      if (typeof env.DB.batch === 'function') await env.DB.batch(SCHEMA.map((sql) => env.DB.prepare(sql)));
+      else for (const sql of SCHEMA) await env.DB.prepare(sql).run();
       for (const sql of MIGRATIONS) {
         try { await env.DB.prepare(sql).run(); } catch { /* column already exists */ }
+      }
+    };
+    // Concurrent callers share this promise through both attempts; a final failure clears it so the next request retries.
+    schemaPromise = (async () => {
+      try {
+        await apply();
+      } catch (firstErr) {
+        await new Promise((resolve) => setTimeout(resolve, SCHEMA_RETRY_MS));
+        await apply();
       }
     })().catch((err) => { schemaPromise = null; throw err; });
   }
@@ -3535,7 +3548,8 @@ export default {
         if (reqUrl.pathname === '/api/realtime/socket' && req.method === 'GET' && (req.headers.get('Upgrade') || '').toLowerCase() === 'websocket') {
           return proxyRealtimeSocket(req, env);
         }
-        await ensureSchema(env);
+        // Static assets and the health check never touch the database, so a schema hiccup must not break them.
+        if (reqUrl.pathname.startsWith('/api/') && reqUrl.pathname !== '/api/health') await ensureSchema(env);
         let user = null;
         if (dev) user = devUserFrom(req);
         else {

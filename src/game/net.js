@@ -190,6 +190,11 @@ export class RoomSocket {
     });
   }
 
+  // True while the socket is open (not while connecting or reconnecting).
+  get connected() {
+    return this.status === 'connected' && !!this.conn;
+  }
+
   broadcast(event, data) {
     if (!this.conn) return false;
     return this.conn.broadcast(event, data);

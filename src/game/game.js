@@ -1334,7 +1334,14 @@ export class Game {
       batch.g = this.hostSim.meta();
       if (enemy.length) batch.e = enemy;
     }
-    this.transport.broadcast('batch', batch);
+    const sent = this.transport.broadcast('batch', batch);
+    // The realtime socket drops a batch when its send buffer is over 64 KiB. Keep the gameplay
+    // events for the next batch while the link is up so guests do not miss kills and wave bonuses.
+    // When the link is down they are dropped, so they cannot be replayed twice after a resync.
+    if (sent === false && events.length && this.transport.connected === true) {
+      this.outEvents.unshift(...events);
+      if (this.outEvents.length > 400) this.outEvents.splice(0, this.outEvents.length - 400);
+    }
   }
 
   sendSyncTo(toPid) {

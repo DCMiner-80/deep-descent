@@ -6,7 +6,7 @@ const { app, BrowserWindow, Menu, session, shell } = require('electron');
 
 const APP_URL = process.env.DD_URL || 'https://deep-descent-x0e4wn.freebuff.site';
 const APP_ORIGIN = new URL(APP_URL).origin;
-const ALLOWED_PERMISSIONS = new Set(['pointerLock', 'fullscreen', 'notifications', 'clipboard-sanitized-write']);
+const ALLOWED_PERMISSIONS = new Set(['pointerLock', 'fullscreen', 'automatic-fullscreen', 'notifications', 'clipboard-sanitized-write']);
 
 let win = null;
 
@@ -44,11 +44,11 @@ function configurePermissions() {
   // Only the game origin gets these permissions; sign-in redirects and any other page get none.
   ses.setPermissionRequestHandler((wc, permission, callback, details) => {
     const origin = (details && details.requestingOrigin) || originOfWebContents(wc);
-    callback(ALLOWED_PERMISSIONS.has(permission) && origin === APP_ORIGIN);
+    callback(ALLOWED_PERMISSIONS.has(permission) && isAppOrigin(origin));
   });
   ses.setPermissionCheckHandler((wc, permission, requestingOrigin) => {
     const origin = requestingOrigin || originOfWebContents(wc);
-    return ALLOWED_PERMISSIONS.has(permission) && origin === APP_ORIGIN;
+    return ALLOWED_PERMISSIONS.has(permission) && isAppOrigin(origin);
   });
 }
 
@@ -83,6 +83,18 @@ function createWindow() {
     if (target.protocol === 'https:' && isAuthHost(target.hostname)) return;
     event.preventDefault();
     if (target.protocol === 'https:' || target.protocol === 'http:') shell.openExternal(url).catch(() => {});
+  });
+
+  // will-navigate does not fire for about: URLs, so a page can blank the window. Bring the app back if that happens.
+  win.webContents.on('did-navigate', (_event, url) => {
+    if (!win || win.isDestroyed()) return;
+    let target;
+    try { target = new URL(url); } catch { target = null; }
+    if (!target) return;
+    if (target.origin === APP_ORIGIN) return;
+    if (target.protocol === 'https:' && isAuthHost(target.hostname)) return;
+    if (target.protocol === 'data:') return; // offline retry page
+    win.loadURL(APP_URL).catch(() => {});
   });
 
   // Show a small retry page when the site cannot be reached (ignore aborted loads, error -3).
