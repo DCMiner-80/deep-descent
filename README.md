@@ -4,6 +4,22 @@ Deep Descent is a browser-based 3D 6DOF mine shooter inspired by classic Descent
 
 **Play now:** https://deep-descent-x0e4wn.freebuff.site
 
+## Download desktop app
+
+Windows, Linux and macOS builds are on the [Releases page](https://github.com/DCMiner-80/deep-descent/releases/latest).
+
+| OS | File |
+| --- | --- |
+| Windows (x64) | `Deep-Descent-Setup-<version>.exe` installer |
+| Linux (x64) | `Deep-Descent-<version>-linux-x64.AppImage` or `.deb` |
+| macOS (Intel and Apple silicon) | `Deep-Descent-<version>-mac-x64.dmg`, `-mac-arm64.dmg` or `.zip` |
+
+The desktop app is a thin Electron window that opens the live game site (https://deep-descent-x0e4wn.freebuff.site). Online rooms, accounts and offline modes work the same as in the browser. Desktop data (offline progress, settings) is kept in the app profile folder, separate from the browser.
+
+Releases are not code-signed. On Windows, if SmartScreen warns, pick **More info** then **Run anyway**. On macOS, right-click the app and pick **Open**, or allow it in **System Settings → Privacy & Security**. On Linux, run the AppImage or install the `.deb`.
+
+Desktop source is in `desktop/`. Build from source with `cd desktop && npm ci && npm run dist:win` (or `dist:linux`, `dist:mac`). Pushing a `v*` tag runs `.github/workflows/release.yml`, builds all three platforms and creates a GitHub Release.
+
 ## Features
 
 ### Game modes
