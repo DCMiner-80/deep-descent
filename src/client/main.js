@@ -252,6 +252,7 @@ function showScreen(name) {
 // Game construction and transport callbacks
 // ---------------------------------------------------------------------------
 const transport = {
+  get connected() { return !!state.socket && state.socket.connected; },
   broadcast(event, data) { return state.socket ? state.socket.broadcast(event, data) : false; },
 };
 
