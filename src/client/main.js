@@ -2192,6 +2192,10 @@ function confirmOwnResult(summary, roomCode = '') {
   }).then((res) => {
     if (res?.profile) { state.profile = res.profile; syncIdentityToGame(); renderProfile(); }
     if (res?.xpGained) appToast(`+${res.xpGained} XP confirmed.`, 'good');
+    // The pilot who confirmed (not the one who logged the run) also sees the XP on the results card.
+    if (res?.xpGained && state.results && Number(state.results.matchId) === Number(matchId)) {
+      updateResults({ ...state.results, xpGained: res.xpGained, unlocks: res.unlocks || [] });
+    }
   }).catch(() => { /* the server awards unconfirmed rows after its grace period */ });
 }
 

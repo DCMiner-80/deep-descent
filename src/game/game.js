@@ -1112,6 +1112,12 @@ export class Game {
     return s;
   }
 
+  // Survival wave bonuses go to every pilot on every client, so the host's copy of a guest's score matches the guest's own.
+  awardPilotsScore(amount) {
+    this.ensureScore(this.pid).score += amount;
+    for (const pl of this.players.values()) if (!pl.bot) this.ensureScore(pl.pid).score += amount;
+  }
+
   teamOf(pid) {
     if (!pid) return 0;
     if (pid === this.pid) return this.team || 0;
@@ -2035,7 +2041,7 @@ export class Game {
         const n = Math.max(0, ev[1] | 0);
         this.audio.tone?.({ type: 'triangle', freq: 520, endFreq: 880, dur: 0.25, gain: 0.045 });
         if (n > 0) {
-          this.ensureScore(this.pid).score += SURVIVAL.winScore;
+          this.awardPilotsScore(SURVIVAL.winScore);
           this.addToast(`WAVE ${n} CLEARED  +${SURVIVAL.winScore}`, 'good');
           this.addFeed(`WAVE ${n} CLEARED — REACTOR HOLDING`, 'good');
           this.audio.kill?.();
@@ -2069,8 +2075,8 @@ export class Game {
         const ip = this.world?.intel?.pos || [0, 0, 0];
         this.spawnSparkBurst(ip, '#ffd24a', 18, 6);
         this.audio.pickup();
+        this.ensureScore(pid).score += INTEL.score;
         if (pid === this.pid) {
-          this.ensureScore(this.pid).score += INTEL.score;
           this.addToast(`INTEL CORE RECOVERED  +${INTEL.score}`, 'good');
           this.addFeed(`${this.name} RECOVERED THE INTEL CORE +${INTEL.score}`, 'self');
         } else {
