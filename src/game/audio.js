@@ -37,6 +37,7 @@ export class GameAudio {
     this.musicBus = null;
     this.musicFx = null;
     this.music = null;
+    this.musicPaused = false;
     // 3D listener for positioned sounds (updated from the camera every frame).
     this.listener = { x: 0, y: 0, z: 0, fx: 0, fy: 0, fz: -1, ux: 0, uy: 1, uz: 0 };
   }
@@ -136,7 +137,9 @@ export class GameAudio {
       this.musicBus = this.ctx.createGain();
       const t = this.ctx.currentTime;
       this.musicBus.gain.setValueAtTime(0.0001, t);
-      this.musicBus.gain.linearRampToValueAtTime(Math.max(0.0001, this.musicVolume), t + 1.6);
+      // Stay silent if the landing trailer is already playing; otherwise fade the music in.
+      const musicTarget = this.musicPaused ? 0.0001 : Math.max(0.0001, this.musicVolume);
+      this.musicBus.gain.linearRampToValueAtTime(musicTarget, t + 1.6);
       this.musicBus.connect(this.master);
       // Dotted-8th echo shared by the arpeggio and lead.
       const delay = this.ctx.createDelay(1);
@@ -167,8 +170,19 @@ export class GameAudio {
     if (this.musicBus && this.ctx) {
       const t = this.ctx.currentTime;
       this.musicBus.gain.cancelScheduledValues(t);
-      this.musicBus.gain.setTargetAtTime(this.musicVolume, t, 0.06);
+      this.musicBus.gain.setTargetAtTime(this.musicPaused ? 0.0001 : this.musicVolume, t, 0.06);
     }
+  }
+
+  // Silence or restore the music bus without touching sound effects or the trailer video.
+  // The landing page calls this while the trailer plays so only the trailer audio is heard.
+  setMusicPaused(paused) {
+    this.musicPaused = !!paused;
+    if (!this.musicBus || !this.ctx) return;
+    const t = this.ctx.currentTime;
+    const g = this.musicBus.gain;
+    g.cancelScheduledValues(t);
+    g.setTargetAtTime(this.musicPaused ? 0.0001 : Math.max(0.0001, this.musicVolume), t, this.musicPaused ? 0.04 : 0.18);
   }
 
   tone({ type = 'sine', freq = 440, endFreq = null, dur = 0.15, gain = 0.08, delay = 0, pan = 0, pos = null, spatial = null }) {

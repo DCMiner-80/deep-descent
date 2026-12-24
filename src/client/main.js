@@ -3197,7 +3197,19 @@ window.addEventListener('keydown', (e) => {
   }
 });
 
-document.addEventListener('pointerdown', () => { game.audio.init(); }, { once: false, passive: true });
+// The landing trailer has its own sound. While it plays, keep the game music bus silent.
+(() => {
+  const trailer = $('trailer-video');
+  if (!trailer) return;
+  const syncTrailerAudio = () => game.audio.setMusicPaused(!trailer.paused && !trailer.ended);
+  for (const name of ['play', 'playing', 'pause', 'ended']) trailer.addEventListener(name, syncTrailerAudio);
+  syncTrailerAudio();
+})();
+document.addEventListener('pointerdown', (e) => {
+  // Clicks on the trailer controls must not start the music; the trailer plays its own audio.
+  if (e.target && typeof e.target.closest === 'function' && e.target.closest('#trailer-video')) return;
+  game.audio.init();
+}, { once: false, passive: true });
 window.addEventListener('focus', () => { if (state.screen === 'room' && state.room) refreshRoomSilent(true).then(() => { if (state.screen === 'room') renderRoom(); }); });
 
 // ---------------------------------------------------------------------------

@@ -356,6 +356,8 @@ Run `npm run check` to verify syntax, HUD ID consistency, game method resolution
 
 **Signed-in home (local, real Worker + D1 + realtime):** Two dev guest sessions were run in headless Chrome against the local Worker with the real D1 database and realtime helper. Alice's home showed "1 pilot online" and no open rooms. After Bob signed in, the count changed to "2 pilots online"; Bob created an open room "Night Shift QA" (code 3KHH, Mine Run, Abyss Mine, Lobby), and Alice's home then showed "2 pilots online" and the room card "3KHH Night Shift QA … Pilot · 1/8 pilots · host bob … JOIN" with no console errors. `/api/rooms` returned the same room and `online: 2`.
 
+**Trailer audio (local check):** In headless Chrome with real clicks on the built landing page, the page music ran at gain 0.5, dropped to 0.0001 while the trailer played (trailer audio stayed unmuted and decoding), and returned to about 0.49 when the trailer paused. Clicking the trailer on a fresh page did not start the music. The fix is `GameAudio.setMusicPaused` in `src/game/audio.js` plus the trailer event listeners and pointer guard in `src/client/main.js`.
+
 **Not verified in this pass:** the signed-in home on the live site with a real Freebuff account (no Freebuff account session was available on this machine; production was checked signed out), pointer-lock mouse play in a visible browser, and real portal or community posting (needs owner accounts).
 
 ## Built with
