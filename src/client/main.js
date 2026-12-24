@@ -101,7 +101,7 @@ async function importOfflineProgress() {
     prof.importedBy = state.user.sub; saveOffline(prof);
     if (res?.profile) { state.profile = res.profile; syncIdentityToGame(); renderProfile(); }
     $('offline-import-panel')?.classList.add('hidden');
-    appToast(`Imported +${res?.xpGained ?? 0} XP from offline sorties.`, 'good');
+    appToast(t('toast.offlineImported', { n: res?.xpGained ?? 0 }), 'good');
     refreshHome();
   } catch (err) {
     if (err?.code === 'already_imported') {
@@ -148,7 +148,7 @@ async function blockPilot(payload, name) {
   try {
     const res = await api.blockPilot(payload);
     applyBlockedResponse(res);
-    appToast(`Blocked ${name || 'pilot'}. Their chat is hidden and they cannot join your room.`, 'warn');
+    appToast(t('toast.blocked', { name: name || 'pilot' }), 'warn');
     return true;
   } catch (err) {
     appToast(err.message || 'Could not block that pilot.', 'error');
@@ -203,6 +203,17 @@ function setCallsign(name) {
   saveCallsign(c);
 }
 
+// The server renames a duplicate callsign in a room (for example "Bob" becomes "Bob 2").
+function adoptRoomCallsign(room) {
+  const self = room?.members?.find((m) => m.self);
+  const c = cleanCallsign(self?.callsign || '');
+  if (!c || c === state.callsign) return;
+  setCallsign(c);
+  const un = $('user-name');
+  if (un && state.user) un.textContent = c.toUpperCase();
+  game.updateSelfIdentity?.({ name: c });
+}
+
 function appToast(text, kind = 'info') {
   const root = $('app-toasts');
   if (!root) return;
@@ -233,7 +244,7 @@ function showScreen(name) {
     state.touch?.resetInputs?.();
   }
   if (name === 'home' && state.user) { startHomeRefresh(); startDailyTimer(); startPartyPolling(); refreshParty(); } else { stopHomeRefresh(); stopDailyTimer(); stopPartyPolling(); }
-  if (name !== 'home') stopQueuePolling(false);
+  if (name !== 'home') stopQueuePolling(true);
   state.touch?.setVisible(name === 'game' && game.screenMode === 'match');
 }
 
@@ -299,7 +310,7 @@ function handleSocketStatus(status) {
     if (state.screen === 'room' && state.room) refreshRoomSilent(true).then(() => { if (state.screen === 'room') renderRoom(); });
   } else if (status === 'unauthorized') {
     appToast('Your session expired. Sign in again.', 'error');
-    leaveRoom(true);
+    leaveRoom();
   }
 }
 
@@ -561,7 +572,7 @@ function renderSocial() {
         if (await blockPilot({ sub: f.sub }, f.callsign || f.name)) refreshHome();
       });
       const rm = el('button', 'icon-btn', '×'); rm.type = 'button'; rm.title = 'Remove friend';
-      rm.addEventListener('click', async () => { try { await api.removeFriend(f.sub); appToast(`${f.callsign || f.name} removed.`, 'info'); refreshHome(); } catch (err) { appToast(err.message || 'Could not remove friend.', 'error'); } });
+      rm.addEventListener('click', async () => { try { await api.removeFriend(f.sub); appToast(t('toast.friendRemoved', { name: f.callsign || f.name }), 'info'); refreshHome(); } catch (err) { appToast(err.message || 'Could not remove friend.', 'error'); } });
       actions.append(blk, rm); row.append(dot, info, actions); frRoot.append(row);
     }
   }
@@ -574,7 +585,7 @@ function renderSocial() {
       const row = el('div', 'social-row');
       row.append(el('span', 'social-main', r.name || 'Pilot'));
       const add = el('button', 'icon-btn', 'ADD FRIEND'); add.type = 'button';
-      add.addEventListener('click', async () => { try { await api.sendFriendRequest({ sub: r.sub }); appToast(`Friend request sent to ${r.name || 'pilot'}.`, 'good'); refreshHome(); } catch (err) { showError(err.message || 'Could not send the request.', 'social-error'); } });
+      add.addEventListener('click', async () => { try { await api.sendFriendRequest({ sub: r.sub }); appToast(t('toast.friendRequestSent', { name: r.name || 'pilot' }), 'good'); refreshHome(); } catch (err) { showError(err.message || 'Could not send the request.', 'social-error'); } });
       const blk = el('button', 'icon-btn', 'BLOCK'); blk.type = 'button'; blk.title = `Block ${r.name || 'pilot'}`;
       blk.addEventListener('click', async () => { if (await blockPilot({ sub: r.sub }, r.name || 'pilot')) refreshHome(); });
       row.append(add, blk); recRoot.append(row);
@@ -591,7 +602,7 @@ function renderSocial() {
         row.append(el('span', 'social-main', b.name || 'Pilot'));
         const un = el('button', 'icon-btn', 'UNBLOCK'); un.type = 'button';
         un.addEventListener('click', async () => {
-          try { const res = await api.unblockPilot(b.sub); applyBlockedResponse(res); appToast(`${b.name || 'Pilot'} unblocked.`, 'info'); refreshHome(); }
+          try { const res = await api.unblockPilot(b.sub); applyBlockedResponse(res); appToast(t('toast.unblocked', { name: b.name || 'Pilot' }), 'info'); refreshHome(); }
           catch (err) { appToast(err.message || 'Could not unblock that pilot.', 'error'); }
         });
         row.append(un); blkRoot.append(row);
@@ -731,7 +742,7 @@ function handleDailyEnd(summary) {
     escaped: !!meRow.escaped,
   }).then((res) => {
     if (res?.profile) { state.profile = res.profile; syncIdentityToGame(); renderProfile(); }
-    if (Array.isArray(res?.unlocks) && res.unlocks.length) appToast(`Level up! Unlocked: ${res.unlocks.map((u) => u.name).join(', ')}`, 'good');
+    if (Array.isArray(res?.unlocks) && res.unlocks.length) appToast(t('toast.levelUpUnlocked', { list: res.unlocks.map((u) => u.name).join(', ') }), 'good');
     if (res?.daily) { state.dailyInfo = res.daily; renderDaily(); }
     if (res?.summary && state.resultsOpen) updateResults({ ...res.summary, xpGained: res.xpGained, unlocks: res.unlocks || [], dailyResult: true });
   }).catch((err) => {
@@ -1593,9 +1604,9 @@ function updateQueueBox(res) {
 async function enterQueuedRoom(res) {
   stopQueuePolling(false);
   const room = res?.room; if (!room) return;
-  if (res.matched) appToast(`Crew found! Joining room ${room.code}.`, 'good');
+  if (res.matched) appToast(t('toast.crewFound', { code: room.code }), 'good');
   else if (res.opened) appToast('No open mines. Opened a new one — share the code!', 'good');
-  else appToast(`Joining crew in room ${room.code}.`, 'good');
+  else appToast(t('toast.joiningCrew', { code: room.code }), 'good');
   state.room = room; state.results = null;
   history.replaceState(null, '', `/?room=${room.code}`);
   await enterRoom(room.status === 'playing');
@@ -1696,6 +1707,7 @@ async function joinRoom(codeRaw) {
 
 async function enterRoom(autoStart) {
   const room = state.room; if (!room) return;
+  adoptRoomCallsign(room);
   state.results = null; state.resultsOpen = false;
   const self = room.members.find((m) => m.self);
   state.joinOrder = self ? self.index : 0;
@@ -1724,6 +1736,7 @@ async function refreshRoomSilent(updateIdentity = false) {
     const res = await api.getRoom(code);
     if (!state.room || state.room.code !== code || !res.room) return;
     state.room = res.room;
+    adoptRoomCallsign(state.room);
     if (updateIdentity) {
       const self = state.room.members.find((m) => m.self);
       const j = self ? self.index : state.joinOrder;
@@ -1802,6 +1815,8 @@ function startMatch(info) {
   hidePause(); closeResultsOverlay(); closeGameChat(false); state.inGameChat = false; state.results = null;
   state.finishSent.delete(info.matchId);
   state.confirmSent.delete(info.matchId);
+  state.replaySent.clear();
+  adoptRoomCallsign(state.room);
   const self = state.room.members.find((m) => m.self);
   if (self) { state.joinOrder = self.index; state.team = self.team === 1 ? 1 : 0; state.color = PLAYER_COLORS[state.joinOrder % PLAYER_COLORS.length]; }
   state.practice = false; state.daily = null; state.challengeRun = null; state.offline = false;
@@ -1832,6 +1847,7 @@ function tryAutoLock() {
 
 function startInProgress(room) {
   if (!room) return;
+  adoptRoomCallsign(room);
   closeResultsOverlay(); hidePause(); state.inGameChat = false; state.results = null;
   const self = room.members.find((m) => m.self);
   state.joinOrder = self ? self.index : state.joinOrder;
@@ -2117,7 +2133,7 @@ function handleOfflineEnd(summary) {
   const enriched = { ...summary, xpGained, unlocks, offlineSaved: true };
   state.results = enriched; state.resultsOpen = true;
   showResultsOverlay(enriched);
-  if (unlocks.length) appToast(`Level up! Unlocked: ${unlocks.map((u) => u.name).join(', ')}`, 'good');
+  if (unlocks.length) appToast(t('toast.levelUpUnlocked', { list: unlocks.map((u) => u.name).join(', ') }), 'good');
   api.metric('offline_finish').catch(() => {});
 }
 
@@ -2142,35 +2158,45 @@ function handleMissionEnd(summary) {
   if (!state.finishSent.has(matchId)) {
     state.finishSent.add(matchId);
     const code = state.room.code;
-    // Save this pilot's replay (best effort). Try before the finish call so the server can
-    // cross-check it, then try again after the room is marked finished.
+    // Save this pilot's replay (best effort). Wait for it before the finish call so the server can
+    // cross-check it, with a short timeout so a slow upload cannot hold up the results.
     let replayPayload = null;
     const replayKey = `${code}:${matchId}`;
     if (matchId && !state.replaySent.has(replayKey)) {
       state.replaySent.add(replayKey);
       try { replayPayload = typeof game.getReplayPayload === 'function' ? game.getReplayPayload() : null; } catch { replayPayload = null; }
     }
-    const uploadReplay = () => { if (replayPayload) api.sendReplay(code, { matchId, replay: replayPayload }).catch(() => {}); };
-    uploadReplay();
-    api.finishRoom(code, summary).then((res) => {
-      uploadReplay();
-      if (res?.profile) {
-        state.profile = res.profile; syncIdentityToGame(); renderProfile();
-      }
-      if (res?.summary && state.room?.code === code && state.results?.matchId === matchId) {
-        const enriched = { ...res.summary, xpGained: res.xpGained, unlocks: res.unlocks || [] };
-        updateResults(enriched);
-      }
-      if (res?.duplicate) {
-        // Another pilot logged the run first; confirm our own stats so the server can award XP.
-        state.finishSent.delete(matchId);
-        // Send our confirmation even if the pilot already left the room screen.
-        confirmOwnResult({ ...(res.summary || {}), matchId: (res.summary && res.summary.matchId) || matchId }, code);
-      }
-    }).catch((err) => {
-      if (err?.code === 'invalid_result') appToast('The server rejected that result. Nothing was saved.', 'error');
-      /* another pilot may have logged it, or the link dropped */
-    });
+    const uploadReplay = () => {
+      if (!replayPayload) return Promise.resolve();
+      return Promise.race([
+        api.sendReplay(code, { matchId, replay: replayPayload }).catch(() => {}),
+        new Promise((resolve) => setTimeout(resolve, 4000)),
+      ]);
+    };
+    const sendFinish = (isRetry) => {
+      api.finishRoom(code, summary).then((res) => {
+        uploadReplay();
+        if (res?.profile) {
+          state.profile = res.profile; syncIdentityToGame(); renderProfile();
+        }
+        if (res?.summary && state.room?.code === code && state.results?.matchId === matchId) {
+          const enriched = { ...res.summary, xpGained: res.xpGained, unlocks: res.unlocks || [] };
+          updateResults(enriched);
+        }
+        if (res?.duplicate) {
+          // Another pilot logged the run first; confirm our own stats so the server can award XP.
+          state.finishSent.delete(matchId);
+          // Send our confirmation even if the pilot already left the room screen.
+          confirmOwnResult({ ...(res.summary || {}), matchId: (res.summary && res.summary.matchId) || matchId }, code);
+        }
+      }).catch((err) => {
+        if (err?.code === 'invalid_result') { appToast('The server rejected that result. Nothing was saved.', 'error'); return; }
+        // A dropped link or a server error is retried once; the results screen is already open.
+        if (isRetry || state.room?.code !== code) return;
+        setTimeout(() => { if (state.room?.code === code && state.room?.status === 'finished') uploadReplay().then(() => sendFinish(true)); }, 2000);
+      });
+    };
+    uploadReplay().then(() => sendFinish(false));
   }
 }
 
@@ -2191,7 +2217,7 @@ function confirmOwnResult(summary, roomCode = '') {
     escaped: !!row.escaped,
   }).then((res) => {
     if (res?.profile) { state.profile = res.profile; syncIdentityToGame(); renderProfile(); }
-    if (res?.xpGained) appToast(`+${res.xpGained} XP confirmed.`, 'good');
+    if (res?.xpGained) appToast(t('toast.xpConfirmed', { n: res.xpGained }), 'good');
     // The pilot who confirmed (not the one who logged the run) also sees the XP on the results card.
     if (res?.xpGained && state.results && Number(state.results.matchId) === Number(matchId)) {
       updateResults({ ...state.results, xpGained: res.xpGained, unlocks: res.unlocks || [] });
@@ -2307,6 +2333,7 @@ function populateRoomSettings(room) {
 function applyRoomState(room) {
   if (!room) return;
   state.room = room;
+  adoptRoomCallsign(room);
   const self = room.members.find((m) => m.self);
   if (self) { state.joinOrder = self.index; state.team = self.team === 1 ? 1 : 0; state.color = PLAYER_COLORS[state.joinOrder % PLAYER_COLORS.length]; }
   if (state.screen === 'room') renderRoom();
@@ -2343,7 +2370,7 @@ async function switchTeam(team) {
   try {
     const res = await api.pickTeam(state.room.code, team === 1 ? 1 : 0);
     if (res.room) { state.room = res.room; state.team = team === 1 ? 1 : 0; }
-    appToast(`You joined ${TEAM_NAMES[team === 1 ? 1 : 0]}.`, 'good');
+    appToast(t('toast.teamJoined', { team: TEAM_NAMES[team === 1 ? 1 : 0] }), 'good');
     if (state.screen === 'room') renderRoom();
   } catch (err) { appToast(err.message || 'Could not switch teams.', 'error'); }
   finally { state.busy = false; }
@@ -2355,7 +2382,7 @@ async function kickMember(callsign, index) {
   try {
     const res = await api.kickMember(state.room.code, callsign, index);
     if (res.room) state.room = res.room;
-    appToast(`${callsign} was removed from the room.`, 'warn');
+    appToast(t('toast.memberRemoved', { name: callsign }), 'warn');
     if (state.screen === 'room') renderRoom();
   } catch (err) { showError(err.message || 'Could not remove that pilot.', 'room-error'); }
   finally { state.busy = false; }
@@ -2375,7 +2402,7 @@ async function voteKickMember(callsign, index) {
 
 async function reportPlayer(callsign) {
   if (!state.room) return;
-  try { await api.report({ target: callsign, reason: 'abuse', room: state.room.code }); appToast(`Report sent for ${callsign}.`, 'good'); }
+  try { await api.report({ target: callsign, reason: 'abuse', room: state.room.code }); appToast(t('toast.reportSent', { name: callsign }), 'good'); }
   catch (err) { showError(err.message || 'Could not send the report.', 'room-error'); }
 }
 
@@ -2414,7 +2441,7 @@ function renderInviteList() {
     info.append(el('span', 'social-main', `${f.callsign || f.name || 'Pilot'} · LVL ${f.level || 1}`), el('span', 'social-sub', f.online ? 'ONLINE' : 'OFFLINE — INVITE STILL DELIVERED'));
     const btn = el('button', 'btn btn-secondary btn-sm', state.invited.has(f.sub) ? 'INVITED' : 'INVITE'); btn.type = 'button'; btn.disabled = state.invited.has(f.sub);
     btn.addEventListener('click', async () => {
-      try { await api.inviteFriend(f.sub); state.invited.add(f.sub); btn.textContent = 'INVITED'; btn.disabled = true; appToast(`Invite sent to ${f.callsign || f.name}.`, 'good'); }
+      try { await api.inviteFriend(f.sub); state.invited.add(f.sub); btn.textContent = 'INVITED'; btn.disabled = true; appToast(t('toast.inviteSent', { name: f.callsign || f.name }), 'good'); }
       catch (err) { appToast(err.message || 'Could not send the invite.', 'error'); }
     });
     row.append(dot, info, btn); list.append(row);
@@ -2578,7 +2605,7 @@ function renderRoom() {
 // ---------------------------------------------------------------------------
 // Leaving / cleanup
 // ---------------------------------------------------------------------------
-async function leaveRoom(silent = false) {
+async function leaveRoom() {
   const code = state.room?.code;
   // Leave locally first so room broadcasts triggered by our own departure are ignored.
   cleanupLocal();
@@ -2586,7 +2613,6 @@ async function leaveRoom(silent = false) {
     try { await api.leaveRoom(code); } catch { /* ignore: stale membership is cleaned up on the next join */ }
     if (state.screen === 'home' && state.user) refreshHome();
   }
-  void silent;
 }
 
 function closeResultsToRoom() {
@@ -2607,7 +2633,7 @@ function cleanupLocal() {
   state.room = null; state.results = null; state.resultsOpen = false; state.inGameChat = false;
   state.practice = false; state.offline = false; state.daily = null; state.challengeRun = null; state.team = 0; state.rebindAction = null; state.invited.clear();
   state.tutorial?.stop();
-  state.confirmSent.clear(); state.finishSent.clear();
+  state.confirmSent.clear(); state.finishSent.clear(); state.replaySent.clear();
   game.leaveSession();
   try { history.replaceState(null, '', location.pathname); } catch { /* ignore */ }
   showScreen('home');
@@ -2654,7 +2680,7 @@ $('copy-code-btn')?.addEventListener('click', async () => {
   if (!state.room) return;
   const url = `${location.origin}/?room=${state.room.code}`;
   try { await navigator.clipboard.writeText(url); appToast('Invite link copied. Send it to your crew.', 'good'); $('copy-code-btn').textContent = 'Copied!'; }
-  catch { appToast(`Share this link: ${url}`, 'info'); $('copy-code-btn').textContent = url; }
+  catch { appToast(t('toast.shareLink', { url }), 'info'); $('copy-code-btn').textContent = url; }
   setTimeout(() => { const b = $('copy-code-btn'); if (b) b.textContent = 'Copy invite link'; }, 2600);
 });
 $('launch-btn')?.addEventListener('click', async () => {
@@ -2734,7 +2760,16 @@ $('quality-mode-btn')?.addEventListener('click', () => {
 
 $('tutorial-btn')?.addEventListener('click', () => startPractice(true));
 $('onboard-hint')?.addEventListener('click', () => startPractice(true));
-$('pilot-bay-btn')?.addEventListener('click', () => { renderPilotBay(); $('pilot-overlay')?.classList.remove('hidden'); });
+$('pilot-bay-btn')?.addEventListener('click', async () => {
+  if (!state.profile) {
+    try {
+      const me = await api.me();
+      if (me?.profile) { state.profile = me.profile; syncIdentityToGame(); renderProfile(); }
+    } catch { /* the profile stays locked until the next refresh */ }
+  }
+  if (!state.profile) { appToast('Profile is still loading. Try again in a moment.', 'info'); return; }
+  renderPilotBay(); $('pilot-overlay')?.classList.remove('hidden');
+});
 $('pilot-close-btn')?.addEventListener('click', () => $('pilot-overlay')?.classList.add('hidden'));
 $('hero-offline-btn')?.addEventListener('click', () => openSoloMenu());
 $('home-offline-btn')?.addEventListener('click', () => openSoloMenu());
@@ -2751,7 +2786,7 @@ $('invite-close-btn')?.addEventListener('click', () => $('invite-overlay')?.clas
 $('friend-code-btn')?.addEventListener('click', async () => {
   const code = state.social?.friendCode; if (!code) return;
   try { await navigator.clipboard.writeText(code); appToast('Friend code copied.', 'good'); }
-  catch { appToast(`Your friend code: ${code}`, 'info'); }
+  catch { appToast(t('toast.friendCode', { code }), 'info'); }
 });
 $('friend-form')?.addEventListener('submit', async (e) => {
   e.preventDefault();
@@ -2847,7 +2882,7 @@ window.addEventListener('keydown', (e) => {
   state.rebindAction = null;
   game.updateSettings({ keybinds: kb });
   renderKeybinds(); syncSettingsUI();
-  appToast(`${KEY_ACTIONS.find((a) => a.id === action)?.label || action} bound to ${keyLabel(e.code)}.`, 'good');
+  appToast(t('toast.keyBound', { action: KEY_ACTIONS.find((a) => a.id === action)?.label || action, key: keyLabel(e.code) }), 'good');
 }, true);
 
 window.addEventListener('keydown', (e) => {
@@ -2860,7 +2895,6 @@ window.addEventListener('keydown', (e) => {
 });
 
 document.addEventListener('pointerdown', () => { game.audio.init(); }, { once: false, passive: true });
-window.addEventListener('pagehide', () => { /* presence drops automatically; D1 host handover runs on next launch */ });
 window.addEventListener('focus', () => { if (state.screen === 'room' && state.room) refreshRoomSilent(true).then(() => { if (state.screen === 'room') renderRoom(); }); });
 
 // ---------------------------------------------------------------------------

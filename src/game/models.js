@@ -26,6 +26,7 @@ export function glowTexture(color = '#ffffff') {
   g.fillRect(0, 0, 128, 128);
   const tex = new THREE.CanvasTexture(c);
   tex.colorSpace = THREE.SRGBColorSpace;
+  tex.userData.shared = true; // cached and reused by many materials
   texCache.set(key, tex);
   return tex;
 }
@@ -64,7 +65,12 @@ export function disposeObject(obj) {
       const mats = Array.isArray(o.material) ? o.material : [o.material];
       for (const m of mats) {
         if (m && m.userData && m.userData.shared) continue;
-        if (m && m.dispose) m.dispose();
+        if (m && m.dispose) {
+          // Free a texture that belongs only to this object (bot bars, exit signs, glow sprites).
+          const map = m.map;
+          if (map && map.dispose && !(map.userData && map.userData.shared)) map.dispose();
+          m.dispose();
+        }
       }
     }
   });
@@ -97,6 +103,7 @@ function textureCanvas(key, draw) {
   tex.wrapS = tex.wrapT = THREE.RepeatWrapping;
   tex.colorSpace = THREE.SRGBColorSpace;
   tex.anisotropy = 8;
+  tex.userData.shared = true; // used by cached, shared room materials
   return tex;
 }
 
@@ -664,7 +671,7 @@ function clamp01(v) { return Math.max(0.1, Math.min(3, v)); }
 
 function addBotBar(group, radius) {
   const c = document.createElement('canvas'); c.width = 96; c.height = 12;
-  const tex = new THREE.CanvasTexture(c); tex.colorSpace = THREE.SRGBColorSpace;
+  const tex = new THREE.CanvasTexture(c); tex.colorSpace = THREE.SRGBColorSpace; tex.userData.shared = false;
   const mat = new THREE.SpriteMaterial({ map: tex, transparent: true, depthWrite: false, depthTest: false, toneMapped: false });
   const sprite = new THREE.Sprite(mat);
   sprite.scale.set(3.4, 0.42, 1);
@@ -978,7 +985,7 @@ export function createExitPad(world = null) {
   }
   // wall sign facing into the bay (+Z)
   const c = document.createElement('canvas'); c.width = 512; c.height = 128;
-  const tex = new THREE.CanvasTexture(c); tex.colorSpace = THREE.SRGBColorSpace;
+  const tex = new THREE.CanvasTexture(c); tex.colorSpace = THREE.SRGBColorSpace; tex.userData.shared = false;
   const signMat = new THREE.MeshBasicMaterial({ map: tex, transparent: true, toneMapped: false });
   const sign = new THREE.Mesh(new THREE.PlaneGeometry(8.4, 2.1), signMat);
   const wallLocalZ = (bc.c[2] - bc.h[2]) - ez + 0.45;

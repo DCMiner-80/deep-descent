@@ -389,6 +389,16 @@ export function challengeProgress(challenge, runs = []) {
 // ---------------------------------------------------------------------------
 // Run result validation (server-side anti-cheat sanity gate)
 // ---------------------------------------------------------------------------
+// Runs logged without a verified replay earn at most this much XP.
+export const UNVERIFIED_RUN_XP_CAP = 300;
+
+// Upper bounds on what a single pilot's row can plausibly claim in a run of this length.
+export function plausibilityCaps(mode, duration) {
+  const d = Math.max(0, Number(duration) || 0);
+  const kills = mode === 'survival' ? Math.max(8, Math.ceil(d) + 5) : Math.max(6, Math.ceil(d * 0.5) + 3);
+  return { kills, score: 8000 + d * 200 + kills * 800 };
+}
+
 export function validateRunResult(input = {}, context = {}) {
   const mode = String(input.mode || context.mode || '');
   const outcome = String(input.outcome || '');
@@ -409,18 +419,20 @@ export function validateRunResult(input = {}, context = {}) {
   const timerLikelyExpired = roundMinutes > 0 && duration >= roundMinutes * 60 - 8;
   let totalKills = 0;
   let totalDeaths = 0;
-  const killsPerPlayerCap = Math.max(8, Math.ceil(duration * 0.75) + 4);
+  const killsPerPlayerCap = mode === 'survival'
+    ? Math.max(8, Math.ceil(duration) + 5)
+    : Math.max(6, Math.ceil(duration * 0.5) + 3);
   for (const p of players) {
     const kills = Math.floor(Number(p?.kills) || 0);
     const deaths = Math.floor(Number(p?.deaths) || 0);
     const score = Math.floor(Number(p?.score) || 0);
     if (kills < 0 || deaths < 0 || score < 0) return { ok: false, reason: 'negative_stat' };
     if (kills > killsPerPlayerCap) return { ok: false, reason: 'impossible_kills' };
-    if (score > 60000 + duration * 260 + kills * 2000) return { ok: false, reason: 'impossible_score' };
+    if (score > 8000 + duration * 200 + kills * 800) return { ok: false, reason: 'impossible_score' };
     totalKills += kills;
     totalDeaths += deaths;
   }
-  if (totalKills > Math.max(12, Math.ceil(duration * 1.5) + 8)) return { ok: false, reason: 'impossible_total_kills' };
+  if (totalKills > Math.max(12, Math.ceil(duration * 1.2) + 8)) return { ok: false, reason: 'impossible_total_kills' };
   // PvP cross-check: every pilot kill comes from a pilot death in the same match.
   // Deaths can be higher (hazards, crashes), but kills can never be higher than deaths.
   if (mode !== 'coop' && mode !== 'survival' && totalKills > totalDeaths) return { ok: false, reason: 'kills_exceed_deaths' };

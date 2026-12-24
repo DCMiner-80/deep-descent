@@ -22,6 +22,7 @@ import {
   createRelayVisual, createIntelVisual,
 } from './models.js';
 import { Effects } from './effects.js';
+import { t } from '../client/i18n.js';
 import { HostSim } from './host.js';
 import { GameAudio } from './audio.js';
 import { drawRadar, drawMap, drawThreats } from './hud.js';
@@ -413,7 +414,7 @@ export class Game {
     this.applyGraphics();
     if (!q.announced) {
       q.announced = true;
-      this.addToast(`AUTO PERFORMANCE ON — RENDER SCALE ${Math.round(this.effectiveRenderScale() * 100)}%`, 'info');
+      this.addToast(t('game.toast.autoPerf', { pct: Math.round(this.effectiveRenderScale() * 100) }), 'info');
     }
   }
 
@@ -448,7 +449,7 @@ export class Game {
     if (next <= cur) return;
     this.weaponLevels[w] = next;
     this.weaponLevelFlash = { w, until: performance.now() + 1400 };
-    this.addToast(`${spec.name.toUpperCase()} UPGRADED — LV ${next}`, 'good');
+    this.addToast(t('game.toast.weaponUpgraded', { name: spec.name.toUpperCase(), lv: next }), 'good');
     this.addFeed(`${spec.name.toUpperCase()} LV ${next} — DAMAGE +${Math.round((weaponLevelMult(next) - 1) * 100)}%`, 'self');
     this.audio.levelUp?.();
   }
@@ -546,7 +547,7 @@ export class Game {
       this.addToast('WEAPON OVERCLOCK — ALL WEAPONS GAIN A LEVEL', 'good');
       this.audio.levelUp?.();
     } else {
-      this.addToast(`${u.name.toUpperCase()} ACQUIRED`, 'good');
+      this.addToast(t('game.toast.upgradeAcquired', { name: u.name.toUpperCase() }), 'good');
     }
     this.addFeed(`UPGRADE: ${u.name}${this.upgrades[id] > 1 ? ` x${this.upgrades[id]}` : ''} — ${u.short}`, 'self');
     this.audio.upgradeTake?.();
@@ -1315,7 +1316,8 @@ export class Game {
   }
 
   sendBatch(force = false) {
-    if (!this.transport || !this.me) return;
+    // No transport (offline/practice) or no ship yet: drop queued shots and events so they do not pile up.
+    if (!this.transport || !this.me) { this.outShots.length = 0; this.outEvents.length = 0; return; }
     if (!force && (!this.matchActive || this.ended || this.pendingJoin)) return;
     const shots = this.outShots.splice(0);
     const events = this.outEvents.splice(0);
@@ -1405,7 +1407,6 @@ export class Game {
       rec.joined = true; rec.online = true; rec.lastRecv = Math.max(rec.lastRecv, now - 250);
     }
     if (data.w && this.isHost && this.matchActive && !this.ended) {
-      rec.joined = false;
       setTimeout(() => { if (this.screenMode === 'match' && this.matchActive && this.isHost) this.sendSyncTo(pid); }, 60);
     }
     if (this.matchActive && this.joinedActive) this.updateHost(now);
@@ -1734,7 +1735,7 @@ export class Game {
     this.extracted = false;
     this.setVisible('respawn-overlay', false);
     this.spawnSparkBurst(this.me.p, '#7dff7a', 18, 5);
-    this.addToast(`SHIP REVIVED — SHIELDS AT ${Math.round(this.me.shield)}`, 'good');
+    this.addToast(t('game.toast.shipRevived', { shield: Math.round(this.me.shield) }), 'good');
     this.addFeed(`${reviverPid && reviverPid !== this.pid ? this.nameOf(reviverPid) : 'AN ALLY'} REVIVED ${this.name}`, 'good');
     this.audio.escape();
     this.netAcc = NET_TICK;
@@ -1779,9 +1780,9 @@ export class Game {
 
   handleRadio(code, pid, self = false) {
     const line = RADIO_LINES[code] || String(code || '').toUpperCase().slice(0, 20);
-    const who = self ? 'YOU' : this.nameOf(pid);
+    const who = self ? t('game.toast.you') : this.nameOf(pid);
     this.addFeed(`${who}: ${line}`, self ? 'self' : 'kill');
-    this.addToast(`${who}: ${line}`, self ? 'info' : 'warn');
+    this.addToast(t('game.toast.chatLine', { who, line }), self ? 'info' : 'warn');
     this.flashRadioCue(line, who);
     if (!self) this.audio.tone({ type: 'square', freq: code === 'help' ? 420 : 620, endFreq: code === 'help' ? 360 : 760, dur: 0.14, gain: 0.035 });
   }
@@ -1843,8 +1844,8 @@ export class Game {
       case 'reactor_sealed': {
         if (now > (this.lastSealedToastAt || 0)) {
           this.lastSealedToastAt = now + 2600;
-          const obj = ev[1] === 'drill' ? 'FINISH THE DRILL' : 'RECOVER THE BLACK BOX';
-          this.addToast(`REACTOR SEALED — ${obj} FIRST`, 'warn');
+          const obj = t(ev[1] === 'drill' ? 'game.obj.drill' : 'game.obj.blackbox');
+          this.addToast(t('game.toast.reactorSealed', { obj }), 'warn');
           this.audio.denied();
         }
         break;
@@ -1884,7 +1885,7 @@ export class Game {
         const b = this.hostSim?.bots[botId];
         if (b) b.bossPhase = phase;
         this.showBanner('CORE WARDEN PRIME', label, 2.6);
-        this.addToast(`CORE WARDEN PRIME — ${label}`, 'danger');
+        this.addToast(t('game.toast.bossPhase', { label }), 'danger');
         this.addFeed(`BOSS PHASE: ${label}`, 'danger');
         this.audio.setAlarm(true);
         break;
@@ -2032,7 +2033,7 @@ export class Game {
       case 'wave_start': {
         const n = Math.max(1, ev[1] | 0);
         this.showBanner(`WAVE ${n}`, this.matchMode === 'survival' ? `DEFEND THE REACTOR // ${SURVIVAL.waves} WAVES TOTAL` : 'INCOMING', 2.2);
-        this.addToast(`WAVE ${n} INCOMING`, 'warn');
+        this.addToast(t('game.toast.waveIncoming', { n }), 'warn');
         this.addFeed(`WAVE ${n} — HOSTILE ROBOTS INBOUND`, 'danger');
         if (this.matchMode === 'survival') this.audio.tone?.({ type: 'sawtooth', freq: 300, endFreq: 460, dur: 0.4, gain: 0.05 });
         break;
@@ -2042,7 +2043,7 @@ export class Game {
         this.audio.tone?.({ type: 'triangle', freq: 520, endFreq: 880, dur: 0.25, gain: 0.045 });
         if (n > 0) {
           this.awardPilotsScore(SURVIVAL.winScore);
-          this.addToast(`WAVE ${n} CLEARED  +${SURVIVAL.winScore}`, 'good');
+          this.addToast(t('game.toast.waveCleared', { n, score: SURVIVAL.winScore }), 'good');
           this.addFeed(`WAVE ${n} CLEARED — REACTOR HOLDING`, 'good');
           this.audio.kill?.();
         }
@@ -2077,7 +2078,7 @@ export class Game {
         this.audio.pickup();
         this.ensureScore(pid).score += INTEL.score;
         if (pid === this.pid) {
-          this.addToast(`INTEL CORE RECOVERED  +${INTEL.score}`, 'good');
+          this.addToast(t('game.toast.intelRecovered', { score: INTEL.score }), 'good');
           this.addFeed(`${this.name} RECOVERED THE INTEL CORE +${INTEL.score}`, 'self');
         } else {
           this.addToast('INTEL CORE RECOVERED', 'good');
@@ -2111,7 +2112,7 @@ export class Game {
     this.audio.explosion(1.7, dist);
     if (dist < 60) this.shake = Math.min(1.8, this.shake + 0.45 * (1 - dist / 60));
     if (byPid === this.pid) {
-      this.addToast(`${bt.name.toUpperCase()} DESTROYED  +${score}`, 'good');
+      this.addToast(t('game.toast.botDestroyed', { name: bt.name.toUpperCase(), score }), 'good');
       this.killMarkerUntil = performance.now() + 450;
       this.audio.kill();
       this.addFeed(`YOU ▸ ${bt.name} +${score}`, 'self');
@@ -2135,7 +2136,7 @@ export class Game {
     this.shake = Math.max(this.shake, 1.1);
     const exitName = (this.world?.cellById?.[this.world.exitCellId]?.name || 'Exit Pad').toUpperCase();
     this.showBanner('REACTOR DESTROYED', `FULL SQUAD EXTRACT — EVERY LIVING PILOT TO ${exitName}`, 3.6);
-    this.addToast(`EXIT UNLOCKED — ${exitName}`, 'warn');
+    this.addToast(t('game.toast.exitUnlocked', { exit: exitName }), 'warn');
     this.addFeed('REACTOR CORE DESTROYED — ALL LIVING PILOTS MUST EXTRACT', 'danger');
     const base = this.world.reactorPos;
     const blasts = [[0, 0, 0, 0], [6, 4, -5, 130], [-7, -3, 4, 260], [4, -6, -6, 420], [-5, 5, 5, 600]];
@@ -2168,7 +2169,7 @@ export class Game {
       const ks = this.ensureScore(killer); ks.kills++; ks.score += 100;
       if (this.replayOnRoster(killer)) this.recordReplayEvent('kill', { by: this.replayNameOf(killer), target: this.replayNameOf(this.pid) });
       this.addFeed(`${this.nameOf(killer)} ▸ ${this.name} +100`, 'danger');
-      this.addToast(`DESTROYED BY ${this.nameOf(killer).toUpperCase()}`, 'danger');
+      this.addToast(t('game.toast.destroyedBy', { killer: this.nameOf(killer).toUpperCase() }), 'danger');
     } else {
       this.addFeed(`${this.name} WAS DESTROYED`, 'danger');
       this.addToast(coop ? 'SHIP DOWN — HOLD FOR REVIVE OR AUTO-REBUILD' : 'SHIP DESTROYED — REBUILDING', 'danger');
@@ -2201,7 +2202,7 @@ export class Game {
       if (this.replayOnRoster(killer)) this.recordReplayEvent('kill', { by: this.replayNameOf(killer), target: this.replayNameOf(victimPid) });
       this.addFeed(`${this.nameOf(killer)} ▸ ${this.nameOf(victimPid)} +100`, killer === this.pid ? 'self' : 'kill');
       if (killer === this.pid) {
-        this.addToast(`TARGET DESTROYED: ${this.nameOf(victimPid).toUpperCase()} +100`, 'good');
+        this.addToast(t('game.toast.targetDestroyed', { name: this.nameOf(victimPid).toUpperCase() }), 'good');
         this.killMarkerUntil = performance.now() + 450; this.audio.kill();
         this.checkKillStreakUpgrade();
       }
@@ -2265,6 +2266,7 @@ export class Game {
       winner: winnerStr, winnerTeam: wm ? +wm[1] : -1,
       escapedPid: coopWin ? String(detail || '') : '',
       duration: Math.max(0, Math.round(this.elapsed)), score: Math.max(0, Math.round(selfScore.score)),
+      difficulty: this.matchDifficulty || 'pilot', finishedAt: Date.now(),
       killLimit: this.world?.killLimit || 0,
       objective: this.world?.objective || 'core', boss: !!this.world?.bossEnabled, hazards: !!this.world?.hazardsEnabled,
       modifier: this.world?.modifier || 'none',
@@ -2306,9 +2308,19 @@ export class Game {
     return String(this.nameOf(pid) || 'PILOT').slice(0, 16);
   }
 
-  // Current XZ/XYZ snapshot of the replay roster: self first, then remote players in join order.
-  replayPositions() {
-    const pids = [this.pid, ...this.players.keys()].filter(Boolean).slice(0, 8);
+  // Keep the replay roster stable: self first, then remote players in the order they first appeared.
+  replaySyncRoster() {
+    const rec = this.replayRecorder;
+    if (!rec) return;
+    if (!Array.isArray(rec.roster)) rec.roster = [];
+    for (const pid of [this.pid, ...this.players.keys()]) {
+      if (pid && !rec.roster.includes(pid) && rec.roster.length < 8) rec.roster.push(pid);
+    }
+  }
+
+  // Current XYZ snapshot of the replay roster: self first, then remote players in join order.
+  replayPositions(roster = null) {
+    const pids = (Array.isArray(roster) && roster.length ? roster : [this.pid, ...this.players.keys()]).filter(Boolean).slice(0, 8);
     return pids.map((pid) => {
       let pos = null;
       if (pid === this.pid) pos = this.me ? [this.me.p.x, this.me.p.y, this.me.p.z] : null;
@@ -2329,10 +2341,11 @@ export class Game {
     const spawn = this.me ? [this.me.p.x, this.me.p.y, this.me.p.z] : null;
     this.replayRecorder = {
       mode: this.matchMode, mapId: this.world?.mapId || 'abyss', elapsed: 0, sampleAcc: 0,
-      samples: [], events: [], cells, names: [], escaped: new Set(), finished: false, finalDur: 0,
+      samples: [], events: [], cells, names: [], escaped: new Set(), roster: [], finished: false, finalDur: 0,
       tutorial: { spawn, moved: false },
     };
-    this.replayRecorder.samples.push({ t: 0, p: this.replayPositions() });
+    this.replaySyncRoster();
+    this.replayRecorder.samples.push({ t: 0, p: this.replayPositions(this.replayRecorder.roster) });
   }
 
   recordReplayFrame(dt) {
@@ -2348,7 +2361,8 @@ export class Game {
     if (rec.sampleAcc < step) return;
     rec.sampleAcc %= step;
     if (rec.samples.length >= REPLAY_MAX_SAMPLES) return;
-    rec.samples.push({ t: r1(this.elapsed), p: this.replayPositions() });
+    this.replaySyncRoster();
+    rec.samples.push({ t: r1(this.elapsed), p: this.replayPositions(rec.roster) });
   }
 
   // Kills/deaths/escapes are recorded where the score counters change, so the replay
@@ -2382,13 +2396,14 @@ export class Game {
     const rec = this.replayRecorder;
     // A client that took a host sync has counters that local events cannot explain.
     if (!rec || rec.synced) return null;
-    // Players must be in the same order as replayPositions(): self first, then remote players in join order.
+    // Players must be in the same order as replayPositions(): use the roster frozen by the recorder.
     const names = [];
     const add = (name) => {
       const n = String(name || '').slice(0, 16);
       if (n && names.length < 8 && !names.includes(n)) names.push(n);
     };
-    for (const pid of [this.pid, ...this.players.keys()].filter(Boolean).slice(0, 8)) add(this.replayNameOf(pid));
+    this.replaySyncRoster();
+    for (const pid of rec.roster) add(this.replayNameOf(pid));
     if (!names.length) {
       for (const e of this.boardEntries(true)) add(e.name);
       for (const n of rec.names) add(n);
@@ -2402,10 +2417,11 @@ export class Game {
       samples: rec.samples.slice(0, REPLAY_MAX_SAMPLES),
       events: rec.events.slice(0, REPLAY_MAX_EVENTS),
     };
-    // Keep the JSON under the server's row cap: drop the oldest tail samples, then events.
+    // Keep the JSON under the server's row cap: thin the samples evenly (first and last stay), then events.
     let guard = 0;
     while (JSON.stringify(out).length > REPLAY_MAX_CHARS && out.samples.length > 2 && guard++ < 40) {
-      out.samples = out.samples.slice(0, Math.max(1, Math.floor(out.samples.length * 0.9)));
+      const n = out.samples.length;
+      out.samples = out.samples.filter((_, i) => i === 0 || i === n - 1 || i % 2 === 0);
     }
     guard = 0;
     while (JSON.stringify(out).length > REPLAY_MAX_CHARS && out.events.length > 2 && guard++ < 40) {
@@ -2605,7 +2621,7 @@ export class Game {
     if (next === this.me.weapon) { this.audio.ui(); return; }
     this.me.weapon = next;
     this.audio.ui();
-    this.addToast(`${WEAPONS[next].name.toUpperCase()} READY`, 'info');
+    this.addToast(t('game.toast.weaponReady', { name: WEAPONS[next].name.toUpperCase() }), 'info');
   }
 
   selectPrimary(slot) {
@@ -2614,7 +2630,7 @@ export class Game {
     if (!this.loadoutDef().primaries.includes(w)) {
       if (performance.now() > (this.nextDenyAt || 0)) {
         this.nextDenyAt = performance.now() + 1100;
-        this.addToast(`${WEAPONS[w].name.toUpperCase()} NOT IN ${this.loadoutDef().name.toUpperCase()} LOADOUT`, 'warn');
+        this.addToast(t('game.toast.weaponNotInLoadout', { name: WEAPONS[w].name.toUpperCase(), loadout: this.loadoutDef().name.toUpperCase() }), 'warn');
         this.audio.denied();
       }
       return;
@@ -2630,7 +2646,7 @@ export class Game {
     const cur = allowed.indexOf(clamp(this.me.secondary | 0, 0, SECONDARY_WEAPONS.length - 1));
     this.me.secondary = allowed[(Math.max(0, cur) + 1) % allowed.length];
     this.audio.ui();
-    this.addToast(`${WEAPONS[secondaryWeaponAt(this.me.secondary)].name.toUpperCase()} READY`, 'info');
+    this.addToast(t('game.toast.weaponReady', { name: WEAPONS[secondaryWeaponAt(this.me.secondary)].name.toUpperCase() }), 'info');
   }
 
   selectSecondary(slot) {
@@ -2713,7 +2729,7 @@ export class Game {
     if (!spec) return;
     if ((this.me.ammo[slot] || 0) <= 0) {
       const now = performance.now();
-      if (now > (this.nextDenyAt || 0)) { this.nextDenyAt = now + 900; this.addToast(`${spec.name.toUpperCase()} EMPTY`, 'warn'); this.audio.denied(); }
+      if (now > (this.nextDenyAt || 0)) { this.nextDenyAt = now + 900; this.addToast(t('game.toast.weaponEmpty', { name: spec.name.toUpperCase() }), 'warn'); this.audio.denied(); }
       return;
     }
     this.me.ammo[slot] = Math.max(0, (this.me.ammo[slot] || 0) - 1);
@@ -2974,6 +2990,8 @@ export class Game {
   }
 
   updateLocalShots(dt, now) {
+    // Shots stop moving and stop hitting once the match is over.
+    if (!this.matchActive || this.ended) return;
     for (let i = this.localShots.length - 1; i >= 0; i--) {
       const s = this.localShots[i];
       const spec = WEAPONS[s.w] || WEAPONS[0];
@@ -3223,6 +3241,7 @@ export class Game {
   }
 
   hitReactorDamage(dmg, w = null) {
+    if (!this.matchActive || this.ended) return;
     if (this.matchMode !== 'coop' || !this.hostSim || this.hostSim.reactorHp <= 0) return;
     const amount = Math.max(0.1, Math.round(dmg * 10) / 10);
     if (w !== null && w !== undefined) this.addWeaponXp(w, amount);
@@ -3533,7 +3552,7 @@ export class Game {
     if (action === 'flare') { e.preventDefault(); this.fireFlare(); return; }
     if (action === 'nextWeapon') { this.cycleSecondary(); return; }
     if (action === 'mapHold') { e.preventDefault(); this.mapHeld = true; return; }
-    if (action === 'map') { e.preventDefault(); this.mapOpen = !this.mapOpen; this.opts.onTutorialAction?.('map'); return; }
+    if (action === 'map') { e.preventDefault(); this.toggleMap(); return; }
     if (action === 'ping') { e.preventDefault(); this.sendPing(); return; }
     switch (e.code) {
       case 'Digit1': this.selectPrimary(0); break;
@@ -3553,6 +3572,12 @@ export class Game {
     this.keys.delete(e.code);
     const kb = this.settings.keybinds || DEFAULT_KEYBINDS;
     if (e.code === 'Tab' || e.code === kb.mapHold) this.mapHeld = false;
+  }
+
+  toggleMap() {
+    this.mapOpen = !this.mapOpen;
+    this.opts.onTutorialAction?.('map');
+    return this.mapOpen;
   }
 
   setChatOpen(open) {
@@ -3885,7 +3910,7 @@ export class Game {
         if (d < REVIVE_RANGE) {
           this.reviveCooldown = 1.6;
           this.outEvents.push(['revive_req', pl.pid, this.pid]);
-          this.addToast(`REVIVING ${pl.name.toUpperCase()}…`, 'good');
+          this.addToast(t('game.toast.reviving', { name: pl.name.toUpperCase() }), 'good');
           this.addFeed(`HOLDING POSITION — REVIVING ${pl.name}`, 'good');
           break;
         }
@@ -4224,7 +4249,7 @@ export class Game {
     const dist = this.me ? this.me.p.distanceTo(target.pos) : 40;
     this.audio.explosion(1.8, dist);
     if (attackerPid === this.pid) {
-      this.addToast(`TARGET DESTROYED: ${target.name.toUpperCase()} +100`, 'good');
+      this.addToast(t('game.toast.targetDestroyed', { name: target.name.toUpperCase() }), 'good');
       this.addFeed(`YOU ▸ ${target.name} +100`, 'self');
       this.killMarkerUntil = performance.now() + 450;
       this.audio.kill();
@@ -4251,7 +4276,7 @@ export class Game {
         this.applyLocalDamage(h.dps * 0.5 * (this.world?.hazardDamageMult || 1), null, null, now, h.pos);
         if (now > this.nextHazardToastAt) {
           this.nextHazardToastAt = now + 3600;
-          this.addToast(`${String(h.name || 'HAZARD').toUpperCase()} — HULL DAMAGE`, 'warn');
+          this.addToast(t('game.toast.hazardDamage', { hazard: String(h.name || 'HAZARD').toUpperCase() }), 'warn');
         }
       }
       break;

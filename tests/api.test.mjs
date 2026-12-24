@@ -125,7 +125,7 @@ test('roomBotCount reports the launched count for live fill-bots matches', () =>
 });
 
 test('rate limit table and boundary checks', () => {
-  assert.deepEqual(Object.keys(RATE_LIMITS).sort(), ['client_error', 'friend_request', 'invite', 'metric', 'party_create', 'party_join', 'push_subscribe', 'push_test', 'queue_join', 'replay', 'report', 'room_create', 'room_join', 'seed_create', 'seed_start', 'share_create', 'weekly_start']);
+  assert.deepEqual(Object.keys(RATE_LIMITS).sort(), ['client_error', 'friend_request', 'invite', 'metric', 'party_create', 'party_join', 'push_subscribe', 'push_test', 'queue_join', 'replay', 'report', 'room_create', 'room_finish', 'room_join', 'room_start', 'seed_create', 'seed_start', 'share_create', 'weekly_start']);
   for (const conf of Object.values(RATE_LIMITS)) assert.ok(conf.limit > 0 && conf.windowMs > 0);
   assert.equal(RATE_LIMITS.room_create.limit, 10);
   assert.equal(RATE_LIMITS.room_create.windowMs, 10 * 60 * 1000);

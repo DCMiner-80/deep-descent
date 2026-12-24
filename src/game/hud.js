@@ -308,10 +308,6 @@ export function drawMap(canvas, data) {
   g.restore();
 }
 
-export function radarBlipsFor(data) {
-  return data;
-}
-
 // Screen-edge threat overlay: red arcs show where damage came from, an orange arc and
 // label warn about an incoming homing missile. Angle 0 is up, positive is clockwise.
 export function drawThreats(canvas, state = {}) {

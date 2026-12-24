@@ -125,18 +125,19 @@ function drawFrame() {
   }
   function posAt(idx, tVal) {
     const { prev, next } = interpAt(tVal);
-    if (!prev && !next) return null;
-    const a = prev?.p?.[idx], c = next?.p?.[idx];
-    if (a && c && next && next.t > prev.t) {
+    const a = prev?.p?.[idx];
+    // Never use a later sample as the position: a pilot with no earlier sample is not drawn yet.
+    if (!a) return null;
+    const c = next?.p?.[idx];
+    if (c && next && next.t > prev.t) {
       const f = Math.max(0, Math.min(1, (tVal - prev.t) / (next.t - prev.t)));
-      const base = a;
-      if (c.length === base.length) {
-        const out = base.map((v, k) => v + (c[k] - v) * f);
+      if (c.length === a.length) {
+        const out = a.map((v, k) => v + (c[k] - v) * f);
         // When the sample gap is long, keep the earlier known point instead of guessing a far jump.
-        return next.t - prev.t > 20 ? base : out;
+        return next.t - prev.t > 20 ? a : out;
       }
     }
-    return a || c || null;
+    return a;
   }
   const playerCount = Math.max(replay.players.length, ...replay.samples.map((s) => s.p.length), 0);
   for (let idx = 0; idx < playerCount; idx++) {

@@ -315,8 +315,21 @@ const PLAYERS = [
   { callsign: 'Bob', pid: 'b', team: 0, score: 9000, kills: 6, deaths: 1, escaped: true },
 ];
 const FINISH_BODY = { matchId: 1, outcome: 'complete', duration: 180, mapId: 'trench', detail: 'a', escapedPid: 'a', winner: '', players: PLAYERS };
+// A valid replay that agrees with PLAYERS: Alice 1 kill / 0 deaths, Bob 6 kills / 1 death, both escape.
+const MATCH_REPLAY = {
+  v: 1, mapId: 'trench', mode: 'coop', dur: 180,
+  players: [{ name: 'Alice' }, { name: 'Bob' }],
+  samples: [],
+  events: [
+    { t: 10, kind: 'kill', by: 'Alice' },
+    ...Array.from({ length: 6 }, (_, i) => ({ t: 20 + i * 5, kind: 'kill', by: 'Bob' })),
+    { t: 35, kind: 'death', target: 'Bob' },
+    { t: 170, kind: 'escape', by: 'Alice' },
+    { t: 175, kind: 'escape', by: 'Bob' },
+  ],
+};
 
-function finishEnv({ room = {}, members, confirmations = [], runSummary = null, runId = 77, changes = 1 } = {}) {
+function finishEnv({ room = {}, members, confirmations = [], runSummary = null, runId = 77, changes = 1, storedReplay = JSON.stringify(MATCH_REPLAY) } = {}) {
   const roomObj = roomRow({ status: 'playing', match_id: 1, started_at: Date.now() - 200000, ...room });
   const memberList = members || [{ user_sub: 'dev:alice', callsign: 'Alice' }, { user_sub: 'dev:bob', callsign: 'Bob' }];
   return makeEnv({
@@ -326,6 +339,7 @@ function finishEnv({ room = {}, members, confirmations = [], runSummary = null, 
       [/SELECT \* FROM room_members WHERE room_code = \? AND user_sub = \?/i, () => memberList.find((m) => m.user_sub === 'dev:alice') || memberRow({ callsign: 'Alice' })],
       [/SELECT xp FROM users WHERE sub = \?/i, () => ({ xp: 0 })],
       [/SELECT summary FROM runs WHERE room_code = \? AND match_id = \?/i, () => (runSummary ? { summary: JSON.stringify(runSummary) } : null)],
+      [/SELECT payload FROM match_replays WHERE room_code = \? AND match_id = \?/i, () => (storedReplay ? { payload: storedReplay } : null)],
     ],
     all: [
       [/SELECT user_sub, callsign FROM room_members WHERE room_code = \?/i, () => ({ results: memberList })],

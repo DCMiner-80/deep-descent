@@ -12,6 +12,11 @@ const PRECACHE = [
   './icons/icon-maskable-512.png',
 ];
 const NAV_TIMEOUT_MS = 4500;
+// The app shell files are network-first: a deploy must reach returning users on the first load.
+const SHELL_FILES = new Set([new URL('./app.js', self.location.href).pathname, new URL('./app.css', self.location.href).pathname]);
+const PRECACHE_PATHS = new Set(PRECACHE.map((url) => new URL(url, self.location.href).pathname));
+// Font files are content-hashed under ./assets/, so they are safe to cache for the build lifetime.
+const ASSET_PREFIX = new URL('./assets/', self.location.href).pathname;
 
 self.addEventListener('install', (event) => {
   event.waitUntil((async () => {
@@ -26,6 +31,12 @@ self.addEventListener('activate', (event) => {
   event.waitUntil((async () => {
     const keys = await caches.keys();
     await Promise.all(keys.filter((key) => key.startsWith('dd-') && key !== CACHE).map((key) => caches.delete(key)));
+    const cache = await caches.open(CACHE);
+    for (const req of await cache.keys()) {
+      let pathname = '';
+      try { pathname = new URL(req.url).pathname; } catch { /* drop unreadable entries */ }
+      if (!PRECACHE_PATHS.has(pathname) && !pathname.startsWith(ASSET_PREFIX)) await cache.delete(req);
+    }
     await self.clients.claim();
   })());
 });
@@ -65,7 +76,24 @@ async function handleNavigate(request) {
   }
 }
 
-async function handleStatic(request) {
+async function handleShellFile(request) {
+  const cache = await caches.open(CACHE);
+  try {
+    const response = await fetchWithTimeout(request, NAV_TIMEOUT_MS);
+    if (response && response.ok) { await cache.put(request, response.clone()); return response; }
+    if (response && response.status < 500) return response;
+    const cached = await cache.match(request, { ignoreSearch: false });
+    return cached || response;
+  } catch {
+    const cached = await cache.match(request, { ignoreSearch: false });
+    return cached || new Response('', { status: 504 });
+  }
+}
+
+async function handleStatic(request, url) {
+  if (SHELL_FILES.has(url.pathname)) return handleShellFile(request);
+  const cacheable = PRECACHE_PATHS.has(url.pathname) || url.pathname.startsWith(ASSET_PREFIX);
+  if (!cacheable) return fetch(request);
   const cache = await caches.open(CACHE);
   const cached = await cache.match(request, { ignoreSearch: false });
   if (cached) return cached;
@@ -88,7 +116,7 @@ self.addEventListener('fetch', (event) => {
     event.respondWith(handleNavigate(request));
     return;
   }
-  event.respondWith(handleStatic(request).catch(() => new Response('', { status: 504 })));
+  event.respondWith(handleStatic(request, url).catch(() => new Response('', { status: 504 })));
 });
 
 // Web Push: the Worker sends JSON { title, body, url, tag }.
@@ -115,11 +143,17 @@ self.addEventListener('notificationclick', (event) => {
   try { target = new URL((event.notification.data && event.notification.data.url) || '/', self.location.origin).href; } catch { /* use root */ }
   event.waitUntil((async () => {
     const all = await self.clients.matchAll({ type: 'window', includeUncontrolled: true });
-    for (const client of all) {
+    const same = all.filter((client) => {
+      try { return new URL(client.url).origin === self.location.origin; } catch { return false; }
+    });
+    const exact = same.find((client) => { try { return new URL(client.url).href === target; } catch { return false; } });
+    if (exact && 'focus' in exact) { await exact.focus(); return; }
+    const first = same.find((client) => 'focus' in client);
+    if (first && 'navigate' in first) {
       try {
-        const u = new URL(client.url);
-        if (u.origin === self.location.origin && 'focus' in client) { await client.focus(); return; }
-      } catch { /* try next window */ }
+        const nav = await first.navigate(target);
+        if (nav && 'focus' in nav) { await nav.focus(); return; }
+      } catch { /* open a fresh window below */ }
     }
     if (self.clients.openWindow) await self.clients.openWindow(target);
   })());

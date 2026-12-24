@@ -5,9 +5,23 @@
 const { app, BrowserWindow, Menu, session, shell } = require('electron');
 
 const APP_URL = process.env.DD_URL || 'https://deep-descent-x0e4wn.freebuff.site';
+const APP_ORIGIN = new URL(APP_URL).origin;
 const ALLOWED_PERMISSIONS = new Set(['pointerLock', 'fullscreen', 'notifications', 'clipboard-sanitized-write']);
 
 let win = null;
+
+function isAppOrigin(value) {
+  try { return new URL(value).origin === APP_ORIGIN; } catch { return false; }
+}
+
+function isAuthHost(hostname) {
+  const h = String(hostname || '').toLowerCase();
+  return h === 'freebuff.com' || h.endsWith('.freebuff.com');
+}
+
+function originOfWebContents(wc) {
+  try { return wc && typeof wc.getURL === 'function' ? new URL(wc.getURL()).origin : ''; } catch { return ''; }
+}
 
 function escapeHtml(value) {
   return String(value).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -26,8 +40,16 @@ function errorPage() {
 }
 
 function configurePermissions() {
-  session.defaultSession.setPermissionRequestHandler((_wc, permission, callback) => callback(ALLOWED_PERMISSIONS.has(permission)));
-  session.defaultSession.setPermissionCheckHandler((_wc, permission) => ALLOWED_PERMISSIONS.has(permission));
+  const ses = session.defaultSession;
+  // Only the game origin gets these permissions; sign-in redirects and any other page get none.
+  ses.setPermissionRequestHandler((wc, permission, callback, details) => {
+    const origin = (details && details.requestingOrigin) || originOfWebContents(wc);
+    callback(ALLOWED_PERMISSIONS.has(permission) && origin === APP_ORIGIN);
+  });
+  ses.setPermissionCheckHandler((wc, permission, requestingOrigin) => {
+    const origin = requestingOrigin || originOfWebContents(wc);
+    return ALLOWED_PERMISSIONS.has(permission) && origin === APP_ORIGIN;
+  });
 }
 
 function createWindow() {
@@ -50,6 +72,17 @@ function createWindow() {
   win.webContents.setWindowOpenHandler(({ url }) => {
     if (/^https?:\/\//i.test(url)) shell.openExternal(url).catch(() => {});
     return { action: 'deny' };
+  });
+
+  // Top-level navigation: keep the app origin and the sign-in redirect host; send other links to the browser.
+  // Server redirects (will-redirect) are not blocked, so the OIDC sign-in chain works.
+  win.webContents.on('will-navigate', (event, url) => {
+    let target;
+    try { target = new URL(url); } catch { event.preventDefault(); return; }
+    if (target.origin === APP_ORIGIN) return;
+    if (target.protocol === 'https:' && isAuthHost(target.hostname)) return;
+    event.preventDefault();
+    if (target.protocol === 'https:' || target.protocol === 'http:') shell.openExternal(url).catch(() => {});
   });
 
   // Show a small retry page when the site cannot be reached (ignore aborted loads, error -3).

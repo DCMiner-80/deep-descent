@@ -34,6 +34,7 @@ export class Effects {
     this.geo = geo;
 
     this.rings = [];
+    this.pendingTimers = new Set();
     this.ringGeo = new THREE.RingGeometry(0.82, 1, 40);
     this.shotRoot = new THREE.Group();
     this.shotRoot.name = 'shots';
@@ -102,15 +103,19 @@ export class Effects {
     this.spawnBurst(p, 0xff5a2e, Math.round(6 + size * 6), 7 + size * 7, 0.7 + size * 0.25, 2.5);
     this.spawnShockwave(p, color, 5 + size * 7, 0.32 + size * 0.1);
     if (size > 1.6) {
-      setTimeout(() => {
+      const id = setTimeout(() => {
+        this.pendingTimers.delete(id);
         this.spawnBurst([p[0] + (Math.random() - 0.5) * 3, p[1] + (Math.random() - 0.5) * 3, p[2] + (Math.random() - 0.5) * 3], color, 18, 10 + Math.random() * 12, 0.75, 1.5);
         this.spawnShockwave(p, 0xffc857, 9 + size * 4, 0.55);
       }, 180);
+      this.pendingTimers.add(id);
     }
   }
 
   clearDynamic() {
     // Reset transient shots/flares when a match is rebuilt.
+    for (const id of this.pendingTimers) clearTimeout(id);
+    this.pendingTimers.clear();
     while (this.shotRoot.children.length) this.shotRoot.remove(this.shotRoot.children[0]);
     while (this.flareRoot.children.length) this.flareRoot.remove(this.flareRoot.children[0]);
     for (const r of this.rings) { this.scene.remove(r.mesh); r.mesh.material.dispose(); }

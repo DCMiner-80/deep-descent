@@ -1132,7 +1132,7 @@ test('GET /s/:code serves a public Open Graph page and a 404 fallback', async ()
 // ---------------------------------------------------------------------------
 // Web Push routes
 // ---------------------------------------------------------------------------
-function validPushSubscription(endpoint = 'https://push.example.net/send/abc') {
+function validPushSubscription(endpoint = 'https://fcm.googleapis.com/fcm/send/abc') {
   const p256 = new Uint8Array(65);
   p256[0] = 4;
   for (let i = 1; i < 65; i++) p256[i] = i;
@@ -1193,6 +1193,7 @@ test('GET /api/push/status and POST /api/push/subscribe validate keys and store 
   for (const bad of [
     {}, { subscription: null }, { subscription: { ...sub, endpoint: 'http://push.example.net/x' } },
     { subscription: { ...sub, endpoint: 'ftp://push.example.net/x' } }, { subscription: { ...sub, endpoint: 'not a url' } },
+    { subscription: { ...sub, endpoint: 'https://push.example.net/send/abc' } },
     { subscription: { ...sub, endpoint: 'https://push.example.net/' + 'a'.repeat(1100) } },
     { subscription: { endpoint: sub.endpoint, keys: {} } }, { subscription: { ...sub, keys: { p256dh: 'not base64 !!', auth: sub.keys.auth } } },
     { subscription: badLength }, { subscription: badPoint }, { subscription: badAuth },

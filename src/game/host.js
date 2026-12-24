@@ -120,7 +120,7 @@ export class HostSim {
   }
 
   meta() {
-    return [
+    const out = [
       Math.round(this.reactorHp),
       this.escapeActive ? Math.max(0, Math.ceil(this.escapeRemaining)) : -1,
       [...this.escaped].join('|'),
@@ -134,6 +134,11 @@ export class HostSim {
       this.intelCollected ? 1 : 0,
       Math.ceil(Math.max(0, this.waveTimer)),
     ];
+    // Boss phase and defeat flag ride at the end (only for worlds with a boss) so a promoted
+    // host does not replay phase events or reset the boss to phase 0.
+    const boss = this.bots.find((b) => b.boss);
+    if (boss) out.push(boss.bossPhase, this.bossDefeated ? 1 : 0);
+    return out;
   }
 
   botSnapshot(onlyAlive = true) {
@@ -158,22 +163,28 @@ export class HostSim {
   }
 
   // Apply snapshots from another (or new) host. Called on all non-host peers.
-  applySnapshots(snaps, full = false) {
+  // `now` is optional and uses the same millisecond clock as update(); a dead co-op robot without a
+  // respawn time gets a default one so a peer promoted to host still respawns it.
+  applySnapshots(snaps, full = false, now = performance.now()) {
     if (!Array.isArray(snaps)) return;
     const seen = full ? new Set() : null;
+    const markDead = (b) => {
+      b.alive = false; b.hp = 0;
+      if (this.world.mode === 'coop' && !b.boss && !b.wave && !b.respawnAt) b.respawnAt = now + 30000;
+    };
     for (const s of snaps) {
       const b = this.bots[s[0]];
       if (!b) continue;
       if (seen) seen.add(s[0]);
       const hp = s[8];
-      if (!(hp > 0)) { b.alive = false; b.hp = 0; continue; }
+      if (!(hp > 0)) { markDead(b); continue; }
       b.alive = true; b.hp = hp;
       b.pos[0] = s[1]; b.pos[1] = s[2]; b.pos[2] = s[3];
       b.quat[0] = s[4]; b.quat[1] = s[5]; b.quat[2] = s[6]; b.quat[3] = s[7];
       b.think = 999;
     }
     if (seen) {
-      for (const b of this.bots) if (!seen.has(b.id)) { b.alive = false; b.hp = 0; }
+      for (const b of this.bots) if (!seen.has(b.id)) markDead(b);
     }
     this.aliveCount = this.bots.filter((b) => !b.ally && b.alive).length;
   }
@@ -215,6 +226,11 @@ export class HostSim {
         if (this.reactorHp <= 0) this.survivalLost = true;
         this.survivalWon = this.survivalWon || (this.waveCount > 0 && this.survived >= this.waveCount && !this.waveActive);
       }
+    }
+    if (meta.length > 12) {
+      const boss = this.bots.find((b) => b.boss);
+      if (boss && Number.isFinite(Number(meta[12]))) boss.bossPhase = Math.max(0, Math.floor(Number(meta[12])) || 0);
+      if (meta.length > 13 && Number.isFinite(Number(meta[13]))) this.bossDefeated = !!Number(meta[13]);
     }
   }
 
@@ -344,18 +360,21 @@ export class HostSim {
     if (this.world.mode === 'survival') this.updateSurvival(dt);
     for (const b of this.bots) {
       if (!b.alive) {
-        if (this.world.mode === 'coop' && !b.boss && !b.wave && b.respawnAt && now >= b.respawnAt) {
-          let nearest = Infinity;
-          for (const pl of players.values()) {
-            if (!pl.alive) continue;
-            nearest = Math.min(nearest, dist3(pl.p, b.home));
-          }
-          const alivePlayers = [...players.values()].some((pl) => pl.alive);
-          if (nearest > 26 || !alivePlayers) {
-            b.alive = true; b.hp = b.maxHp; b.pos = [...b.home]; b.quat = [0, 0, 0, 1];
-            b.path = []; b.pathIdx = 0; b.think = 0; b.fireCd = 1.4 + this.rng() * 1.2;
-            b.respawnAt = 0; b.target = null; b.flash = 0;
-            this.pendingEvents.push(['r_spawn', b.id]);
+        if (this.world.mode === 'coop' && !b.boss && !b.wave) {
+          if (!b.respawnAt) b.respawnAt = now + 30000;
+          if (now >= b.respawnAt) {
+            let nearest = Infinity;
+            for (const pl of players.values()) {
+              if (!pl.alive) continue;
+              nearest = Math.min(nearest, dist3(pl.p, b.home));
+            }
+            const alivePlayers = [...players.values()].some((pl) => pl.alive);
+            if (nearest > 26 || !alivePlayers) {
+              b.alive = true; b.hp = b.maxHp; b.pos = [...b.home]; b.quat = [0, 0, 0, 1];
+              b.path = []; b.pathIdx = 0; b.think = 0; b.fireCd = 1.4 + this.rng() * 1.2;
+              b.respawnAt = 0; b.target = null; b.flash = 0;
+              this.pendingEvents.push(['r_spawn', b.id]);
+            }
           }
         }
         continue;
@@ -635,7 +654,7 @@ export class HostSim {
       const step = b.speed * dt;
       if (dist > 0.01) this.moveBot(b, mx * step, my * step, mz * step);
       // The pilot takes no kill credit for a ram: no pilot destroyed this robot.
-      if (dist <= b.radius + 3.4) this.detonateStinger(b, bt, '', now);
+      if (dist <= b.radius + 3.4) this.detonateStinger(b, bt, '', now, false);
       return;
     }
 
@@ -713,12 +732,13 @@ export class HostSim {
   updateStingerReactor(b, bt, dt, now) {
     const rp = this.world.reactorPos;
     const dist = dist3(b.pos, rp);
-    if (dist <= 12) { quatLookAt(b.pos, rp, b.quat); this.detonateStinger(b, bt, '', now); return; }
+    if (dist <= 12) { quatLookAt(b.pos, rp, b.quat); this.detonateStinger(b, bt, '', now, true); return; }
     // moveBotTowardReactor paths through rooms and stops at 11 m, inside the 12 m fuse range.
     this.moveBotTowardReactor(b, dt);
   }
 
-  detonateStinger(b, bt, byPid, now) {
+  // `hitsReactor` is true only when the robot reached the reactor core; a ram on a pilot never drains it.
+  detonateStinger(b, bt, byPid, now, hitsReactor = false) {
     if (!b || !b.alive) return;
     const pve = isPveMode(this.world.mode);
     const crewDmg = pve ? (this.world.crewScale?.robotDmg || 1) : 1;
@@ -732,7 +752,7 @@ export class HostSim {
     } else b.respawnAt = 0;
     this.pendingEvents.push(['bot_boom', x, y, z, bt.boomRadius, dmg, b.id]);
     this.pendingEvents.push(['r_kill', b.id, byPid || '', b.kind, bt.score, x, y, z]);
-    if (this.world.mode === 'survival' && !byPid) this.damageReactor(12);
+    if (hitsReactor && this.world.mode === 'survival') this.damageReactor(12);
     this.recountAlive();
   }
 
@@ -831,8 +851,4 @@ export class HostSim {
     }
     if (this.newEnemyShots.length > 120) this.newEnemyShots.splice(0, this.newEnemyShots.length - 120);
   }
-}
-
-export function spawnDistanceCheck(world, point) {
-  return insideBoxes(makeCollisionBoxes(world.cells, 1.8), point[0], point[1], point[2]);
 }

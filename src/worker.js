@@ -12,6 +12,7 @@ import {
   seasonKey, seasonRange, seasonLabel, isSeasonKey, recentSeasonKeys, pickOpenRoom,
   weeklyConfig, weeklyLabel, cleanSeedTitle, cleanSeed, normalizeSeedRules, seedConfig,
   validateReplayShape, checkReplayAgainstResult, PARTY_CODE_RE, SHARE_CODE_RE,
+  UNVERIFIED_RUN_XP_CAP, plausibilityCaps,
 } from './shared/features.js';
 
 const CODE_ALPHABET = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
@@ -91,7 +92,9 @@ const RATE_LIMITS = {
   replay: { limit: 20, windowMs: 60 * 60 * 1000 },
   report: { limit: 20, windowMs: 60 * 60 * 1000 },
   room_create: { limit: 10, windowMs: 10 * 60 * 1000 },
+  room_finish: { limit: 12, windowMs: 10 * 60 * 1000 },
   room_join: { limit: 30, windowMs: 10 * 60 * 1000 },
+  room_start: { limit: 30, windowMs: 10 * 60 * 1000 },
   seed_create: { limit: 10, windowMs: 60 * 60 * 1000 },
   seed_start: { limit: 30, windowMs: 60 * 60 * 1000 },
   share_create: { limit: 20, windowMs: 60 * 60 * 1000 },
@@ -212,8 +215,9 @@ function clampInt(value, max) {
   return Math.max(0, Math.min(max, Math.floor(Number(value) || 0)));
 }
 // Clamp a pilot's reported result row to what that pilot confirmed on their own client.
-// Without a confirmation the reported row is used unchanged (fallback path only).
-function clampAwardStats(room, player, outcome, winnerRaw, winnerTeam, confirm) {
+// Rows are always held to the plausibility limits for the run length, so an unconfirmed
+// fallback row (or a finisher's own row) cannot claim impossible stats.
+function clampAwardStats(room, player, outcome, winnerRaw, winnerTeam, confirm, duration = 0) {
   const row = {
     pid: String(player?.pid || '').slice(0, 40),
     team: player?.team === 1 ? 1 : 0,
@@ -228,6 +232,9 @@ function clampAwardStats(room, player, outcome, winnerRaw, winnerTeam, confirm) 
     row.deaths = Math.min(row.deaths, clampInt(confirm.deaths, 999));
     row.escaped = row.escaped && (confirm.escaped === 1 || confirm.escaped === true) ? 1 : 0;
   }
+  const caps = plausibilityCaps(room?.mode, duration);
+  row.kills = Math.min(row.kills, caps.kills);
+  row.score = Math.min(row.score, caps.score);
   let won = 0;
   if (room.mode === 'coop') won = outcome === 'complete' && row.escaped ? 1 : 0;
   else if (room.mode === 'survival') won = outcome === 'complete' ? 1 : 0;
@@ -235,11 +242,13 @@ function clampAwardStats(room, player, outcome, winnerRaw, winnerTeam, confirm) 
   else won = row.pid && row.pid === winnerRaw ? 1 : 0;
   return { ...row, won };
 }
-async function awardStatements(env, { room, runId, mapId, outcome, duration, member, row, now }) {
-  const gained = runXp({
+async function awardStatements(env, { room, runId, mapId, outcome, duration, member, row, now, verified = true }) {
+  const full = runXp({
     mode: room.mode, difficulty: room.difficulty, outcome, score: row.score,
     kills: row.kills, escaped: row.escaped, won: row.won, duration,
   });
+  // Runs logged without a verified replay earn only the small baseline XP.
+  const gained = verified ? full : Math.min(full, UNVERIFIED_RUN_XP_CAP);
   const code6 = await friendCodeFor(member.user_sub);
   const stmts = [
     env.DB.prepare(
@@ -272,14 +281,16 @@ async function finalizePendingAwards(env, room, run, now, force) {
   const confRows = (await env.DB.prepare('SELECT user_sub, score, kills, deaths, escaped FROM result_confirmations WHERE room_code = ? AND match_id = ?').bind(code, matchId).all()).results || [];
   const confMap = new Map(confRows.map((c) => [c.user_sub, c]));
   const winnerTeam = Number.isFinite(Number(summary.winnerTeam)) ? Number(summary.winnerTeam) : -1;
+  const duration = Number(run.duration) || 0;
+  const verified = summary.replayVerified !== false;
   const stmts = [];
   for (const m of pending) {
     const base = players.find((p) => String(p.callsign || '').toLowerCase() === String(m.callsign || '').toLowerCase());
     if (!base) continue;
-    const row = clampAwardStats(room, base, run.outcome, summary.winner || '', winnerTeam, confMap.get(m.user_sub) || null);
+    const row = clampAwardStats(room, base, run.outcome, summary.winner || '', winnerTeam, confMap.get(m.user_sub) || null, duration);
     const award = await awardStatements(env, {
       room, runId: run.id, mapId: summary.mapId || cleanMap(room.map, room.mode),
-      outcome: run.outcome, duration: Number(run.duration) || 0, member: m, row, now,
+      outcome: run.outcome, duration, member: m, row, now, verified,
     });
     stmts.push(...award.stmts);
   }
@@ -849,10 +860,24 @@ function devName(value) {
 
 function devUserFrom(request) {
   const header = devName(request.headers.get('X-DD-Dev-User'));
-  const cookie = devName(decodeURIComponent(parseCookies(request).dd_dev_user || ''));
+  let raw = '';
+  try { raw = decodeURIComponent(parseCookies(request).dd_dev_user || ''); } catch { raw = ''; }
+  const cookie = devName(raw);
   const name = header || cookie;
   if (!name) return null;
   return { sub: `dev:${name}`, name, dev: true };
+}
+
+// Push services a browser subscription can point at. Other endpoints are rejected so the
+// test-push route cannot be used to make the Worker post to arbitrary hosts.
+function isAllowedPushEndpoint(ep) {
+  if (ep.protocol !== 'https:') return false;
+  const h = ep.hostname.toLowerCase();
+  return h === 'fcm.googleapis.com'
+    || h.endsWith('.push.apple.com')
+    || h === 'updates.push.services.mozilla.com'
+    || h.endsWith('.push.services.mozilla.com')
+    || h.endsWith('.notify.windows.com');
 }
 
 async function readJson(request, maxChars = 24576) {
@@ -1030,6 +1055,8 @@ async function reconcileHost(env, code, now) {
   const next = await env.DB.prepare('SELECT user_sub FROM room_members WHERE room_code = ? ORDER BY joined_at ASC, user_sub ASC LIMIT 1').bind(code).first();
   if (!next) {
     await env.DB.prepare('DELETE FROM rooms WHERE code = ?').bind(code).run();
+    await env.DB.prepare('DELETE FROM match_replays WHERE room_code = ?').bind(code).run();
+    await env.DB.prepare('DELETE FROM result_confirmations WHERE room_code = ?').bind(code).run();
     // Finished run rows are the global leaderboard history; keep them after the room closes.
     await safePublish(env, `room:${code}`, 'room', { type: 'deleted' });
     return;
@@ -1142,12 +1169,30 @@ async function listRooms(env, user) {
 async function hostAuthorized(env, code, room, user, now) {
   if (room.host_sub === user.sub) return true;
   const hostRow = await env.DB.prepare('SELECT last_seen FROM room_members WHERE room_code = ? AND user_sub = ?').bind(code, room.host_sub).first();
-  if (!hostRow || now - hostRow.last_seen > HOST_STALE_MS) {
-    await env.DB.prepare('UPDATE rooms SET host_sub = ? WHERE code = ?').bind(user.sub, code).run();
-    room.host_sub = user.sub;
-    return true;
+  if (hostRow && now - hostRow.last_seen <= HOST_STALE_MS) return false;
+  // Take over only from the exact host row that looked stale; on a race, re-read the room.
+  const upd = await env.DB.prepare('UPDATE rooms SET host_sub = ?, updated_at = ? WHERE code = ? AND host_sub = ?').bind(user.sub, now, code, room.host_sub).run();
+  if (upd?.meta && upd.meta.changes === 0) {
+    const fresh = await env.DB.prepare('SELECT host_sub FROM rooms WHERE code = ?').bind(code).first();
+    room.host_sub = fresh?.host_sub || room.host_sub;
+    return room.host_sub === user.sub;
   }
-  return false;
+  room.host_sub = user.sub;
+  await safePublish(env, `room:${code}`, 'room', { type: 'host' });
+  return true;
+}
+
+// Callsigns are compared case-insensitively when result rows, confirmations and replays are matched.
+// Keep every member of a room unique by suffixing a duplicate with a number.
+function uniqueCallsign(base, taken) {
+  const clean = cleanCallsign(base) || 'Pilot';
+  let name = clean;
+  for (let n = 2; taken.has(name.toLowerCase()); n++) {
+    const suffix = ` ${n}`;
+    name = `${clean.slice(0, Math.max(1, 16 - suffix.length))}${suffix}`;
+  }
+  taken.add(name.toLowerCase());
+  return name;
 }
 
 async function launchRoom(env, code, room, now) {
@@ -1181,9 +1226,12 @@ async function cleanOldRooms(env, now) {
   await env.DB.prepare('DELETE FROM match_queue WHERE seen_at < ?').bind(now - 60000).run();
   await env.DB.prepare('DELETE FROM daily_starts WHERE started_at < ?').bind(now - 2 * 24 * 60 * 60 * 1000).run();
   await env.DB.prepare('DELETE FROM result_confirmations WHERE created_at < ?').bind(now - 7 * 24 * 60 * 60 * 1000).run();
+  await env.DB.prepare('DELETE FROM match_replays WHERE created_at < ?').bind(now - 7 * 24 * 60 * 60 * 1000).run();
   const old = await env.DB.prepare('SELECT code FROM rooms WHERE updated_at < ?').bind(now - ROOM_STALE_MS).all();
   for (const row of old.results || []) {
     await env.DB.prepare('DELETE FROM room_members WHERE room_code = ?').bind(row.code).run();
+    await env.DB.prepare('DELETE FROM match_replays WHERE room_code = ?').bind(row.code).run();
+    await env.DB.prepare('DELETE FROM result_confirmations WHERE room_code = ?').bind(row.code).run();
     // Runs stay in the table for the global leaderboard.
     await env.DB.prepare('DELETE FROM rooms WHERE code = ?').bind(row.code).run();
   }
@@ -1391,16 +1439,20 @@ async function createPublicRoom(env, hostSub, hostCallsign, guests, now) {
   if (!code) return '';
   const name = `${cleanRoomName(hostCallsign) || 'Pilot'}'s Run`;
   const seed = makeSeed();
+  const taken = new Set();
+  const hostName = uniqueCallsign(hostCallsign, taken);
   const stmts = [
+    env.DB.prepare('DELETE FROM match_replays WHERE room_code = ?').bind(code),
+    env.DB.prepare('DELETE FROM result_confirmations WHERE room_code = ?').bind(code),
     env.DB.prepare(
       'INSERT INTO rooms (code, name, mode, difficulty, max_players, host_sub, status, seed, match_id, map, is_private, kill_limit, round_minutes, bot_count, fill_bots, relays, auto_start, auto_rematch, objective, boss, hazards, modifier, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
     ).bind(code, name, 'coop', 'pilot', MAX_PLAYERS, hostSub, 'lobby', seed, 0, 'abyss', 0, KILL_LIMIT, DEFAULT_ROUND_MINUTES, 0, 0, 1, 0, 0, 'core', 1, 1, 'none', now, now),
     env.DB.prepare('INSERT INTO room_members (room_code, user_sub, callsign, joined_at, last_seen, team, ready) VALUES (?, ?, ?, ?, ?, 0, 0)')
-      .bind(code, hostSub, cleanCallsign(hostCallsign) || 'Pilot', now, now),
+      .bind(code, hostSub, hostName, now, now),
   ];
   (guests || []).forEach((g, i) => {
     stmts.push(env.DB.prepare('INSERT OR IGNORE INTO room_members (room_code, user_sub, callsign, joined_at, last_seen, team, ready) VALUES (?, ?, ?, ?, ?, 0, 0)')
-      .bind(code, g.sub, cleanCallsign(g.callsign) || 'Pilot', now + 1 + i, now));
+      .bind(code, g.sub, uniqueCallsign(g.callsign, taken), now + 1 + i, now));
   });
   await env.DB.batch(stmts);
   return code;
@@ -1422,7 +1474,9 @@ async function joinRoomInternal(env, room, user, suppliedCallsign, now) {
     const countRow = await env.DB.prepare('SELECT COUNT(*) AS c FROM room_members WHERE room_code = ?').bind(code).first();
     if ((countRow?.c || 0) >= room.max_players) return { error: 'room_full' };
   }
-  const callsign = defaultCallsign(user, suppliedCallsign);
+  const rows = (await env.DB.prepare('SELECT user_sub, callsign FROM room_members WHERE room_code = ?').bind(code).all()).results || [];
+  const taken = new Set(rows.filter((r) => r.user_sub !== user.sub).map((r) => String(r.callsign || '').toLowerCase()));
+  const callsign = uniqueCallsign(defaultCallsign(user, suppliedCallsign), taken);
   await leaveOtherRooms(env, user.sub, code);
   let team = existing ? (existing.team ? 1 : 0) : 0;
   if (!existing && room.mode === 'team') {
@@ -1942,6 +1996,8 @@ async function handleApi(request, env, user, ctx = null) {
   }
 
   if (path === '/api/me/loadout' && method === 'POST') {
+    const suspended = await suspendGuard(env, user, now);
+    if (suspended) return suspended;
     await upsertUser(env, user, now);
     const parsed = await readJson(request);
     if (parsed.error) return fail(parsed.error, 400);
@@ -1954,6 +2010,8 @@ async function handleApi(request, env, user, ctx = null) {
   }
 
   if (path === '/api/me/import-offline' && method === 'POST') {
+    const suspended = await suspendGuard(env, user, now);
+    if (suspended) return suspended;
     await upsertUser(env, user, now);
     const parsed = await readJson(request);
     if (parsed.error) return fail(parsed.error, 400);
@@ -2025,6 +2083,8 @@ async function handleApi(request, env, user, ctx = null) {
   }
 
   if (path === '/api/blocks' && method === 'POST') {
+    const suspended = await suspendGuard(env, user, now);
+    if (suspended) return suspended;
     await upsertUser(env, user, now);
     const parsed = await readJson(request);
     if (parsed.error) return fail(parsed.error, 400);
@@ -2073,6 +2133,8 @@ async function handleApi(request, env, user, ctx = null) {
   }
 
   if (path === '/api/blocks/remove' && method === 'POST') {
+    const suspended = await suspendGuard(env, user, now);
+    if (suspended) return suspended;
     const parsed = await readJson(request);
     if (parsed.error) return fail(parsed.error, 400);
     const sub = String(parsed.value.sub || '').slice(0, 200);
@@ -2283,6 +2345,8 @@ async function handleApi(request, env, user, ctx = null) {
   }
 
   if (path === '/api/social/request' && method === 'POST') {
+    const suspended = await suspendGuard(env, user, now);
+    if (suspended) return suspended;
     await upsertUser(env, user, now);
     const parsed = await readJson(request);
     if (parsed.error) return fail(parsed.error, 400);
@@ -2317,6 +2381,8 @@ async function handleApi(request, env, user, ctx = null) {
   }
 
   if (path === '/api/social/respond' && method === 'POST') {
+    const suspended = await suspendGuard(env, user, now);
+    if (suspended) return suspended;
     const parsed = await readJson(request);
     if (parsed.error) return fail(parsed.error, 400);
     const sub = String(parsed.value.sub || '').slice(0, 200);
@@ -2331,6 +2397,8 @@ async function handleApi(request, env, user, ctx = null) {
   }
 
   if (path === '/api/social/remove' && method === 'POST') {
+    const suspended = await suspendGuard(env, user, now);
+    if (suspended) return suspended;
     const parsed = await readJson(request);
     if (parsed.error) return fail(parsed.error, 400);
     const sub = String(parsed.value.sub || '').slice(0, 200);
@@ -2340,6 +2408,8 @@ async function handleApi(request, env, user, ctx = null) {
   }
 
   if (path === '/api/social/invite' && method === 'POST') {
+    const suspended = await suspendGuard(env, user, now);
+    if (suspended) return suspended;
     const parsed = await readJson(request);
     if (parsed.error) return fail(parsed.error, 400);
     const sub = String(parsed.value.sub || '').slice(0, 200);
@@ -2363,6 +2433,8 @@ async function handleApi(request, env, user, ctx = null) {
   }
 
   if (path === '/api/social/invite/respond' && method === 'POST') {
+    const suspended = await suspendGuard(env, user, now);
+    if (suspended) return suspended;
     const parsed = await readJson(request);
     if (parsed.error) return fail(parsed.error, 400);
     const id = Math.floor(Number(parsed.value.id));
@@ -2734,6 +2806,8 @@ async function handleApi(request, env, user, ctx = null) {
   }
 
   if (path === '/api/push/subscribe' && method === 'POST') {
+    const suspended = await suspendGuard(env, user, now);
+    if (suspended) return suspended;
     if (await throttle(env, user.sub, 'push_subscribe', now)) return fail('rate_limited', 429);
     const parsed = await readJson(request);
     if (parsed.error) return fail(parsed.error, 400);
@@ -2745,7 +2819,7 @@ async function handleApi(request, env, user, ctx = null) {
     let ep;
     try { ep = new URL(endpoint); } catch { return fail('bad_request', 400); }
     const localHttp = ep.protocol === 'http:' && (ep.hostname === 'localhost' || ep.hostname === '127.0.0.1');
-    if (ep.protocol !== 'https:' && !localHttp) return fail('bad_request', 400);
+    if (!localHttp && !isAllowedPushEndpoint(ep)) return fail('bad_request', 400);
     try {
       const p = base64UrlDecode(p256dh); const a = base64UrlDecode(auth);
       if (p.length !== 65 || p[0] !== 4 || a.length !== 16) return fail('bad_request', 400);
@@ -2759,6 +2833,8 @@ async function handleApi(request, env, user, ctx = null) {
   }
 
   if (path === '/api/push/unsubscribe' && method === 'POST') {
+    const suspended = await suspendGuard(env, user, now);
+    if (suspended) return suspended;
     const parsed = await readJson(request);
     if (parsed.error) return fail(parsed.error, 400);
     const endpoint = String(parsed.value.endpoint || '').trim().slice(0, 1024);
@@ -2768,12 +2844,16 @@ async function handleApi(request, env, user, ctx = null) {
   }
 
   if (path === '/api/push/test' && method === 'POST') {
+    const suspended = await suspendGuard(env, user, now);
+    if (suspended) return suspended;
     if (await throttle(env, user.sub, 'push_test', now)) return fail('rate_limited', 429);
     const sent = await sendPushToUser(env, user.sub, { title: 'Deep Descent', body: 'Test notification. See you in the mine.', url: '/', tag: 'test' }, null);
     return json({ ok: true, sent });
   }
 
   if (path === '/api/reports' && method === 'POST') {
+    const suspended = await suspendGuard(env, user, now);
+    if (suspended) return suspended;
     const parsed = await readJson(request);
     if (parsed.error) return fail(parsed.error, 400);
     const target = cleanCallsign(String(parsed.value.target || '').slice(0, 40));
@@ -2840,6 +2920,9 @@ async function handleApi(request, env, user, ctx = null) {
     if (!code) return fail('room_exists', 503);
     const seed = makeSeed();
     await env.DB.batch([
+      // Room codes are reused over time; drop anything left over from an older room with this code.
+      env.DB.prepare('DELETE FROM match_replays WHERE room_code = ?').bind(code),
+      env.DB.prepare('DELETE FROM result_confirmations WHERE room_code = ?').bind(code),
       env.DB.prepare('INSERT INTO rooms (code, name, mode, difficulty, max_players, host_sub, status, seed, match_id, map, is_private, kill_limit, round_minutes, bot_count, fill_bots, relays, auto_start, auto_rematch, objective, boss, hazards, modifier, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)')
         .bind(code, name, mode, difficulty, maxPlayers, user.sub, 'lobby', seed, 0, map, isPrivate, killLimit, roundMinutes, botCount, fillBots, relays, 0, 0, objective, boss, hazards, modifier, now, now),
       env.DB.prepare('INSERT INTO room_members (room_code, user_sub, callsign, joined_at, last_seen, team, ready) VALUES (?, ?, ?, ?, ?, ?, ?)')
@@ -2859,6 +2942,9 @@ async function handleApi(request, env, user, ctx = null) {
     if (method === 'POST') {
       const access = await requireMember(env, code, user);
       if (access.error) return access.error;
+      // Only the host (the pilot who logs the run) may upload the match replay, so a guest
+      // cannot block the room's finish with a mismatching replay.
+      if (!(await hostAuthorized(env, code, access.room, user, now))) return fail('not_host', 403);
       if (await throttle(env, user.sub, 'replay', now)) return fail('rate_limited', 429);
       const parsed = await readJson(request, REPLAY_MAX_CHARS + 4096);
       if (parsed.error === 'bad_json' && parsed.tooLarge) return fail('replay_too_large', 413);
@@ -2955,6 +3041,7 @@ async function handleApi(request, env, user, ctx = null) {
       const room = access.room;
       if (room.status === 'playing') return fail('already_playing', 409);
       if (!(await hostAuthorized(env, code, room, user, now))) return fail('not_host', 403);
+      if (await throttle(env, user.sub, 'room_start', now)) return fail('rate_limited', 429);
       const memberCount = await env.DB.prepare('SELECT COUNT(*) AS c FROM room_members WHERE room_code = ? AND last_seen > ?').bind(code, now - MEMBER_STALE_MS).first();
       if ((memberCount?.c || 0) < 1) return fail('not_member', 403);
       const start = await launchRoom(env, code, room, now);
@@ -3129,6 +3216,9 @@ async function handleApi(request, env, user, ctx = null) {
         return json({ ok: true, duplicate: true, summary: prev ? JSON.parse(prev.summary) : null, profile: await userProfile(env, user.sub) });
       }
       if (room.status !== 'playing' || room.match_id !== matchId) return fail('bad_match', 409);
+      // Only the host logs the run for the room; guests confirm their own row instead.
+      if (!(await hostAuthorized(env, code, room, user, now))) return fail('not_host', 403);
+      if (await throttle(env, user.sub, 'room_finish', now)) return fail('rate_limited', 429);
       const allowed = isPveMode(room.mode) ? ['complete', 'failed'] : ['anarchy'];
       const outcome = String(b.outcome || '');
       if (!allowed.includes(outcome)) return fail('bad_request', 400);
@@ -3157,6 +3247,7 @@ async function handleApi(request, env, user, ctx = null) {
       if (!check.ok) return json({ error: 'invalid_result', reason: check.reason || 'rejected' }, 422);
       // A saved replay must agree with the reported result rows before the run is logged.
       const replayRow = await env.DB.prepare('SELECT payload FROM match_replays WHERE room_code = ? AND match_id = ?').bind(code, matchId).first();
+      const replayVerified = !!replayRow?.payload;
       if (replayRow?.payload) {
         let savedReplay = null;
         try { savedReplay = JSON.parse(replayRow.payload); } catch { savedReplay = null; }
@@ -3185,7 +3276,7 @@ async function handleApi(request, env, user, ctx = null) {
         winner: outcome === 'anarchy' ? winnerRaw : '', winnerTeam,
         killLimit: cleanKillLimit(room.kill_limit),
         escapedPid: room.mode === 'coop' && outcome === 'complete' ? String(b.escapedPid || b.detail || '').slice(0, 40) : '',
-        duration, score: topScore, players, finishedAt: now,
+        duration, score: topScore, players, finishedAt: now, replayVerified,
       };
       const upd = await env.DB.prepare("UPDATE rooms SET status = 'finished', updated_at = ? WHERE code = ? AND status = 'playing' AND match_id = ?").bind(now, code, matchId).run();
       if (!upd.meta || upd.meta.changes === 0) {
@@ -3209,8 +3300,8 @@ async function handleApi(request, env, user, ctx = null) {
         if (!isFinisher && !confirm) continue;
         const base = players.find((p) => p.callsign.toLowerCase() === (m.callsign || '').toLowerCase());
         if (!base && !isFinisher) continue;
-        const row = clampAwardStats(room, base || {}, outcome, summary.winner || '', winnerTeam, isFinisher ? null : confirm);
-        const award = await awardStatements(env, { room, runId, mapId, outcome, duration, member: m, row, now });
+        const row = clampAwardStats(room, base || {}, outcome, summary.winner || '', winnerTeam, isFinisher ? null : confirm, duration);
+        const award = await awardStatements(env, { room, runId, mapId, outcome, duration, member: m, row, now, verified: replayVerified });
         if (isFinisher) selfXpGained = award.gained;
         stmts.push(...award.stmts);
       }
@@ -3254,12 +3345,13 @@ async function handleApi(request, env, user, ctx = null) {
       const base = players.find((p) => String(p.callsign || '').toLowerCase() === String(member.callsign || '').toLowerCase());
       if (!base) return fail('bad_match', 409);
       const winnerTeam = Number.isFinite(Number(summary.winnerTeam)) ? Number(summary.winnerTeam) : -1;
-      const row = clampAwardStats(room, base, run.outcome, summary.winner || '', winnerTeam, stored || conf);
+      const runDuration = Number(run.duration) || 0;
+      const row = clampAwardStats(room, base, run.outcome, summary.winner || '', winnerTeam, stored || conf, runDuration);
       const beforeRow = await env.DB.prepare('SELECT xp FROM users WHERE sub = ?').bind(user.sub).first();
       const beforeLevel = levelFromXp(beforeRow?.xp || 0);
       const award = await awardStatements(env, {
         room, runId: run.id, mapId: summary.mapId || cleanMap(room.map, room.mode),
-        outcome: run.outcome, duration: Number(run.duration) || 0, member, row, now,
+        outcome: run.outcome, duration: runDuration, member, row, now, verified: summary.replayVerified !== false,
       });
       try {
         await env.DB.batch(award.stmts);
@@ -3439,22 +3531,29 @@ export default {
 
     const run = async (req) => {
       const reqUrl = new URL(req.url);
-      if (reqUrl.pathname === '/api/realtime/socket' && req.method === 'GET' && (req.headers.get('Upgrade') || '').toLowerCase() === 'websocket') {
-        return proxyRealtimeSocket(req, env);
+      try {
+        if (reqUrl.pathname === '/api/realtime/socket' && req.method === 'GET' && (req.headers.get('Upgrade') || '').toLowerCase() === 'websocket') {
+          return proxyRealtimeSocket(req, env);
+        }
+        await ensureSchema(env);
+        let user = null;
+        if (dev) user = devUserFrom(req);
+        else {
+          try { user = await authFor(env).getUser(req); } catch { user = null; }
+        }
+        const response = await handleApi(req, env, user, ctx);
+        if (dev && url.pathname === '/api/session' && user) {
+          const headers = new Headers(response.headers);
+          headers.append('Set-Cookie', `dd_dev_user=${encodeURIComponent(user.name)}; Path=/; SameSite=Lax; Max-Age=86400`);
+          return new Response(response.body, { status: response.status, headers });
+        }
+        return response;
+      } catch (err) {
+        // Never leak an HTML crash page to API clients (for example on a database error).
+        try { console.error('api_error', err && err.message ? err.message : String(err)); } catch { /* ignore */ }
+        if (reqUrl.pathname.startsWith('/api/')) return fail('server_error', 500);
+        return new Response('Server error', { status: 500, headers: { 'Content-Type': 'text/plain; charset=utf-8', 'Cache-Control': 'private, no-store' } });
       }
-      await ensureSchema(env);
-      let user = null;
-      if (dev) user = devUserFrom(req);
-      else {
-        try { user = await authFor(env).getUser(req); } catch { user = null; }
-      }
-      const response = await handleApi(req, env, user, ctx);
-      if (dev && url.pathname === '/api/session' && user) {
-        const headers = new Headers(response.headers);
-        headers.append('Set-Cookie', `dd_dev_user=${encodeURIComponent(user.name)}; Path=/; SameSite=Lax; Max-Age=86400`);
-        return new Response(response.body, { status: response.status, headers });
-      }
-      return response;
     };
 
     if (dev) return run(request);

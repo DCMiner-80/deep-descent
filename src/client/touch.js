@@ -105,6 +105,8 @@ export class TouchControls {
     if (!this.enabled || !this.visible) return;
     e.preventDefault();
     if (e.pointerType === 'mouse' && e.button !== 0) return;
+    // One finger per pad: ignore a second finger so the first one keeps steering.
+    if (this.pads.has(zone)) return;
     const rect = pad.getBoundingClientRect();
     const centerX = rect.left + rect.width / 2;
     const centerY = rect.top + rect.height / 2;
@@ -204,7 +206,7 @@ export class TouchControls {
     try {
       if (act === 'flare') g.fireFlare?.();
       else if (act === 'cycle') g.cyclePrimary?.(1);
-      else if (act === 'map') { g.mapOpen = !g.mapOpen; }
+      else if (act === 'map') { if (typeof g.toggleMap === 'function') g.toggleMap(); else g.mapOpen = !g.mapOpen; }
       else if (act === 'pause') this.opts.onPause?.();
     } catch (err) { console.warn('touch action failed', act, err); }
   }
