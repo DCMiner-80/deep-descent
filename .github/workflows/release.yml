@@ -28,7 +28,7 @@ jobs:
             paths: |
               desktop/release/*.AppImage
               desktop/release/*.deb
-          - os: macos-latest
+          - os: macos-26-intel
             script: dist:mac
             artifact: deep-descent-mac
             paths: |
