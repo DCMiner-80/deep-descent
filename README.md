@@ -4,6 +4,8 @@ Deep Descent is a browser-based 3D 6DOF mine shooter inspired by the classic Des
 
 **Play now:** https://deep-descent-x0e4wn.freebuff.site
 
+**Gameplay trailer:** [Deep Descent — Gameplay Trailer](https://deep-descent-x0e4wn.freebuff.site/#media) (44 seconds), plus six gameplay screenshots, are on the landing page.
+
 The **Play now — no account** button starts an offline solo run at once. Sign-in is only needed for online rooms, friends and saved progress.
 
 ## Desktop app
