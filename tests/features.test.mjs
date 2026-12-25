@@ -363,7 +363,7 @@ test('friend codes, palettes and safety reasons normalize', () => {
 });
 
 test('objectives, hazards and boss constants are well-formed', () => {
-  assert.deepEqual(OBJECTIVE_IDS.slice().sort(), ['blackbox', 'core', 'drill']);
+  assert.deepEqual(OBJECTIVE_IDS.slice().sort(), ['blackbox', 'core', 'drill', 'heist']);
   for (const id of OBJECTIVE_IDS) {
     assert.equal(OBJECTIVES[id].id, id);
     assert.ok(OBJECTIVES[id].name && OBJECTIVES[id].desc);

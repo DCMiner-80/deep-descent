@@ -28,6 +28,13 @@ export const MODES = {
     description: 'Ten escalating robot waves assault the reactor. Kill robots before they reach the core. Pick an upgrade card every third wave.',
     maxKills: 0,
   },
+  raid: {
+    id: 'raid',
+    name: 'Leviathan Raid',
+    tagline: 'Crew up, break the Leviathan, escape the meltdown.',
+    description: 'Break the shield relays to wake the Leviathan, bring it down, then reach the landing bay before the mine blows.',
+    maxKills: 0,
+  },
 };
 export const SURVIVAL = {
   waves: 10, maxBots: 8, baseBots: 2, firstDelay: 4, intermission: 6,

@@ -5,6 +5,8 @@ const RADAR_RANGE = 105;
 const KIND_COLORS = {
   start: '#4be8ff', tunnel: '#ff9a4d', hall: '#ffb14a', workshop: '#8df06f', pump: '#ff7b42',
   gallery: '#6fc7ff', armory: '#ff4f5e', vault: '#58f0d5', ante: '#b58cff', reactor: '#ff3d56',
+  // Extra radar blip kinds: the Core Heist core and destructible props.
+  core: '#ffd166', prop: '#ff9f43',
 };
 const PICKUP_COLORS = { shield: '#58f0d5', energy: '#ffe066', ammo: '#ff9a4d', quad: '#ff4fa3', haste: '#7dff7a', repair: '#8fd3ff' };
 
@@ -68,6 +70,20 @@ export function drawRadar(canvas, blips, t, pulse = 0) {
       g.lineWidth = 1.3;
       g.beginPath(); g.moveTo(px, py - s); g.lineTo(px + s, py); g.lineTo(px, py + s); g.lineTo(px - s, py); g.closePath(); g.stroke();
       g.globalAlpha = 0.35; g.beginPath(); g.arc(px, py, s + 2.2 + pulse * 1.6, 0, Math.PI * 2); g.stroke(); g.globalAlpha = 1;
+    } else if (b.kind === 'core') {
+      // Core Heist core: a pulsing gold diamond.
+      const col = b.color || KIND_COLORS.core;
+      g.fillStyle = col; g.strokeStyle = col; g.lineWidth = 1.5;
+      const s = 4.2 + pulse * 1.1;
+      g.save(); g.translate(px, py); g.rotate(Math.PI / 4);
+      g.fillRect(-s * 0.62, -s * 0.62, s * 1.24, s * 1.24);
+      g.restore();
+      g.globalAlpha = 0.5; g.beginPath(); g.arc(px, py, s + 2.6 + pulse * 2, 0, Math.PI * 2); g.stroke(); g.globalAlpha = 1;
+    } else if (b.kind === 'prop') {
+      // Destructible props: small solid squares.
+      const col = b.color || KIND_COLORS.prop;
+      g.fillStyle = col; g.strokeStyle = col;
+      g.fillRect(px - 2.2, py - 2.2, 4.4, 4.4);
     }
   }
   g.restore();
@@ -126,7 +142,8 @@ export function drawMap(canvas, data) {
   g.font = '700 15px Orbitron, sans-serif'; g.textAlign = 'left'; g.textBaseline = 'middle';
   g.fillText(String(data.mapName || 'MINE').toUpperCase(), 24, 30);
   g.fillStyle = 'rgba(140,200,225,0.55)'; g.font = '600 11px Rajdhani, sans-serif';
-  g.fillText('TACTICAL OVERVIEW // ' + (data.mode === 'coop' ? 'MINE RUN' : data.mode === 'survival' ? 'SURVIVAL' : data.mode === 'team' ? 'TEAM ANARCHY' : 'ANARCHY'), 24, 46);
+  const modeLabel = data.mode === 'coop' ? 'MINE RUN' : data.mode === 'survival' ? 'SURVIVAL' : data.mode === 'raid' ? 'LEVIATHAN RAID' : data.mode === 'team' ? 'TEAM ANARCHY' : 'ANARCHY';
+  g.fillText('TACTICAL OVERVIEW // ' + modeLabel, 24, 46);
   g.textAlign = 'right'; g.fillStyle = 'rgba(255,209,102,0.8)';
   g.fillText('TAB / M — CLOSE', 738, 34);
 
@@ -201,8 +218,35 @@ export function drawMap(canvas, data) {
       if (p.power) { g.beginPath(); g.arc(x, y, 3.6, 0, Math.PI * 2); g.fill(); }
       else g.fillRect(x - 1.7, y - 1.7, 3.4, 3.4);
     }
+    // Directly drawn props: fuel tanks (orange) and supply crates (gold).
+    if (data.props) for (const pr of data.props) {
+      if (!pr || !Number.isFinite(Number(pr.x)) || !Number.isFinite(Number(pr.z))) continue;
+      const pc = cells.find((c) => Math.abs(pr.x - c.c[0]) <= c.h[0] && Math.abs(pr.z - c.c[2]) <= c.h[2]);
+      if (pc ? !list.includes(pc) : groups.length > 1) continue;
+      const [x, y] = P(Number(pr.x), Number(pr.z));
+      g.fillStyle = pr.type === 'fuel' ? '#ff8a3d' : '#ffd166';
+      g.globalAlpha = 0.85; g.fillRect(x - 2.4, y - 2.4, 4.8, 4.8); g.globalAlpha = 1;
+    }
+    // Core Heist core marker (optional data.core = { x, z, state }).
+    if (data.core) {
+      const cx = Number(data.core.x), cz = Number(data.core.z);
+      if (Number.isFinite(cx) && Number.isFinite(cz)) {
+        const coreCell = cells.find((c) => Math.abs(cx - c.c[0]) <= c.h[0] && Math.abs(cz - c.c[2]) <= c.h[2]);
+        if (coreCell ? list.includes(coreCell) : groups.length === 1) {
+          const [x, y] = P(cx, cz);
+          const state = data.core.state || 'loose';
+          const col = state === 'delivered' ? '#9dff7a' : state === 'sealed' ? 'rgba(255,209,102,0.4)' : '#ffd166';
+          g.save();
+          g.fillStyle = col; g.strokeStyle = col; g.lineWidth = 1.6;
+          g.translate(x, y); g.rotate(Math.PI / 4);
+          g.fillRect(-4.2, -4.2, 8.4, 8.4);
+          g.restore();
+          g.globalAlpha = 0.45; g.beginPath(); g.arc(x, y, 11, 0, Math.PI * 2); g.stroke(); g.globalAlpha = 1;
+        }
+      }
+    }
     // reactor / exit / relays / optional intel core
-    if (data.mode === 'coop' || data.mode === 'survival') {
+    if (data.mode === 'coop' || data.mode === 'survival' || data.mode === 'raid') {
       const rc = cellById[reactorCellId];
       if (rc && list.includes(rc)) {
         const [x, y] = P(reactorPos[0], reactorPos[2]);
@@ -212,7 +256,7 @@ export function drawMap(canvas, data) {
         g.beginPath(); g.arc(x, y, 3, 0, Math.PI * 2); g.fill();
       }
     }
-    if (data.mode === 'coop') {
+    if (data.mode === 'coop' || data.mode === 'raid') {
       if (data.relays) for (const r of data.relays) {
         const c = cellById[r.cell || reactorCellId];
         if (!c || !list.includes(c)) continue;
@@ -283,7 +327,7 @@ export function drawMap(canvas, data) {
         g.restore();
       }
     }
-    if ((data.mode === 'coop' || data.mode === 'survival') && data.target) {
+    if ((data.mode === 'coop' || data.mode === 'survival' || data.mode === 'raid') && data.target) {
       const tc = cellById[data.target.cell];
       if (tc && list.includes(tc)) {
         const [x, y] = P(data.target.pos[0], data.target.pos[2]);
@@ -296,8 +340,9 @@ export function drawMap(canvas, data) {
   // legend
   g.font = '600 10px Rajdhani, sans-serif'; g.textBaseline = 'middle'; g.textAlign = 'left';
   const items = [['#b9ff7d', 'YOU'], ['#42f5e6', 'CREW'], ['#ff4f5e', 'HOSTILES'], ['#ffe066', 'SUPPLY'], ['#ff4fa3', 'POWER-UP']];
-  if (data.mode === 'coop') items.push(['#58e9ff', 'RELAY'], ['#ff5a65', 'REACTOR'], data.exitUnlocked ? ['#9dff7a', 'EXIT OPEN'] : ['#6a7a87', 'EXIT SEALED']);
+  if (data.mode === 'coop' || data.mode === 'raid') items.push(['#58e9ff', 'RELAY'], ['#ff5a65', data.mode === 'raid' ? 'LEVIATHAN' : 'REACTOR'], data.exitUnlocked ? ['#9dff7a', 'EXIT OPEN'] : ['#6a7a87', 'EXIT SEALED']);
   if (data.mode === 'survival') items.push(['#ff5a65', 'REACTOR']);
+  if (data.core) items.push(['#ffd166', 'CORE']);
   if (data.intel) items.push(['#ffd24a', 'INTEL CORE']);
   let lx = 26;
   for (const [col, label] of items) {

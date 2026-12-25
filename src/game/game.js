@@ -32,8 +32,16 @@ import {
   DEFAULT_KEYBINDS, KEY_ACTION_IDS, OBJECTIVE_IDS, BLACKBOX_RADIUS, PALETTES, MAX_LEVEL,
   normalizeModifier, REPLAY_MAX_EVENTS, REPLAY_MAX_SAMPLES,
   UPGRADES, UPGRADE_IDS, rollUpgrades, MAX_WEAPON_LEVEL, WEAPON_LEVEL_THRESHOLDS,
-  weaponLevelForXp, weaponLevelMult, weaponRateMult, INTEL, BOT_PILOT_ROSTER, BOT_PILOT_SKILLS,
+  weaponLevelForXp, weaponLevelMult, weaponRateMult, INTEL, BOT_PILOT_ROSTER, BOT_PILOT_SKILLS, keyLabel,
 } from '../shared/features.js';
+import {
+  ULTIMATES, ultimateFor, ultChargeForDamage, ultChargeForKill, ultChargeAdd,
+  EVOLUTION_LEVEL, evolutionFor, isEvolvedWeapon, evolvedWeapon, weaponDisplayName,
+  FINISHER, RAID, LEVIATHAN, SUDDEN_DEATH, HEIST, isHeistObjective,
+  MINE_EVENTS, mineEventById, caveInImpacts, eventFlightTuning, eventHazardTuning,
+  PROPS, musicIntensityFor,
+} from '../shared/epic.js';
+import * as ModelKit from './models.js';
 import { ghostSampleAt } from './ghost.js';
 import {
   RAIL_WEAPON, RAIL_DAMAGE_MULT, RAIL_RATE_MULT,
@@ -60,6 +68,21 @@ const _axX = new THREE.Vector3(1, 0, 0);
 const _axY = new THREE.Vector3(0, 1, 0);
 const _axZ = new THREE.Vector3(0, 0, 1);
 const _fwdZ = new THREE.Vector3(0, 0, -1);
+// Events only the host simulation emits. A guest may never spoof them; they are accepted only
+// from the local host path or the current host's connection.
+const HOST_ONLY_EVENTS = new Set([
+  'r_hit', 'r_kill', 'r_spawn', 'reactor_sealed', 'blackbox', 'drill_done', 'boss_phase', 'boss_down',
+  'boss_awake', 'reactor_down', 'escaped', 'relay_hit', 'relay_down', 'wave_start', 'wave_clear',
+  'survival_win', 'bot_boom', 'intel', 'prop_hit', 'prop_down', 'core_take', 'core_drop', 'core_done',
+  'mine_event', 'mine_event_end',
+]);
+// Remote ultimate validation: per-kind cooldown and how far the reported point may be from the sender.
+const ULT_REMOTE_COOLDOWN_MS = { dash: 3000, aegis: 10000, quake: 6000 };
+const ULT_REMOTE_MAX_DIST = 15;
+// Guest prop-hit requests: range, damage clamp and a small per-sender flood limit.
+const PROP_HIT_RANGE = 90;
+const PROP_HIT_MAX_DMG = 120;
+const PROP_HIT_MAX_PER_SEC = 8;
 const _mat4 = new THREE.Matrix4();
 
 const r1 = (v) => Math.round(v * 10) / 10;
@@ -124,6 +147,29 @@ const RADIO_LINES = {
   nice: 'NICE SHOT!', revive: 'REVIVE ME!', exit: 'HEAD FOR THE EXIT!',
 };
 
+// Epic expansion helpers kept at module scope: prototype tests call Game methods with
+// small fake instances that only carry the fields those methods need.
+function ultimateOf(game) { return ultimateFor(game?.identity?.shipClass || 'vanguard'); }
+function ultKeyOf(game) {
+  const code = game?.settings?.keybinds?.ultimate || 'KeyB';
+  try { return keyLabel(code); } catch { return 'B'; }
+}
+function grantUltCharge(game, gain) {
+  const me = game && game.me;
+  if (!me || !game.matchActive || game.ended) return;
+  const u = ultimateOf(game);
+  const max = u.chargeMax || 100;
+  const before = Number(me.ultCharge) || 0;
+  const next = ultChargeAdd(before, gain, max);
+  me.ultCharge = next;
+  if (next >= max && before < max && !game.ultReadyNotified) {
+    game.ultReadyNotified = true;
+    game.addToast?.(`${u.name.toUpperCase()} READY — PRESS [${ultKeyOf(game)}]`, 'good');
+    game.addFeed?.(`${u.name.toUpperCase()} READY`, 'self');
+    try { game.audio?.upgradeReady?.(); } catch { /* audio is optional */ }
+  }
+}
+
 export class Game {
   constructor(canvas, opts = {}) {
     this.canvas = canvas;
@@ -172,6 +218,17 @@ export class Game {
     this.matchActive = false;
     this.ended = false;
     this.finishNotified = false;
+
+    // 3D spectate (read-only viewer)
+    this.spectating = false;
+    this.spectateLive = false;
+    this.spectateWaiting = false;
+    this.spectateOver = false;
+    this.spectateEndedLabel = '';
+    this.spectateTarget = '';
+    this.spectateSnap = true;
+    this.spectateInfo = null;
+    this.spectateHudAcc = 0;
 
     // input
     this.keys = new Set();
@@ -252,6 +309,30 @@ export class Game {
     this.clipMatchStarted = false;
     this.clipSupported = clipSupported();
     this._snapshotCells = null;
+    // Epic expansion runtime: finisher cam, mine events, destructible props, Core Heist and raid state.
+    this.finisherUntil = 0;
+    this.finisherTitle = '';
+    this.finisherTimer = null;
+    this.finisherPending = false;
+    this.mineEvent = null;
+    this.mineEventTimer = null;
+    this.caveInTimers = [];
+    this.musicAcc = 0;
+    this.musicIntensity = -1;
+    this.lastHitByEnemyAt = -99999;
+    this.emAcc = 0;
+    this.calloutMarks = {};
+    this.bossPhase = 0;
+    this.raidAwake = false;
+    this.propVisuals = new Map();
+    this.propState = new Map();
+    this.coreVisual = null;
+    this.coreState = 'sealed';
+    this.coreCarrier = '';
+    this.corePos = null;
+    this.ultReadyNotified = false;
+    this.nextUltDenyAt = 0;
+    this.weaponEvolvedFlash = null;
 
     // HUD helpers
     this.dom = {};
@@ -502,8 +583,8 @@ export class Game {
 
   identityClass() { return SHIP_CLASSES[this.identity?.shipClass] || SHIP_CLASSES.vanguard; }
   loadoutDef() { return LOADOUTS[this.identity?.loadout] || LOADOUTS.skirmisher; }
-  // Co-op and Survival are player-versus-environment modes.
-  isPve() { return this.matchMode === 'coop' || this.matchMode === 'survival'; }
+  // Co-op, Survival and Leviathan Raid are player-versus-environment modes.
+  isPve() { return this.matchMode === 'coop' || this.matchMode === 'survival' || this.matchMode === 'raid'; }
   isPvp() { return this.matchMode === 'anarchy' || this.matchMode === 'team'; }
   // Shield cap for this match. Thin Shields lowers it from 100 to 55 for every pilot.
   maxShield() { return (this.world?.maxShield || SHIP_MAX_SHIELD) + 25 * this.upgradeCount('shield'); }
@@ -534,11 +615,25 @@ export class Game {
     this.addToast(t('game.toast.weaponUpgraded', { name: spec.name.toUpperCase(), lv: next }), 'good');
     this.addFeed(`${spec.name.toUpperCase()} LV ${next} — DAMAGE +${Math.round((weaponLevelMult(next) - 1) * 100)}%`, 'self');
     this.audio.levelUp?.();
+    if (next >= EVOLUTION_LEVEL && cur < EVOLUTION_LEVEL) this.announceWeaponEvolution(w);
+  }
+
+  // A weapon that reaches level 5 evolves for the rest of the run (see EVOLUTIONS in shared/epic.js).
+  announceWeaponEvolution(w) {
+    const spec = WEAPONS[w];
+    const evo = spec ? evolutionFor(spec.id) : null;
+    if (!spec || !evo) return;
+    this.weaponEvolvedFlash = { w, until: performance.now() + 1800 };
+    this.addToast(`${spec.name.toUpperCase()} EVOLVED: ${evo.name.toUpperCase()}`, 'good');
+    this.addFeed(`${spec.name.toUpperCase()} EVOLVED ▸ ${evo.name.toUpperCase()} — ${evo.desc}`, 'self');
+    if (this.me?.p) this.spawnSparkBurst([this.me.p.x, this.me.p.y, this.me.p.z], spec.color, 22, 11);
+    try { this.audio.evolution?.(); } catch { /* audio is optional */ }
   }
 
   resetUpgrades() {
     this.upgrades = {}; this.upgradeQueue = []; this.upgradeOptions = []; this.upgradeOpen = false; this.upgradePicksOffered = 0;
-    this.weaponLevels = {}; this.weaponXp = {}; this.weaponLevelFlash = null;
+    this.weaponLevels = {}; this.weaponXp = {}; this.weaponLevelFlash = null; this.weaponEvolvedFlash = null;
+    this.ultReadyNotified = false;
     this.threatDirs = []; this.missileWarn = null; this.nextLockBeepAt = 0; this.lastIntelReqAt = 0;
     this.hideUpgradeOverlay();
     this.renderUpgradeTraits();
@@ -555,6 +650,7 @@ export class Game {
   }
 
   queueUpgradePick(reason = 'PICK ONE CARD — IT LASTS FOR THIS RUN') {
+    if (this.spectating) return;
     if (!this.matchActive || this.ended) return;
     const maxed = UPGRADE_IDS.filter((id) => this.upgradeCount(id) >= (UPGRADES[id]?.max || 1));
     const options = rollUpgrades(`${this.pid}|${this.matchId}|${this.upgradePicksOffered}`, maxed, 3);
@@ -619,15 +715,18 @@ export class Game {
       }
     }
     if (id === 'overclock') {
+      const evolvedNow = [];
       for (const spec of WEAPONS) {
         const cur = this.weaponLevel(spec.w);
         const next = Math.min(MAX_WEAPON_LEVEL, cur + 1);
         if (next <= cur) continue;
         this.weaponLevels[spec.w] = next;
         this.weaponXp[spec.w] = Math.max(this.weaponXp[spec.w] || 0, WEAPON_LEVEL_THRESHOLDS[next - 1] || 0);
+        if (next >= EVOLUTION_LEVEL && cur < EVOLUTION_LEVEL) evolvedNow.push(spec.w);
       }
       this.addToast('WEAPON OVERCLOCK — ALL WEAPONS GAIN A LEVEL', 'good');
       this.audio.levelUp?.();
+      for (const ew of evolvedNow) this.announceWeaponEvolution(ew);
     } else {
       this.addToast(t('game.toast.upgradeAcquired', { name: u.name.toUpperCase() }), 'good');
     }
@@ -693,6 +792,8 @@ export class Game {
     this.mine = null; this.reactor = null; this.exitPad = null; this.heroShip.visible = false;
     this.botRender = []; this.pickupVisuals = []; this.hostSim = null; this.relayVisuals = [];
     this.hazardVisuals = []; this.blackboxVisual = null; this.drillVisual = null; this.intelVisual = null;
+    this.propVisuals = new Map(); this.propState = new Map(); this.coreVisual = null;
+    this.coreState = 'sealed'; this.coreCarrier = ''; this.corePos = null;
   }
 
   setupWorldVisuals(world, { hero = false } = {}) {
@@ -805,7 +906,33 @@ export class Game {
           id: def.id, kind: def.kind, cell: def.cell, group, bar: group.userData.bar,
           pos: new THREE.Vector3(...def.home), quat: new THREE.Quaternion(), flash: 0,
           lastFrac: 1, forceSnap: true, boss: !!def.boss, ally: !!def.ally,
+          baseScale: def.ally ? 0.82 : def.boss ? 1.85 : 1,
         };
+      }
+    }
+    // Destructible props (fuel tanks, supply crates) and the loose reactor core for Core Heist.
+    this.propVisuals = new Map();
+    this.propState = new Map();
+    if (!hero && Array.isArray(world.props)) {
+      for (const p of world.props) {
+        const vis = typeof ModelKit.createPropVisual === 'function' ? ModelKit.createPropVisual(p.type) : null;
+        if (vis) {
+          vis.position.set(p.pos[0], p.pos[1], p.pos[2]);
+          this.worldRoot.add(vis);
+          this.propVisuals.set(p.id, vis);
+        }
+        this.propState.set(p.id, { hp: p.hp, maxHp: p.maxHp, type: p.type, pos: [p.pos[0], p.pos[1], p.pos[2]], alive: (Number(p.hp) || 0) > 0 });
+      }
+    }
+    this.coreVisual = null; this.coreState = 'sealed'; this.coreCarrier = '';
+    this.corePos = world.core ? [world.core.pos[0], world.core.pos[1], world.core.pos[2]] : null;
+    if (!hero && world.core) {
+      const vis = typeof ModelKit.createCoreVisual === 'function' ? ModelKit.createCoreVisual() : null;
+      if (vis) {
+        vis.position.set(world.core.pos[0], world.core.pos[1], world.core.pos[2]);
+        vis.visible = false;
+        this.worldRoot.add(vis);
+        this.coreVisual = vis;
       }
     }
     this.heroShip.visible = hero;
@@ -819,6 +946,10 @@ export class Game {
     this.matchActive = false; this.ended = false; this.pendingJoin = false; this.joinedActive = false;
     this.isHost = false; this.hostPid = null; this.summary = null;
     this.closeUpgradePick();
+    this.clearFinisher(); this.clearMineEvent();
+    clearTimeout(this.finisherTimer); this.finisherTimer = null; this.finisherPending = false;
+    this.musicIntensity = -1; this.musicAcc = 0; this.bossPhase = 0; this.raidAwake = false;
+    try { this.audio.setIntensity?.(0); } catch { /* audio is optional */ }
     this.threatDirs = []; this.missileWarn = null;
     if (this.dom.threatCanvas) drawThreats(this.dom.threatCanvas, { dirs: [], missile: null });
     this.audio.setAlarm(false);
@@ -831,7 +962,15 @@ export class Game {
     this.reactorDownHandled = false;
     this.camera.fov = 66;
     this.camera.updateProjectionMatrix();
+    this.resetSpectate();
     this.hideGameOverlays();
+  }
+
+  resetSpectate() {
+    this.spectating = false; this.spectateLive = false; this.spectateWaiting = false;
+    this.spectateOver = false; this.spectateEndedLabel = ''; this.spectateTarget = ''; this.spectateInfo = null;
+    this.dom.hud?.classList.remove('spectating');
+    this.setVisible('spectate-bar', false);
   }
 
   hideGameOverlays() {
@@ -840,6 +979,318 @@ export class Game {
     this.setVisible('lock-prompt', false);
     this.setVisible('big-banner', false);
     this.setVisible('map-overlay', false);
+  }
+
+  // -------------------------------------------------------------------------
+  // Epic expansion: finisher cam, mine events, props, Core Heist and raid helpers
+  // -------------------------------------------------------------------------
+  triggerFinisher(title) {
+    if (this.spectating) return 0;
+    const now = performance.now();
+    this.finisherUntil = now + FINISHER.durationMs;
+    this.finisherTitle = String(title || '');
+    const ov = this.dom.finisherOverlay;
+    if (ov) ov.classList.add('on');
+    if (this.dom.finisherTitle) this.dom.finisherTitle.textContent = this.finisherTitle;
+    try { this.audio?.finisher?.(); } catch { /* audio is optional */ }
+    return this.finisherUntil;
+  }
+
+  clearFinisher() {
+    this.finisherUntil = 0;
+    const ov = this.dom.finisherOverlay;
+    if (ov) ov.classList.remove('on');
+  }
+
+  // Id of the mine event running on this client, or '' when none is active.
+  activeMineEvent() {
+    const ev = this.mineEvent;
+    if (!ev || this.screenMode !== 'match' || !this.matchActive || this.ended) return '';
+    if (performance.now() > ev.endsAt) return '';
+    return ev.id || '';
+  }
+
+  // Start or refresh a mine event. Silent starts come from host batch/sync data (mx).
+  startMineEvent(type, seed, remainingMs, silent = false) {
+    const def = mineEventById(type);
+    if (!def) return null;
+    const dur = clamp(Number(remainingMs) || def.durationMs, 500, 90000);
+    const now = performance.now();
+    const prev = this.mineEvent && this.mineEvent.id === type ? this.mineEvent : null;
+    const ev = prev || { id: type, seed: 0, announced: false };
+    ev.seed = Number(seed) || 0;
+    ev.endsAt = now + dur;
+    ev.durMs = dur;
+    this.mineEvent = ev;
+    if (this.dom.mineEventName) this.dom.mineEventName.textContent = def.name.toUpperCase();
+    if (this.dom.mineEventDesc) this.dom.mineEventDesc.textContent = def.desc;
+    this.setVisible('mine-event', true);
+    if (!prev) {
+      clearTimeout(this.mineEventTimer);
+      this.mineEventTimer = setTimeout(() => { if (this.mineEvent === ev) this.clearMineEvent(); }, dur + 250);
+      if (type === 'cavein') this.scheduleCaveIn(ev.seed, def);
+      if (type === 'lava' && this.me?.p) this.effects.spawnEmbers?.([this.me.p.x, this.me.p.y, this.me.p.z], 0xff7a3d, 12, 2.0);
+    }
+    if (!silent && !ev.announced) {
+      ev.announced = true;
+      this.addToast(`MINE EVENT — ${def.name.toUpperCase()}`, 'warn');
+      this.addFeed(`MINE EVENT: ${def.name.toUpperCase()} — ${def.desc}`, 'warn');
+      try { this.audio.eventAlert?.(type); } catch { /* audio is optional */ }
+    }
+    return ev;
+  }
+
+  clearMineEvent() {
+    this.mineEvent = null;
+    clearTimeout(this.mineEventTimer); this.mineEventTimer = null;
+    for (const timer of this.caveInTimers || []) clearTimeout(timer);
+    this.caveInTimers = [];
+    this.setVisible('mine-event', false);
+  }
+
+  // Cave-in: deterministic rock bursts around room centres, one every impactGapMs.
+  scheduleCaveIn(seed, def) {
+    for (const timer of this.caveInTimers || []) clearTimeout(timer);
+    this.caveInTimers = [];
+    const centers = (this.world?.cells || []).map((c) => c.c);
+    const pts = caveInImpacts(centers, seed, def.impacts);
+    pts.forEach((p, i) => {
+      const timer = setTimeout(() => {
+        if (this.screenMode !== 'match' || !this.world || !this.me) return;
+        this.effects.spawnShockwave?.(p, 0xffb06a, 9, 0.6);
+        this.effects.spawnDebris?.(p, 0xc98a5a, 22);
+        this.effects.spawnBurst?.(p, 0xd9b38c, 14, 12, 0.45);
+        const d = this.me.p.distanceTo(_v1.set(p[0], p[1], p[2]));
+        if (d < 70) this.audio.explosion(1.4, d, p);
+        if (this.me.alive && !this.ended && d <= def.radius) {
+          this.shake = Math.min(2.0, this.shake + 0.5);
+          this.applyLocalDamage(def.dmg, null, null, performance.now(), p);
+        }
+      }, i === 0 ? 180 : i * def.impactGapMs);
+      this.caveInTimers.push(timer);
+    });
+  }
+
+  // Host batch/sync extras: prop HP rows (pr), Core Heist core state (cr) and mine event (mx).
+  applyHostExtras(data) {
+    if (!data || typeof data !== 'object') return;
+    if (Array.isArray(data.pr)) this.applyPropSnapshots(data.pr);
+    if (Array.isArray(data.cr)) this.applyCoreSnapshot(data.cr);
+    if (Array.isArray(data.mx)) {
+      const type = String(data.mx[0] || '');
+      const remaining = Number(data.mx[2]);
+      if (mineEventById(type) && Number.isFinite(remaining) && remaining > 0) {
+        this.startMineEvent(type, Number(data.mx[1]) || 0, remaining, true);
+      }
+    }
+  }
+
+  applyPropSnapshots(list) {
+    if (!Array.isArray(list) || !this.propState) return;
+    for (const row of list) {
+      if (!Array.isArray(row) || row.length < 2) continue;
+      const id = String(row[0] || '');
+      const hp = Math.max(0, Math.round(Number(row[1]) || 0));
+      const st = this.propState.get(id);
+      if (!st) continue;
+      st.hp = hp;
+      // A promoted host adopts the snapshots it just saw so it never broadcasts stale prop HP.
+      const hostProp = Array.isArray(this.hostSim?.props) ? this.hostSim.props.find((p) => p.id === id) : null;
+      if (hostProp) { hostProp.hp = hp; hostProp.alive = hp > 0; }
+      if (hp <= 0) { if (st.alive) this.markPropDown(id); }
+      else {
+        st.alive = true;
+        const vis = this.propVisuals?.get(id);
+        if (vis) vis.visible = true;
+      }
+    }
+  }
+
+  applyCoreSnapshot(cr) {
+    if (!Array.isArray(cr) || cr.length < 4) return;
+    const raw = String(cr[0] || 'sealed');
+    const state = ['sealed', 'loose', 'carried', 'delivered'].includes(raw) ? raw : 'sealed';
+    const x = clamp(Number(cr[1]) || 0, -1000, 1000);
+    const y = clamp(Number(cr[2]) || 0, -1000, 1000);
+    const z = clamp(Number(cr[3]) || 0, -1000, 1000);
+    this.coreState = state;
+    this.corePos = [x, y, z];
+    this.coreCarrier = state === 'carried' ? String(cr[4] || '') : '';
+    const hostCore = this.hostSim?.core;
+    if (hostCore && typeof hostCore === 'object') {
+      hostCore.state = state; hostCore.pos = [x, y, z]; hostCore.carrier = this.coreCarrier || null;
+    }
+  }
+
+  markPropDown(id) {
+    const st = this.propState?.get(id);
+    if (st) { st.alive = false; st.hp = 0; }
+    const vis = this.propVisuals?.get(id);
+    if (vis) vis.visible = false;
+  }
+
+  resetPropsFromWorld() {
+    if (!this.propState) this.propState = new Map();
+    for (const p of this.world?.props || []) {
+      this.propState.set(p.id, { hp: p.hp, maxHp: p.maxHp, type: p.type, pos: [p.pos[0], p.pos[1], p.pos[2]], alive: (Number(p.hp) || 0) > 0 });
+      const vis = this.propVisuals?.get(p.id);
+      if (vis) vis.visible = (Number(p.hp) || 0) > 0;
+    }
+  }
+
+  bossDisplayName(botId) {
+    const def = this.world?.bots?.[botId | 0];
+    return def?.kind === LEVIATHAN.kind ? LEVIATHAN.name.toUpperCase() : 'CORE WARDEN PRIME';
+  }
+
+  // Live HP and position of the raid boss (Leviathan) for the objective HUD.
+  raidBossState() {
+    const defs = this.world?.bots || [];
+    for (let i = 0; i < defs.length; i++) {
+      if (defs[i]?.kind !== LEVIATHAN.kind) continue;
+      const b = this.hostSim?.bots?.[i];
+      const h = this.botRender?.[i];
+      const pos = h ? [h.pos.x, h.pos.y, h.pos.z] : (this.world?.reactorPos || [0, 0, 0]);
+      const maxHp = Math.max(1, Number(b?.maxHp) || Number(defs[i].maxHp) || 1);
+      const hp = clamp(Number(b?.hp) || 0, 0, maxHp);
+      return { id: i, pos, hp, maxHp, alive: !!b?.alive, frac: hp / maxHp };
+    }
+    return null;
+  }
+
+  // Adaptive soundtrack: 0 calm, 1 combat, 2 critical (meltdown, late boss phases, low shield).
+  updateMusicIntensity(now) {
+    if (!this.audio || typeof this.audio.setIntensity !== 'function') return;
+    let level = 0;
+    if (this.matchActive && !this.ended && this.screenMode === 'match') {
+      let botsNear = false;
+      const nearSq = 36 * 36;
+      for (const h of this.botRender || []) {
+        if (!h) continue;
+        const b = this.hostSim?.bots?.[h.id];
+        if (!b || !b.alive || b.ally) continue;
+        if (this.me && h.pos.distanceToSquared(this.me.p) <= nearSq) { botsNear = true; break; }
+      }
+      let bossPhase = this.bossPhase || 0;
+      if (this.matchMode === 'raid') {
+        const boss = this.raidBossState();
+        if (boss && boss.alive) bossPhase = Math.max(1, bossPhase);
+      }
+      const lowShield = !!(this.me?.alive && this.me.shield < this.maxShield() * 0.3);
+      level = musicIntensityFor({
+        escapeActive: !!this.escapeActive || !!this.hostSim?.escapeActive,
+        bossPhase,
+        botsNear,
+        enemiesFiring: now - (this.lastHitByEnemyAt || -99999) < 4000,
+        lowShield,
+      });
+    }
+    if (level !== this.musicIntensity) {
+      this.musicIntensity = level;
+      try { this.audio.setIntensity(level); } catch { /* audio is optional */ }
+    }
+  }
+
+  // -------------------------------------------------------------------------
+  // Ship ultimates: one charged ability per ship class, fired with the ultimate key.
+  // -------------------------------------------------------------------------
+  activateUltimate() {
+    const me = this.me;
+    if (!this.matchActive || this.ended || !me || !me.alive || this.pendingJoin || this.upgradeOpen) return;
+    const u = ultimateOf(this);
+    const max = u.chargeMax || 100;
+    const now = performance.now();
+    if ((Number(me.ultCharge) || 0) < max) {
+      if (now > (this.nextUltDenyAt || 0)) {
+        this.nextUltDenyAt = now + 900;
+        this.addToast(`${u.name.toUpperCase()} CHARGING — ${Math.floor(Number(me.ultCharge) || 0)}%`, 'info');
+      }
+      return;
+    }
+    const { fwd } = this.shipBasis();
+    const pos = [r2(me.p.x), r2(me.p.y), r2(me.p.z)];
+    if (u.id === 'dash') {
+      const total = Number(u.dist) || 22;
+      const steps = Math.max(1, Math.ceil(total));
+      const sx = fwd.x * total / steps, sy = fwd.y * total / steps, sz = fwd.z * total / steps;
+      for (let st = 0; st < steps; st++) {
+        if (insideBoxes(this.playerBoxes, me.p.x + sx, me.p.y + sy, me.p.z + sz)) { me.p.x += sx; me.p.y += sy; me.p.z += sz; }
+        else break;
+      }
+      me.invulnUntil = Math.max(me.invulnUntil || 0, now + (Number(u.invulnMs) || 1200));
+      this.effects.spawnShockwave?.(pos, 0x9dfcff, 5, 0.5);
+      this.effects.spawnShockwave?.([me.p.x, me.p.y, me.p.z], 0x9dfcff, 7, 0.6);
+      this.spawnSparkBurst([me.p.x, me.p.y, me.p.z], '#9dfcff', 22, 14);
+      this.shake = Math.min(1.4, this.shake + 0.25);
+    } else if (u.id === 'aegis') {
+      me.domeUntil = now + (Number(u.durationMs) || 6000);
+      me.domeAbsorb = Number(u.absorb) || 80;
+      this.effects.spawnDome?.([me.p.x, me.p.y, me.p.z], Number(u.radius) || 26, 0x7fe6ff, (Number(u.durationMs) || 6000) / 1000);
+    } else {
+      const radius = Number(u.radius) || 24;
+      const dmg = Number(u.dmg) || 70;
+      this.effects.spawnShockwave?.([me.p.x, me.p.y, me.p.z], 0xffb347, 14, 0.7);
+      this.spawnSparkBurst([me.p.x, me.p.y, me.p.z], '#ffb347', 26, 16);
+      this.shake = Math.min(2.0, this.shake + 0.6);
+      if ((this.isHost || this.offline) && this.hostSim && typeof this.hostSim.applyAreaDamage === 'function') {
+        this.hostSim.applyAreaDamage([me.p.x, me.p.y, me.p.z], radius, dmg, this.pid);
+      }
+      if (this.isPvp()) {
+        for (const pl of this.players.values()) {
+          if (!pl.joined || !pl.alive || !pl.online) continue;
+          if (this.matchMode === 'team' && this.teamOf(pl.pid) === this.teamOf(this.pid)) continue;
+          if (pl.pos.distanceTo(me.p) > radius + 2.2) continue;
+          if (this.offline && pl.bot) this.damageOfflineBot(pl, dmg, this.pid, now);
+          else this.outEvents.push(['p_hit', pl.pid, dmg, this.pid]);
+        }
+      }
+    }
+    me.ultCharge = 0;
+    this.ultReadyNotified = false;
+    try { this.audio.ultimate?.(); } catch { /* audio is optional */ }
+    if (this.transport) this.outEvents.push(['ult', u.id, this.pid, pos[0], pos[1], pos[2]]);
+  }
+
+  // Remote ultimate: visuals for all, Aegis for nearby friendlies, Quake bot damage on the host.
+  handleUltEvent(kind, pid, x, y, z, now) {
+    const pos = [x, y, z];
+    const me = this.me;
+    if (kind === 'dash') {
+      this.effects.spawnShockwave?.(pos, 0x9dfcff, 5, 0.55);
+      this.spawnSparkBurst(pos, '#9dfcff', 16, 12);
+      return;
+    }
+    if (kind === 'aegis') {
+      const u = ULTIMATES.vanguard;
+      this.effects.spawnDome?.(pos, u.radius, 0x7fe6ff, u.durationMs / 1000);
+      if (me && me.alive && !this.ended) {
+        const friendly = pid === this.pid || this.isPve() || (this.matchMode === 'team' && this.teamOf(pid) === this.teamOf(this.pid));
+        if (friendly && me.p.distanceTo(_v1.set(x, y, z)) <= u.radius + 1) {
+          me.domeUntil = Math.max(me.domeUntil || 0, now + u.durationMs);
+          me.domeAbsorb = Math.max(me.domeAbsorb || 0, u.absorb);
+        }
+      }
+      return;
+    }
+    if (kind === 'quake') {
+      const u = ULTIMATES.juggernaut;
+      this.effects.spawnShockwave?.(pos, 0xffb347, 14, 0.7);
+      this.spawnSparkBurst(pos, '#ffb347', 22, 15);
+      if (this.isHost && !this.offline && pid !== this.pid && this.hostSim && typeof this.hostSim.applyAreaDamage === 'function') {
+        this.hostSim.applyAreaDamage(pos, u.radius, u.dmg, pid);
+      }
+      if (me && me.alive && pid !== this.pid && this.isPvp()) {
+        const hostile = !(this.matchMode === 'team' && this.teamOf(pid) === this.teamOf(this.pid));
+        const d = me.p.distanceTo(_v1.set(x, y, z));
+        if (hostile && d <= u.radius) {
+          _v2.set(me.p.x - x, me.p.y - y, me.p.z - z);
+          if (_v2.lengthSq() < 0.01) _v2.set(0, 1, 0);
+          _v2.normalize().multiplyScalar(Number(u.knockback) || 30);
+          me.v.add(_v2);
+          this.shake = Math.min(1.6, this.shake + 0.3);
+        }
+      }
+    }
   }
 
   // -------------------------------------------------------------------------
@@ -931,6 +1382,25 @@ export class Game {
         this.intelVisual.position.y = this.world.intel.pos[1] + Math.sin(this.time * 2.3) * 0.3;
       }
     }
+    if (this.coreVisual && this.world?.core) {
+      const live = this.screenMode === 'match' && this.matchMode === 'coop' && isHeistObjective(this.world.objective);
+      const show = live && this.coreState !== 'sealed' && this.coreState !== 'delivered';
+      this.coreVisual.visible = show;
+      if (show) {
+        let px = this.corePos ? this.corePos[0] : this.world.core.pos[0];
+        let py = this.corePos ? this.corePos[1] : this.world.core.pos[1];
+        let pz = this.corePos ? this.corePos[2] : this.world.core.pos[2];
+        if (this.coreState === 'carried' && this.coreCarrier) {
+          const holder = this.coreCarrier === this.pid ? this.me : this.players.get(this.coreCarrier);
+          if (holder === this.me && holder && holder.alive) { px = this.me.p.x; py = this.me.p.y + 3.6; pz = this.me.p.z; }
+          else if (holder && holder !== this.me && holder.pos) { px = holder.pos.x; py = holder.pos.y + 3.6; pz = holder.pos.z; }
+        } else {
+          py += Math.sin(this.time * 2.2) * 0.35;
+        }
+        this.coreVisual.position.set(px, py, pz);
+        this.coreVisual.rotation.y = this.time * 1.7;
+      }
+    }
     if (this.exitPad) this.exitPad.update(this.time);
     for (let i = 0; i < this.pickupVisuals.length; i++) {
       const st = this.pickupState[i];
@@ -944,10 +1414,12 @@ export class Game {
   updateLights(dt) {
     const inMatch = this.screenMode === 'match';
     const focus = inMatch && this.me ? (this.me.alive ? this.me.p : this.deathPos) : this.camera.position;
-    // headlight
+    const evtId = inMatch ? this.activeMineEvent() : '';
+    const meltdown = inMatch && this.matchActive && !!this.escapeActive;
+    // headlight (brighter in a blackout so pilots can still read the walls)
     this.camera.getWorldDirection(_v1);
     this.headLight.position.copy(this.camera.position).addScaledVector(_v1, 2.4);
-    const targetHead = !inMatch ? 150 : (this.me && this.me.alive ? 250 : 40);
+    const targetHead = !inMatch ? 150 : this.spectating ? (evtId === 'blackout' ? 380 : 290) : (this.me && this.me.alive ? (evtId === 'blackout' ? 360 : 250) : 40);
     this.headLight.intensity += (targetHead - this.headLight.intensity) * (1 - Math.exp(-8 * dt));
     // room fill lights hop between the nearest chamber centres
     this.lightAcc += dt;
@@ -962,13 +1434,20 @@ export class Game {
         if (!c) { tgt.pos.set(0, 0, -9999); continue; }
         tgt.pos.set(c.c[0], c.c[1], c.c[2]);
         tgt.color.setHex(LIGHT_COLORS[c.kind] || 0x88bbff);
+        if (meltdown) tgt.color.setHex(Math.sin(this.time * (5 + i * 0.9)) > -0.2 ? 0xff3a24 : 0xff8a3a);
+        else if (evtId === 'blackout') tgt.color.setHex(Math.sin(this.time * 6 + i) > 0.25 ? 0xff3030 : 0x16213c);
+        else if (evtId === 'lava') tgt.color.setHex(0xff7a2d);
         this.roomLights[i].color.copy(tgt.color);
       }
     }
+    let lightMul = 1;
+    if (meltdown) lightMul = 1.2 + 0.15 * Math.sin(this.time * 7);
+    else if (evtId === 'blackout') lightMul = 0.24 + 0.08 * Math.sin(this.time * 6);
+    else if (evtId === 'lava') lightMul = 1.25;
     for (let i = 0; i < 3; i++) {
       const l = this.roomLights[i]; const tgt = this.roomLightTargets[i];
       l.position.lerp(tgt.pos, 1 - Math.exp(-4 * dt));
-      l.intensity = this.cells ? 115 : 0;
+      l.intensity += ((this.cells ? 115 : 0) * lightMul - l.intensity) * (1 - Math.exp(-6 * dt));
     }
     // flare lights follow the two most recent live flares
     const activeFlares = this.flares.slice(-2);
@@ -1043,6 +1522,16 @@ export class Game {
     this.exitCooldown = 0; this.elapsed = 0; this.netAcc = 0;
     this.pings = []; this.extracted = false; this.buffs = { quadUntil: 0, hasteUntil: 0 };
     this.reviveCooldown = 0; this.exitCooldown = 0;
+    this.clearFinisher(); clearTimeout(this.finisherTimer); this.finisherTimer = null; this.finisherPending = false;
+    this.clearMineEvent();
+    this.calloutMarks = {}; this.lastHitByEnemyAt = -99999; this.emAcc = 0; this.musicAcc = 0; this.musicIntensity = -1;
+    this.bossPhase = 0; this.raidAwake = false; this.ultReadyNotified = false;
+    try { this.audio.setIntensity?.(0); } catch { /* audio is optional */ }
+    this.resetPropsFromWorld();
+    this.coreState = 'sealed'; this.coreCarrier = '';
+    this.corePos = this.world?.core ? [this.world.core.pos[0], this.world.core.pos[1], this.world.core.pos[2]] : null;
+    const hostCore = this.hostSim?.core;
+    if (hostCore && typeof hostCore === 'object') { hostCore.state = 'sealed'; hostCore.carrier = null; }
     this.resetUpgrades();
     if (this.dom.pingLayer) this.dom.pingLayer.replaceChildren();
     this.pickupState = this.world.pickups.map((p) => ({ id: p.id, active: true, respawnAt: 0 }));
@@ -1058,10 +1547,12 @@ export class Game {
     this.outShots = []; this.outEvents = [];
     if (this.exitPad) this.exitPad.setUnlocked(false);
     this.audio.setAlarm(false);
+    this.dom.hud?.classList.toggle('spectating', !!this.spectating);
+    this.setVisible('spectate-bar', !!this.spectating);
   }
 
   prepareMatch(info) {
-    const mapId = info.mapId || (info.mode === 'coop' ? 'abyss' : 'arena');
+    const mapId = info.mapId || ((info.mode === 'coop' || info.mode === 'raid') ? 'abyss' : 'arena');
     const rules = info.rules || {};
     const same = this.world && this.world.mode === info.mode && this.worldSeed === info.seed
       && this.world.mapId === mapId && this.matchId === info.matchId && !this.ended;
@@ -1094,7 +1585,7 @@ export class Game {
 
   beginMatch(info) {
     const now = performance.now();
-    const mapId = info.mapId || (info.mode === 'coop' ? 'abyss' : 'arena');
+    const mapId = info.mapId || ((info.mode === 'coop' || info.mode === 'raid') ? 'abyss' : 'arena');
     const rules = info.rules || {};
     if (!this.pendingInfo || this.worldSeed !== info.seed || this.matchId !== info.matchId || this.matchMode !== info.mode || !this.world || this.world.mapId !== mapId) {
       this.ended = false;
@@ -1130,12 +1621,16 @@ export class Game {
     if (this.matchMode === 'anarchy') this.showBanner('ANARCHY', `FIRST PILOT TO ${this.world.killLimit} KILLS // ${mapLabel}`, 3.2);
     else if (this.matchMode === 'team') this.showBanner('TEAM ANARCHY', `${TEAM_NAMES[this.team]} — FIRST SQUAD TO ${this.world.killLimit} KILLS`, 3.2);
     else if (this.matchMode === 'survival') this.showBanner('SURVIVAL', `${mapLabel} // DEFEND THE REACTOR FOR ${SURVIVAL.waves} WAVES`, 3.2);
+    else if (this.matchMode === 'raid') this.showBanner('LEVIATHAN RAID', `${mapLabel} // BREAK THE RELAYS, KILL THE LEVIATHAN, ESCAPE`, 3.2);
     else this.showBanner('MINE RUN', `${mapLabel} // DESTROY THE REACTOR CORE`, 3.2);
     this.addFeed(this.matchMode === 'coop'
       ? (this.world.relaysEnabled ? 'MISSION START — BREAK THE RELAYS, DESTROY THE REACTOR' : 'MISSION START — DESTROY THE REACTOR, THEN EXTRACT')
-      : this.matchMode === 'survival' ? `SURVIVAL START — DEFEND THE REACTOR FOR ${SURVIVAL.waves} WAVES`
-        : this.matchMode === 'team' ? `${TEAM_NAMES[this.team] || TEAM_NAMES[0]} DEPLOYED — NO FRIENDLY FIRE` : 'ANARCHY PROTOCOL ACTIVE — ALL WEAPONS HOT', 'info');
+      : this.matchMode === 'raid' ? 'RAID START — BREAK THE RELAYS TO WAKE THE LEVIATHAN'
+        : this.matchMode === 'survival' ? `SURVIVAL START — DEFEND THE REACTOR FOR ${SURVIVAL.waves} WAVES`
+          : this.matchMode === 'team' ? `${TEAM_NAMES[this.team] || TEAM_NAMES[0]} DEPLOYED — NO FRIENDLY FIRE` : 'ANARCHY PROTOCOL ACTIVE — ALL WEAPONS HOT', 'info');
     if (this.matchMode === 'coop' && this.world.relaysEnabled) this.addFeed('SHIELD RELAYS CUT REACTOR DAMAGE TO 35% — DESTROY THEM FIRST', 'info');
+    if (this.matchMode === 'coop' && this.world.objective === 'heist') this.addFeed('CORE HEIST — BREAK THE RELAYS, CARRY THE REACTOR CORE TO THE LANDING BAY', 'warn');
+    if (this.matchMode === 'raid') this.addFeed('SHIELD RELAYS WAKE THE LEVIATHAN — DESTROY THEM', 'info');
     if (this.matchMode === 'survival') this.addFeed('ROBOTS THAT REACH THE REACTOR DAMAGE IT — INTERCEPT THEM', 'warn');
     if (this.world.modifier && this.world.modifier !== 'none') this.addFeed(`MODIFIER — ${MODIFIERS[this.world.modifier]?.short || String(this.world.modifier).toUpperCase()}`, 'warn');
     if (this.isPve() && this.world.wingmen > 0) this.addFeed(`${this.world.wingmen} WINGMAN DRONE${this.world.wingmen === 1 ? '' : 'S'} LAUNCHED — THEY HUNT ROBOTS FOR YOU`, 'good');
@@ -1144,7 +1639,7 @@ export class Game {
 
   joinInProgress(info) {
     const now = performance.now();
-    const mapId = info.mapId || (info.mode === 'coop' ? 'abyss' : 'arena');
+    const mapId = info.mapId || ((info.mode === 'coop' || info.mode === 'raid') ? 'abyss' : 'arena');
     const rules = info.rules || {};
     this.matchId = info.matchId; this.worldSeed = info.seed;
     this.matchMode = info.mode; this.matchDifficulty = info.difficulty;
@@ -1198,6 +1693,258 @@ export class Game {
     this.sendHello(true, false);
     this.showBanner(this.matchMode === 'coop' ? 'MINE REBUILT' : this.matchMode === 'survival' ? 'SURVIVAL' : this.matchMode === 'team' ? 'TEAM ANARCHY' : 'ANARCHY', 'No host found — taking command', 2.6);
     this.addToast('NO ACTIVE HOST — YOU HAVE COMMAND', 'warn');
+  }
+
+  // -------------------------------------------------------------------------
+  // 3D spectate: watch a live room read-only. No ship, no input, no outgoing gameplay messages.
+  // -------------------------------------------------------------------------
+  spectate(info = {}) {
+    this.spectating = true;
+    this.spectateOver = false; this.spectateEndedLabel = '';
+    this.spectateInfo = null; this.spectateTarget = ''; this.spectateSnap = true;
+    this.ended = false; this.finishNotified = false; this.summary = null;
+    this.joinedActive = false; this.pendingJoin = false; this.isHost = false; this.hostPid = null; this.hostGraceUntil = Infinity;
+    this.offline = false; this.offlineBots = [];
+    this.closeUpgradePick();
+    clearTimeout(this.finisherTimer); this.finisherTimer = null; this.finisherPending = false;
+    this.outShots.length = 0; this.outEvents.length = 0; this.keys.clear();
+    this.mouse.left = false; this.mouse.right = false;
+    this.dom.hud?.classList.add('spectating');
+    this.setVisible('spectate-bar', true);
+    this.opts.onEnterGame?.();
+    this.spectateAttach(info);
+  }
+
+  // Build the deterministic mine for the watched match. A lobby room waits until it launches.
+  spectateAttach(info = {}) {
+    const mapId = info.mapId || ((info.mode === 'coop' || info.mode === 'raid') ? 'abyss' : 'arena');
+    const rules = info.rules || {};
+    const live = !!(Number(info.matchId) > 0 && Number(info.seed) > 0 && info.mode);
+    this.spectateInfo = { ...info, mapId, rules };
+    this.spectateLive = false; this.spectateOver = false; this.spectateEndedLabel = '';
+    this.spectateTarget = ''; this.spectateSnap = true;
+    this.ended = false; this.finishNotified = false; this.summary = null;
+    this.isHost = false; this.hostPid = null; this.joinedActive = false; this.pendingJoin = false;
+    this.helloCooldown = 0; this.syncRetryAt = 0; this.musicAcc = 0; this.musicIntensity = -1; this.emAcc = 0;
+    if (!live) {
+      // Waiting in a lobby: keep the current backdrop and watch for the server 'started' event.
+      if (this.spectateWaiting) return;
+      this.spectateWaiting = true;
+      this.matchActive = false; this.matchId = 0;
+      this.updateSpectateBar();
+      return;
+    }
+    this.spectateWaiting = false;
+    this.matchId = Number(info.matchId); this.worldSeed = info.seed;
+    this.matchMode = info.mode; this.matchDifficulty = info.difficulty || 'pilot';
+    this.screenMode = 'match';
+    this.setupWorldVisuals(createWorld(info.seed, info.mode, this.matchDifficulty, { mapId, rules }), { hero: false });
+    this.pendingInfo = { ...this.spectateInfo };
+    this.initializeRuntime();
+    this.resetBotsForNewMatch();
+    this.matchActive = true; this.ended = false; this.finishNotified = false;
+    this.joinedActive = false; this.pendingJoin = false;
+    this.isHost = false; this.hostPid = null;
+    this.camera.fov = clamp(Number(this.settings.fov) || 78, 60, 110) + 4; this.camera.updateProjectionMatrix();
+    this.setVisible('waiting-overlay', false);
+    this.musicIntensity = -1;
+    this.updateSpectateBar();
+    this.sendSpectateHello();
+    try { this.audio.init?.(); this.audio.startEngine?.(); } catch { /* audio is optional */ }
+  }
+
+  // Called by the app when the watched lobby launches a match.
+  spectateStart(info = {}) {
+    if (!this.spectating) return;
+    this.spectateAttach(info);
+  }
+
+  // Called by the app when the server publishes the room result.
+  spectateEnded(summary = null) {
+    if (!this.spectating) return;
+    const outcome = String(summary?.outcome || '');
+    this.spectateOver = true;
+    this.spectateEndedLabel = outcome === 'complete' ? 'MISSION COMPLETE'
+      : outcome === 'failed' ? 'MISSION FAILED'
+        : outcome === 'anarchy' ? 'MATCH OVER' : '';
+    this.helloCooldown = 3.6;
+    this.updateSpectateBar();
+  }
+
+  activateSpectateFromSync(data, now) {
+    if (!this.world || !this.hostSim) return;
+    this.spectateLive = true; this.spectateWaiting = false;
+    this.matchActive = true; this.ended = false; this.spectateOver = false; this.spectateEndedLabel = '';
+    this.elapsed = clamp(Number(data.el) || 0, 0, 3600);
+    if (typeof data.i === 'string' && data.i) this.hostPid = data.i;
+    this.setVisible('waiting-overlay', false);
+    this.musicIntensity = -1;
+    this.syncSpectateState();
+    this.ensureSpectateTarget(true);
+    this.updateSpectateBar();
+  }
+
+  // Apply a host batch while spectating: snapshots, events and pilot positions only.
+  handleSpectateBatch(data, from, rec, now) {
+    if (!this.spectateLive || !this.hostSim || !this.world) return;
+    const fromConn = this.inboundConn || '';
+    const host = this.computeHostPid(now) || this.hostPid || data.i;
+    if (from === host && !this.spectateOver) {
+      if (Array.isArray(data.b)) this.hostSim.applySnapshots(data.b, true);
+      if (Array.isArray(data.g)) this.hostSim.applyMeta(data.g);
+      this.applyHostExtras(data);
+      this.hostPid = host;
+      if (Array.isArray(data.e) && data.e.length) this.spawnEnemyShots(data.e);
+    }
+    if (Array.isArray(data.s)) this.spawnRemoteShots(data.s, from);
+    if (Array.isArray(data.ev)) {
+      for (const ev of data.ev) if (this.spectateEventVisible(ev)) this.handleRemoteEvent(ev, from, now, fromConn);
+    }
+    if (Array.isArray(data.p)) this.applyPackToPlayer(rec, data.p, now);
+    this.syncSpectateState();
+  }
+
+  // Gameplay events that are safe to replay for a viewer with no ship (no requests, no mission end).
+  spectateEventVisible(ev) {
+    if (!Array.isArray(ev) || !ev.length) return false;
+    const kind = String(ev[0] || '');
+    return ['r_hit', 'r_kill', 'r_spawn', 'boss_phase', 'boss_down', 'boss_awake', 'reactor_down', 'flare', 'p_death',
+      'pickup', 'escaped', 'relay_hit', 'relay_down', 'wave_start', 'wave_clear', 'bot_boom', 'intel', 'ult',
+      'prop_hit', 'prop_down', 'core_take', 'core_drop', 'core_done', 'mine_event', 'mine_event_end', 'blackbox',
+      'drill_done'].includes(kind);
+  }
+
+  // Mirror host-simulated state onto the fields the renderer and lights use.
+  syncSpectateState() {
+    if (!this.spectating || !this.hostSim || !this.world) return;
+    this.reactorHp = this.isPve() ? this.hostSim.reactorHp : this.reactorMax;
+    this.escapeActive = (this.matchMode === 'coop' || this.matchMode === 'raid') && !!this.hostSim.escapeActive;
+    this.escapeRemaining = this.hostSim.escapeRemaining;
+    this.bossPhase = Math.max(this.bossPhase || 0, Number(this.hostSim.bossPhase) || 0);
+    if (this.exitPad) this.exitPad.setUnlocked((this.matchMode === 'coop' || this.matchMode === 'raid') && !!this.hostSim.escapeActive);
+  }
+
+  spectateRoster() {
+    const now = performance.now();
+    const list = [];
+    for (const pl of this.players.values()) {
+      if (!pl || !pl.joined) continue;
+      if (!pl.online && now - Math.max(pl.lastRecv || 0, pl.metaAt || 0) > 8000) continue;
+      list.push(pl);
+    }
+    list.sort((a, b) => ((a.joinOrder ?? 99) - (b.joinOrder ?? 99)) || String(a.pid).localeCompare(String(b.pid)));
+    return list;
+  }
+
+  ensureSpectateTarget(force = false) {
+    const list = this.spectateRoster();
+    if (!list.length) { this.spectateTarget = ''; return; }
+    const cur = list.find((p) => p.pid === this.spectateTarget) || null;
+    const aliveExists = list.some((p) => p.alive);
+    if (!force && cur && (!aliveExists || cur.alive)) return;
+    const pick = list.find((p) => p.alive) || list[0];
+    if (!cur || cur.pid !== pick.pid) { this.spectateTarget = pick.pid; this.spectateSnap = true; }
+  }
+
+  cycleSpectateTarget(dir = 1) {
+    const list = this.spectateRoster();
+    if (!list.length) return;
+    const i = Math.max(0, list.findIndex((p) => p.pid === this.spectateTarget));
+    const next = list[(i + (dir < 0 ? -1 : 1) + list.length) % list.length];
+    this.spectateTarget = next.pid; this.spectateSnap = true;
+    this.updateSpectateBar();
+    try { this.audio.ui?.(); } catch { /* audio is optional */ }
+  }
+
+  updateSpectateBar() {
+    const dom = this.dom;
+    if (!dom.spectateBar) return;
+    dom.spectateBar.classList.toggle('hidden', !this.spectating);
+    if (!this.spectating) return;
+    if (dom.spectateHint) dom.spectateHint.textContent = this.spectateOver ? t('spectate.endedHint') : t('spectate.hint');
+    if (!dom.spectateName) return;
+    if (this.spectateOver) {
+      dom.spectateName.textContent = this.spectateEndedLabel ? `${this.spectateEndedLabel} — ${t('spectate.ended')}` : t('spectate.ended');
+      return;
+    }
+    if (this.spectateWaiting) { dom.spectateName.textContent = t('spectate.waitingStart'); return; }
+    if (!this.spectateLive) { dom.spectateName.textContent = t('spectate.connecting'); return; }
+    const list = this.spectateRoster();
+    const rec = list.find((p) => p.pid === this.spectateTarget) || null;
+    if (!rec) { dom.spectateName.textContent = t('spectate.noPilots'); return; }
+    const suffix = list.length > 1 ? ` · ${list.indexOf(rec) + 1}/${list.length}` : '';
+    dom.spectateName.textContent = t('spectate.watching', { name: String(rec.name || 'PILOT').toUpperCase() }) + suffix;
+  }
+
+  // Chase camera behind the watched pilot; orbits the reactor when nobody is flying yet.
+  updateSpectateCamera(dt) {
+    this.ensureSpectateTarget();
+    const rec = this.players.get(this.spectateTarget);
+    const baseFov = clamp(Number(this.settings.fov) || 78, 60, 110) + 4;
+    if (!rec) {
+      const rp = this.world?.reactorPos || REACTOR_POS;
+      _v1.set(rp[0] + Math.sin(this.time * 0.14) * 30, rp[1] + 12, rp[2] + Math.cos(this.time * 0.14) * 30);
+      this.camera.position.lerp(_v1, 1 - Math.exp(-2 * dt));
+      _v2.set(rp[0], rp[1], rp[2]);
+      this.camera.lookAt(_v2);
+      this.camera.fov += (baseFov - this.camera.fov) * (1 - Math.exp(-4 * dt));
+      this.camera.updateProjectionMatrix();
+      return;
+    }
+    const pos = rec.hasRender ? rec.pos : rec.targetPos;
+    const quat = rec.hasRender ? rec.quat : rec.targetQuat;
+    _v1.set(0, 3.4, 12.5).applyQuaternion(quat);
+    _v2.copy(pos).add(_v1);
+    if (this.spectateSnap) { this.camera.position.copy(_v2); this.spectateSnap = false; }
+    else this.camera.position.lerp(_v2, 1 - Math.exp(-7 * dt));
+    _v1.set(0, 1.0, -10).applyQuaternion(quat).add(pos);
+    this.camera.lookAt(_v1);
+    this.camera.fov += (baseFov - this.camera.fov) * (1 - Math.exp(-4 * dt));
+    this.camera.updateProjectionMatrix();
+  }
+
+  updateSpectate(dt, now) {
+    if (this.spectateWaiting || !this.world || !this.hostSim) {
+      // Lobby spectate: slow orbit on the menu backdrop while the crew gets ready.
+      const a = this.time * 0.05;
+      this.camera.position.set(Math.sin(a) * 34, 15 + Math.sin(this.time * 0.3) * 2, Math.cos(a) * 34);
+      _v2.set(0, 6, 0);
+      this.camera.lookAt(_v2);
+      this.camera.fov += (66 - this.camera.fov) * (1 - Math.exp(-4 * dt));
+      this.camera.updateProjectionMatrix();
+      this.helloCooldown -= dt;
+      if (this.helloCooldown <= 0 && this.transport) { this.helloCooldown = 1.2; this.sendSpectateHello(); }
+      this.spectateHudAcc = (this.spectateHudAcc || 0) + dt;
+      if (this.spectateHudAcc >= 0.2) { this.spectateHudAcc = 0; this.updateSpectateBar(); }
+      return;
+    }
+    this.helloCooldown -= dt;
+    if (!this.spectateOver && this.helloCooldown <= 0) {
+      this.helloCooldown = this.spectateLive ? 2.8 : 1.1;
+      this.sendSpectateHello();
+    }
+    this.updateBotsVisual(dt);
+    this.updateRemotePlayers(dt, now);
+    this.updateRemoteShots(dt);
+    this.updateEnemyShots(dt, now);
+    this.updateFlares(dt);
+    this.updateSpectateCamera(dt);
+    this.syncSpectateState();
+    this.musicAcc += dt;
+    if (this.musicAcc >= 0.5) {
+      this.musicAcc = 0;
+      if (this.audio && typeof this.audio.setIntensity === 'function') {
+        const level = musicIntensityFor({ escapeActive: !!this.escapeActive, bossPhase: this.bossPhase || 0 });
+        if (level !== this.musicIntensity) { this.musicIntensity = level; try { this.audio.setIntensity(level); } catch { /* audio is optional */ } }
+      }
+    }
+    this.emAcc += dt;
+    if (this.emAcc >= 0.6) {
+      this.emAcc = 0;
+      if (this.escapeActive) this.effects.spawnEmbers?.(this.world.reactorPos, 0xff7a3d, 12, 2.6);
+    }
+    this.spectateHudAcc = (this.spectateHudAcc || 0) + dt;
+    if (this.spectateHudAcc >= 0.15) { this.spectateHudAcc = 0; this.updateSpectateBar(); }
   }
 
   // -------------------------------------------------------------------------
@@ -1359,7 +2106,12 @@ export class Game {
     this.ownConnectionId = connectionId || null;
     const rejoined = this.socketLost;
     this.socketLost = false;
-    if (this.screenMode !== 'match') return;
+    if (this.screenMode !== 'match' && !this.spectating) return;
+    if (this.spectating) {
+      this.helloCooldown = 0; this.syncRetryAt = 0;
+      if (this.screenMode === 'match' && !this.spectateWaiting) this.sendSpectateHello();
+      return;
+    }
     const now = performance.now();
     if (this.pendingJoin) {
       this.helloCooldown = 0; this.syncRetryAt = 0;
@@ -1412,7 +2164,15 @@ export class Game {
     });
   }
 
+  // Spectators only ask the host for a sync; they never claim a crew slot (a:0, spec:1, j:999).
+  sendSpectateHello() {
+    if (!this.spectating || !this.transport) return;
+    this.transport.broadcast('hello', { i: this.pid, j: 999, n: this.name, c: this.color, t: 0, a: 0, w: 1, spec: 1 });
+  }
+
   sendBatch(force = false) {
+    // Spectators are read-only: never send gameplay batches.
+    if (this.spectating) { this.outShots.length = 0; this.outEvents.length = 0; return; }
     // No transport (offline/practice) or no ship yet: drop queued shots and events so they do not pile up.
     if (!this.transport || !this.me) { this.outShots.length = 0; this.outEvents.length = 0; return; }
     if (!force && (!this.matchActive || this.ended || this.pendingJoin)) return;
@@ -1429,6 +2189,12 @@ export class Game {
       }
       batch.b = this.hostSim.botSnapshot(true);
       batch.g = this.hostSim.meta();
+      const extra = typeof this.hostSim.batchExtra === 'function' ? this.hostSim.batchExtra() : null;
+      if (extra && typeof extra === 'object') {
+        if (Array.isArray(extra.pr)) batch.pr = extra.pr;
+        if (Array.isArray(extra.cr)) batch.cr = extra.cr;
+        if (Array.isArray(extra.mx)) batch.mx = extra.mx;
+      }
       if (enemy.length) batch.e = enemy;
     }
     const sent = this.transport.broadcast('batch', batch);
@@ -1462,6 +2228,12 @@ export class Game {
         crew: this.world.crewScale?.crew || 1, modifier: this.world.modifier || 'none',
       } : null,
     };
+    const extra = typeof this.hostSim.batchExtra === 'function' ? this.hostSim.batchExtra() : null;
+    if (extra && typeof extra === 'object') {
+      if (Array.isArray(extra.pr)) data.pr = extra.pr;
+      if (Array.isArray(extra.cr)) data.cr = extra.cr;
+      if (Array.isArray(extra.mx)) data.mx = extra.mx;
+    }
     this.transport?.broadcast('sync', data);
   }
 
@@ -1469,14 +2241,17 @@ export class Game {
     if (this.screenMode !== 'match') return;
     const now = performance.now();
     const set = new Set();
+    const conns = new Map();
     for (const m of members || []) {
       const d = m?.data;
       if (!d || typeof d.i !== 'string') continue;
       set.add(d.i);
+      if (m.connectionId) conns.set(d.i, m.connectionId);
       if (d.i === this.pid) continue;
       const rec = this.ensurePlayer(d.i, { joinOrder: d.j, name: d.n, color: d.c, team: d.t, identity: d.k });
       if (rec && rec.joinOrder !== d.j && Number.isFinite(d.j)) rec.joinOrder = d.j;
     }
+    this.pidConns = conns;
     this.online = set; this.online.add(this.pid);
     for (const pl of this.players.values()) {
       const was = pl.online;
@@ -1494,8 +2269,11 @@ export class Game {
     if (msg.connectionId && msg.connectionId === this.ownConnectionId) return;
     const data = msg.data;
     if (msg.event === 'hello') this.handleHello(data);
-    else if (msg.event === 'batch') this.handleBatch(data);
-    else if (msg.event === 'sync') this.handleSync(data);
+    else if (msg.event === 'batch') {
+      // Remember which realtime connection published this batch so host-only events can be checked.
+      this.inboundConn = msg.connectionId || '';
+      try { this.handleBatch(data); } finally { this.inboundConn = ''; }
+    } else if (msg.event === 'sync') this.handleSync(data);
   }
 
   handleHello(data) {
@@ -1503,6 +2281,13 @@ export class Game {
     if (this.screenMode !== 'match') return;
     const pid = data.i;
     const now = performance.now();
+    // Spectators are read-only: answer with a sync, never add them to the crew roster.
+    if (data.spec) {
+      if (data.w && this.isHost && this.matchActive && !this.ended) {
+        setTimeout(() => { if (this.screenMode === 'match' && this.matchActive && this.isHost) this.sendSyncTo(pid); }, 60);
+      }
+      return;
+    }
     let rec = this.ensurePlayer(pid, { joinOrder: data.j, name: data.n, color: data.c, team: data.t, identity: data.k });
     if (!rec) return;
     rec.metaAt = now;
@@ -1522,9 +2307,11 @@ export class Game {
     if (!this.hostSim) return;
     const now = performance.now();
     const from = data.i;
+    const fromConn = this.inboundConn || '';
     const rec = this.ensurePlayer(from, { joinOrder: data.j, team: data.t });
     if (!rec) return;
     rec.joined = true; rec.online = true; rec.lastRecv = now; rec.metaAt = now;
+    if (this.spectating) { this.handleSpectateBatch(data, from, rec, now); return; }
     if (this.pendingJoin) { this.updateHost(now); return; }
     if (!this.matchActive) return;
 
@@ -1533,14 +2320,15 @@ export class Game {
       if (Array.isArray(data.b)) this.hostSim.applySnapshots(data.b, true);
       if (Array.isArray(data.g)) {
         this.hostSim.applyMeta(data.g);
-        if (data.g[0] <= 0 && this.matchMode === 'coop' && !this.reactorDownHandled) this.handleReactorDown();
+        if (data.g[0] <= 0 && (this.matchMode === 'coop' || this.matchMode === 'raid') && !this.reactorDownHandled) this.handleReactorDown();
       }
+      this.applyHostExtras(data);
       this.hostPid = host;
       if (Array.isArray(data.e) && data.e.length) this.spawnEnemyShots(data.e);
     }
     if (Array.isArray(data.s)) this.spawnRemoteShots(data.s, from);
     // Events first: a p_death event needs the victim's record to still read as alive.
-    if (Array.isArray(data.ev)) for (const ev of data.ev) this.handleRemoteEvent(ev, from, now);
+    if (Array.isArray(data.ev)) for (const ev of data.ev) this.handleRemoteEvent(ev, from, now, fromConn);
     if (Array.isArray(data.p)) this.applyPackToPlayer(rec, data.p, now);
     this.updateHost(now);
   }
@@ -1554,6 +2342,7 @@ export class Game {
     host.joined = true; host.online = true; host.lastRecv = now; host.metaAt = now;
     if (Array.isArray(data.b)) this.hostSim.applySnapshots(data.b, true);
     if (Array.isArray(data.g)) this.hostSim.applyMeta(data.g);
+    this.applyHostExtras(data);
     if (data.sc && typeof data.sc === 'object') {
       for (const [pid, val] of Object.entries(data.sc)) {
         if (!Array.isArray(val)) continue;
@@ -1591,6 +2380,7 @@ export class Game {
         this.applyPackToPlayer(pRec, row[2], now);
       }
     }
+    if (this.spectating) { this.activateSpectateFromSync(data, now); return; }
     if (this.pendingJoin) this.activateFromSync(data, now);
     else { this.hostPid = this.computeHostPid(now) || data.i; }
   }
@@ -1603,14 +2393,22 @@ export class Game {
     this.elapsed = clamp(Number(data.el) || 0, 0, 3600);
     if (this.dom.waitingOverlay) this.dom.waitingOverlay.classList.add('hidden');
     this.setVisible('waiting-overlay', false);
-    const live = this.matchMode === 'coop' && this.hostSim.reactorHp > 0;
-    this.exitPad?.setUnlocked(this.matchMode === 'coop' && !live && this.hostSim.escapeActive);
-    if (this.matchMode === 'coop' && !live) {
+    const coopLike = this.matchMode === 'coop' || this.matchMode === 'raid';
+    const live = coopLike && this.hostSim.reactorHp > 0 && !this.hostSim.escapeActive;
+    this.exitPad?.setUnlocked(coopLike && !live && this.hostSim.escapeActive);
+    if (coopLike && !live) {
       this.reactorDownHandled = true;
       this.hostSim.escapeActive = true;
       this.escapeActive = true; this.escapeRemaining = this.hostSim.escapeRemaining;
       this.audio.setAlarm(true);
-      this.showBanner('REACTOR DESTROYED', 'ALL PILOTS ESCAPE TO THE EXIT', 3);
+      const exitName = (this.world?.cellById?.[this.world.exitCellId]?.name || 'Exit Pad').toUpperCase();
+      if (this.matchMode === 'coop' && isHeistObjective(this.world?.objective)) {
+        this.showBanner('CORE BREACH', `FULL SQUAD EXTRACT — EVERY LIVING PILOT TO ${exitName}`, 3.6);
+      } else if (this.matchMode === 'raid') {
+        this.showBanner('LEVIATHAN DOWN', `MELTDOWN — EVERY LIVING PILOT TO ${exitName}`, 3.6);
+      } else {
+        this.showBanner('REACTOR DESTROYED', `FULL SQUAD EXTRACT — EVERY LIVING PILOT TO ${exitName}`, 3.6);
+      }
     }
     this.hostPid = data.i;
     this.hostGraceUntil = now + 2200;
@@ -1619,8 +2417,8 @@ export class Game {
     this.audio.startEngine(); this.audio.init();
     this.sendHello(true, false);
     this.opts.onRequestPresence?.();
-    const sub = this.matchMode === 'coop' ? 'Join the fight — all pilots must extract' : this.matchMode === 'survival' ? 'Join the fight — defend the reactor' : this.matchMode === 'team' ? `${TEAM_NAMES[this.team] || TEAM_NAMES[0]} — no friendly fire` : `First to ${this.world?.killLimit || KILL_LIMIT} kills`;
-    this.showBanner(this.matchMode === 'anarchy' ? 'ANARCHY' : this.matchMode === 'team' ? 'TEAM ANARCHY' : 'CREW LINKED', sub, 2.2);
+    const sub = coopLike ? 'Join the fight — all pilots must extract' : this.matchMode === 'survival' ? 'Join the fight — defend the reactor' : this.matchMode === 'team' ? `${TEAM_NAMES[this.team] || TEAM_NAMES[0]} — no friendly fire` : `First to ${this.world?.killLimit || KILL_LIMIT} kills`;
+    this.showBanner(this.matchMode === 'anarchy' ? 'ANARCHY' : this.matchMode === 'team' ? 'TEAM ANARCHY' : this.matchMode === 'raid' ? 'LEVIATHAN RAID' : 'CREW LINKED', sub, 2.2);
   }
 
   // -------------------------------------------------------------------------
@@ -1789,7 +2587,7 @@ export class Game {
   buffMult() { return performance.now() < this.buffs.quadUntil ? 1.75 : 1; }
 
   checkExtractionComplete() {
-    if (!this.isHost || this.ended || this.matchMode !== 'coop' || !this.hostSim || !this.matchActive) return;
+    if (!this.isHost || this.ended || (this.matchMode !== 'coop' && this.matchMode !== 'raid') || !this.hostSim || !this.matchActive) return;
     if (this.hostSim.reactorHp > 0 || !this.hostSim.escapeActive) return;
     const now = performance.now();
     const active = [];
@@ -1917,9 +2715,21 @@ export class Game {
     for (const child of [...layer.children]) if (!seen.has(child)) child.remove();
   }
 
-  handleRemoteEvent(ev, from, now) {
+  // Host-authoritative events are accepted only from the local host path or the current host's connection.
+  senderIsHost(from, fromConn = '') {
+    if (this.isHost || this.offline) return true;
+    const hostPid = this.hostPid || this.computeHostPid(performance.now());
+    if (!hostPid || from !== hostPid) return false;
+    const conn = this.pidConns?.get(hostPid);
+    if (fromConn && conn) return fromConn === conn;
+    return true;
+  }
+
+  handleRemoteEvent(ev, from, now, fromConn = '') {
     if (!Array.isArray(ev) || !ev.length) return;
-    switch (ev[0]) {
+    const kind = String(ev[0] || '');
+    if (HOST_ONLY_EVENTS.has(kind) && !this.senderIsHost(from, fromConn)) return;
+    switch (kind) {
       case 'r_hit': {
         const botId = ev[1] | 0, hp = clamp(+ev[2] || 0, 0, 9999), byPid = String(ev[3] || ''), dmg = +ev[4] || 0;
         const b = this.hostSim?.bots[botId];
@@ -1989,19 +2799,36 @@ export class Game {
         const botId = ev[1] | 0, phase = ev[2] | 0, label = String(ev[3] || 'PHASE SHIFT');
         const b = this.hostSim?.bots[botId];
         if (b) b.bossPhase = phase;
-        this.showBanner('CORE WARDEN PRIME', label, 2.6);
+        this.bossPhase = Math.max(this.bossPhase || 0, phase);
+        this.showBanner(this.bossDisplayName(botId), label, 2.6);
         this.addToast(t('game.toast.bossPhase', { label }), 'danger');
         this.addFeed(`BOSS PHASE: ${label}`, 'danger');
         this.audio.setAlarm(true);
+        try { if (this.world?.bots?.[botId]?.kind === LEVIATHAN.kind) this.audio.leviathanRoar?.(); } catch { /* audio is optional */ }
         break;
       }
       case 'boss_down': {
         const byPid = String(ev[1] || '');
         if (this.hostSim) this.hostSim.bossDefeated = true;
         const p = this.world?.reactorPos || [0, 0, 0];
-        this.effects.explosion(p, 3.0, 0xff2f8f, this.camera);
+        const raidBoss = this.matchMode === 'raid';
+        const bossName = raidBoss ? LEVIATHAN.name.toUpperCase() : 'CORE WARDEN PRIME';
+        const bossScore = raidBoss ? LEVIATHAN.score : 1500;
+        this.bossPhase = 0;
+        this.effects.explosion(p, raidBoss ? 2.8 : 3.0, raidBoss ? 0xff4d2e : 0xff2f8f, this.camera);
         this.audio.explosion(2.4, this.me ? this.me.p.distanceTo(_v1.set(p[0], p[1], p[2])) : 60, p);
-        this.showBanner('CORE WARDEN PRIME DESTROYED', byPid === this.pid ? 'BOSS KILL +1500' : `${this.nameOf(byPid)} LANDED THE KILL`, 2.8);
+        this.effects.spawnShockwave?.(p, 0xffb347, 18, 0.9);
+        this.showBanner(`${bossName} DESTROYED`, byPid === this.pid ? `BOSS KILL +${bossScore}` : `${this.nameOf(byPid)} LANDED THE KILL`, 2.8);
+        this.triggerFinisher(`${bossName} DOWN`);
+        this.recordReplayEvent('objective', { by: this.replayNameOf(byPid) });
+        break;
+      }
+      case 'boss_awake': {
+        this.raidAwake = true;
+        this.showBanner(LEVIATHAN.name.toUpperCase(), 'THE RELAYS ARE DOWN — IT IS AWAKE', 3.0);
+        this.addToast('LEVIATHAN AWAKENED', 'danger');
+        this.addFeed('THE LEVIATHAN HAS AWAKENED — BRING IT DOWN', 'danger');
+        try { this.audio.leviathanRoar?.(); } catch { /* audio is optional */ }
         break;
       }
       case 'reactor_down': {
@@ -2053,7 +2880,7 @@ export class Game {
       }
       case 'exit': {
         const pid = String(ev[1] || '');
-        if (!this.isHost || !this.matchActive || this.ended || this.matchMode !== 'coop' || !this.hostSim) break;
+        if (!this.isHost || !this.matchActive || this.ended || (this.matchMode !== 'coop' && this.matchMode !== 'raid') || !this.hostSim) break;
         if (this.hostSim.reactorHp > 0 || !this.hostSim.escapeActive || this.hostSim.escaped.has(pid)) break;
         const pl = this.players.get(pid);
         const ep = this.world.exitPos;
@@ -2101,7 +2928,7 @@ export class Game {
         break;
       }
       case 'relay_hit_req': {
-        if (!this.isHost || !this.hostSim || this.matchMode !== 'coop') break;
+        if (!this.isHost || !this.hostSim || (this.matchMode !== 'coop' && this.matchMode !== 'raid')) break;
         this.applyHostEvents(this.hostSim.applyRelayHit(ev[1] | 0, clamp(+ev[2] || 0, 0, 200), String(ev[3] || '')));
         break;
       }
@@ -2137,6 +2964,13 @@ export class Game {
       }
       case 'wave_start': {
         const n = Math.max(1, ev[1] | 0);
+        if (this.matchMode === 'survival' && n >= SUDDEN_DEATH.wave) {
+          this.showBanner(SUDDEN_DEATH.label, 'CORE WARDEN PRIME HAS ENTERED THE MINE', 3.0);
+          this.addToast(`${SUDDEN_DEATH.label} — BOSS WAVE`, 'danger');
+          this.addFeed('SUDDEN DEATH — DESTROY CORE WARDEN PRIME AND ITS ESCORTS', 'danger');
+          try { this.audio.leviathanRoar?.(); } catch { /* audio is optional */ }
+          break;
+        }
         this.showBanner(`WAVE ${n}`, this.matchMode === 'survival' ? `DEFEND THE REACTOR // ${SURVIVAL.waves} WAVES TOTAL` : 'INCOMING', 2.2);
         this.addToast(t('game.toast.waveIncoming', { n }), 'warn');
         this.addFeed(`WAVE ${n} — HOSTILE ROBOTS INBOUND`, 'danger');
@@ -2196,6 +3030,129 @@ export class Game {
         this.applyHostEvents(this.hostSim.applyIntelCollect(String(ev[1] || '')));
         break;
       }
+      case 'ult': {
+        const ultKind = String(ev[1] || '');
+        const ultPid = String(ev[2] || '');
+        const cooldown = ULT_REMOTE_COOLDOWN_MS[ultKind];
+        if (!cooldown || !ultPid || ultPid !== from) break;
+        const x = clamp(+ev[3] || 0, -1000, 1000), y = clamp(+ev[4] || 0, -1000, 1000), z = clamp(+ev[5] || 0, -1000, 1000);
+        const src = this.players.get(ultPid);
+        if (!src || !src.alive) break;
+        const srcPos = src.hasRender ? src.pos : src.targetPos;
+        if (!srcPos || srcPos.distanceToSquared(_v1.set(x, y, z)) > ULT_REMOTE_MAX_DIST * ULT_REMOTE_MAX_DIST) break;
+        this.ultSeenAt = this.ultSeenAt || new Map();
+        const seenKey = `${ultPid}:${ultKind}`;
+        if (now - (this.ultSeenAt.get(seenKey) ?? -1e12) < cooldown) break;
+        this.ultSeenAt.set(seenKey, now);
+        this.handleUltEvent(ultKind, ultPid, x, y, z, now);
+        break;
+      }
+      case 'prop_hit_req': {
+        if (!this.isHost || !this.hostSim || typeof this.hostSim.applyPropHit !== 'function') break;
+        const shooter = this.players.get(from);
+        if (!shooter || !shooter.alive) break;
+        const propId = String(ev[1] || '');
+        const prop = this.propState?.get(propId);
+        if (!prop || !prop.alive) break;
+        const shooterPos = shooter.hasRender ? shooter.pos : shooter.targetPos;
+        if (!shooterPos || shooterPos.distanceTo(_v1.set(prop.pos[0], prop.pos[1], prop.pos[2])) > PROP_HIT_RANGE) break;
+        const propDmg = clamp(+ev[2] || 0, 0, PROP_HIT_MAX_DMG);
+        if (propDmg <= 0) break;
+        this.propReqLog = this.propReqLog || new Map();
+        const recent = (this.propReqLog.get(from) || []).filter((ts) => now - ts < 1000);
+        if (recent.length >= PROP_HIT_MAX_PER_SEC) break;
+        recent.push(now); this.propReqLog.set(from, recent);
+        // The sender pid is always the batch sender, never a pid claimed in the payload.
+        const propEvents = this.hostSim.applyPropHit(propId, propDmg, from, now);
+        if (Array.isArray(propEvents) && propEvents.length) this.applyHostEvents(propEvents);
+        break;
+      }
+      case 'prop_hit': {
+        const id = String(ev[1] || '');
+        const hp = Math.max(0, Math.round(+ev[2] || 0));
+        const st = this.propState?.get(id);
+        if (st) st.hp = hp;
+        break;
+      }
+      case 'prop_down': {
+        const id = String(ev[1] || ''), type = String(ev[2] || 'fuel');
+        const pos = [clamp(+ev[3] || 0, -1000, 1000), clamp(+ev[4] || 0, -1000, 1000), clamp(+ev[5] || 0, -1000, 1000)];
+        const byPid = String(ev[6] || '');
+        const blastRadius = clamp(+ev[7] || 0, 0, 40);
+        const shipDmg = clamp(+ev[9] || 0, 0, 200);
+        const score = clamp(+ev[10] || 0, 0, 1000);
+        const def = PROPS[type] || PROPS.fuel;
+        this.markPropDown(id);
+        const dist = this.me ? this.me.p.distanceTo(_v1.set(pos[0], pos[1], pos[2])) : 60;
+        if (blastRadius > 0) {
+          this.effects.explosion(pos, 1.7, def.color, this.camera);
+          this.effects.spawnShockwave?.(pos, def.color, 10, 0.6);
+          this.audio.explosion(1.5, dist, pos);
+          if (dist < 60) this.shake = Math.min(1.8, this.shake + 0.4 * (1 - dist / 60));
+          if (this.me && this.me.alive && !this.ended && this.matchActive && dist <= blastRadius && shipDmg > 0) {
+            this.applyLocalDamage(shipDmg, null, null, now, pos);
+          }
+        } else {
+          this.spawnSparkBurst(pos, def.color, 16, 8);
+          if (dist < 50) this.audio.explosion(0.7, dist, pos);
+        }
+        if (byPid === this.pid && score > 0) {
+          this.ensureScore(this.pid).score += score;
+          this.addToast(`${def.name.toUpperCase()} +${score}`, 'good');
+          this.addFeed(`YOU ▸ ${def.name.toUpperCase()} +${score}`, 'self');
+        }
+        this.recordReplayEvent('prop', { by: this.replayNameOf(byPid) });
+        break;
+      }
+      case 'core_take': {
+        const pid = String(ev[1] || '');
+        this.coreState = 'carried'; this.coreCarrier = pid;
+        const hc = this.hostSim?.core;
+        if (hc && typeof hc === 'object') { hc.state = 'carried'; hc.carrier = pid; }
+        this.recordReplayEvent('core', { by: this.replayNameOf(pid) });
+        try { this.audio.corePickup?.(); } catch { /* audio is optional */ }
+        if (pid === this.pid) {
+          this.addToast('CORE SECURED — RUN IT TO THE LANDING BAY', 'good');
+          this.addFeed(`${this.name} PULLED THE REACTOR CORE LOOSE`, 'self');
+        } else {
+          this.addToast(`${this.nameOf(pid).toUpperCase()} HAS THE CORE`, 'info');
+          this.addFeed(`${this.nameOf(pid)} PULLED THE REACTOR CORE LOOSE`, 'kill');
+        }
+        break;
+      }
+      case 'core_drop': {
+        const x = clamp(+ev[1] || 0, -1000, 1000), y = clamp(+ev[2] || 0, -1000, 1000), z = clamp(+ev[3] || 0, -1000, 1000);
+        this.coreState = 'loose'; this.coreCarrier = ''; this.corePos = [x, y, z];
+        const hc = this.hostSim?.core;
+        if (hc && typeof hc === 'object') { hc.state = 'loose'; hc.carrier = null; hc.pos = [x, y, z]; }
+        this.spawnSparkBurst([x, y, z], '#ffd166', 14, 5);
+        this.addToast('THE CORE IS LOOSE — GRAB IT', 'warn');
+        this.addFeed('REACTOR CORE DROPPED — GRAB IT', 'warn');
+        break;
+      }
+      case 'core_done': {
+        const pid = String(ev[1] || '');
+        const x = clamp(+ev[2] || 0, -1000, 1000), y = clamp(+ev[3] || 0, -1000, 1000), z = clamp(+ev[4] || 0, -1000, 1000);
+        this.coreState = 'delivered'; this.coreCarrier = ''; this.corePos = [x, y, z];
+        const hc = this.hostSim?.core;
+        if (hc && typeof hc === 'object') { hc.state = 'delivered'; hc.carrier = null; hc.pos = [x, y, z]; }
+        this.recordReplayEvent('core', { by: this.replayNameOf(pid) });
+        this.effects.spawnShockwave?.([x, y, z], 0xffd166, 12, 0.8);
+        this.spawnSparkBurst([x, y, z], '#ffd166', 30, 14);
+        this.showBanner('CORE DELIVERED', 'THE REACTOR IS GOING CRITICAL — ESCAPE!', 3.0);
+        this.addToast('CORE DELIVERED — BREACH STARTING, ESCAPE', 'good');
+        this.addFeed(`${this.replayNameOf(pid).toUpperCase()} DELIVERED THE CORE — REACTOR BREACH`, 'good');
+        try { this.audio.corePickup?.(); } catch { /* audio is optional */ }
+        break;
+      }
+      case 'mine_event': {
+        this.startMineEvent(String(ev[1] || ''), Number(ev[2]) || 0, Number(ev[3]) || 0, false);
+        break;
+      }
+      case 'mine_event_end': {
+        if (this.mineEvent && this.mineEvent.id === String(ev[1] || '')) this.clearMineEvent();
+        break;
+      }
       default: break;
     }
   }
@@ -2210,10 +3167,11 @@ export class Game {
     if (b) { b.alive = false; b.hp = 0; }
     const h = this.botRender[botId];
     if (h) { h.group.visible = false; }
-    const bt = BOT_TYPES[kind] || { name: 'Robot', color: 0xff8a4d };
+    const bt = BOT_TYPES[kind] || (kind === LEVIATHAN.kind ? { name: LEVIATHAN.name, color: LEVIATHAN.eyeColor } : { name: 'Robot', color: 0xff8a4d });
     if (byPid && byPid !== 'ally') this.ensureScore(byPid).score += score;
+    if (byPid === this.pid) grantUltCharge(this, ultChargeForKill());
     const dist = this.me ? this.me.p.distanceTo(_v1.set(pos[0], pos[1], pos[2])) : 50;
-    this.effects.explosion(pos, 1.9, bt.color, this.camera);
+    this.effects.explosion(pos, kind === LEVIATHAN.kind ? 2.8 : 1.9, bt.color, this.camera);
     this.audio.explosion(1.7, dist, pos);
     if (dist < 60) this.shake = Math.min(1.8, this.shake + 0.45 * (1 - dist / 60));
     if (byPid === this.pid) {
@@ -2239,11 +3197,19 @@ export class Game {
     this.exitPad?.setUnlocked(true);
     this.audio.setAlarm(true);
     this.shake = Math.max(this.shake, 1.1);
+    this.calloutMarks = {};
     const exitName = (this.world?.cellById?.[this.world.exitCellId]?.name || 'Exit Pad').toUpperCase();
-    this.showBanner('REACTOR DESTROYED', `FULL SQUAD EXTRACT — EVERY LIVING PILOT TO ${exitName}`, 3.6);
+    const heistDown = this.matchMode === 'coop' && isHeistObjective(this.world?.objective);
+    const raidDown = this.matchMode === 'raid';
+    if (heistDown) this.showBanner('CORE BREACH', `FULL SQUAD EXTRACT — EVERY LIVING PILOT TO ${exitName}`, 3.6);
+    else if (raidDown) this.showBanner('LEVIATHAN DOWN', `MELTDOWN — EVERY LIVING PILOT TO ${exitName}`, 3.6);
+    else this.showBanner('REACTOR DESTROYED', `FULL SQUAD EXTRACT — EVERY LIVING PILOT TO ${exitName}`, 3.6);
     this.addToast(t('game.toast.exitUnlocked', { exit: exitName }), 'warn');
     this.addFeed('REACTOR CORE DESTROYED — ALL LIVING PILOTS MUST EXTRACT', 'danger');
+    // A boss kill in the same beat already started its own finisher (for example LEVIATHAN DOWN).
+    if (!(this.finisherUntil > performance.now())) this.triggerFinisher('REACTOR CRITICAL');
     const base = this.world.reactorPos;
+    this.effects.spawnShockwave?.(base, 0xff5a2a, 18, 0.9);
     const blasts = [[0, 0, 0, 0], [6, 4, -5, 130], [-7, -3, 4, 260], [4, -6, -6, 420], [-5, 5, 5, 600]];
     for (const [dx, dy, dz, delay] of blasts) {
       setTimeout(() => {
@@ -2310,6 +3276,7 @@ export class Game {
       if (killer === this.pid) {
         this.addToast(t('game.toast.targetDestroyed', { name: this.nameOf(victimPid).toUpperCase() }), 'good');
         this.killMarkerUntil = performance.now() + 450; this.audio.kill();
+        grantUltCharge(this, ultChargeForKill());
         this.checkKillStreakUpgrade();
       }
     } else {
@@ -2336,7 +3303,7 @@ export class Game {
   }
 
   endMatchLocal(outcome, detail, actorPid) {
-    if (this.ended) return;
+    if (this.ended || this.spectating) return;
     this.ended = true; this.matchActive = false;
     try { this.audio.setAlarm(false); this.audio.updateEngine(0, false, false); } catch { /* audio is optional */ }
     this.mouse.left = false; this.mouse.right = false; this.keys.clear();
@@ -2349,11 +3316,27 @@ export class Game {
     this.setVisible('waiting-overlay', false);
     this.setVisible('map-overlay', false);
     this.opts.onRequestUnlock?.();
-    this.opts.onMissionEnd?.(this.summary);
+    this.clearMineEvent();
+    clearTimeout(this.finisherTimer); this.finisherTimer = null; this.finisherPending = false;
+    if (this.isPvp()) {
+      // Finisher cam: hold the results for one short slow-motion beat on the deciding kill.
+      this.triggerFinisher('FINAL BLOW');
+      this.finisherPending = true;
+      const summary = this.summary;
+      this.finisherTimer = setTimeout(() => {
+        this.finisherTimer = null;
+        if (!this.finisherPending) return;
+        this.finisherPending = false;
+        this.opts.onMissionEnd?.(summary);
+      }, FINISHER.durationMs);
+    } else {
+      this.clearFinisher();
+      this.opts.onMissionEnd?.(this.summary);
+    }
   }
 
   buildSummary(outcome, detail, actorPid) {
-    const coopMode = this.matchMode === 'coop';
+    const coopMode = this.matchMode === 'coop' || this.matchMode === 'raid';
     const coopWin = coopMode && outcome === 'complete';
     const escapedSet = this.hostSim?.escaped || new Set();
     const entries = this.boardEntries(true);
@@ -2695,6 +3678,8 @@ export class Game {
       weapon: railOnly ? RAIL_WEAPON : (primaryAllowed.includes(startPrimary) ? startPrimary : 0), secondary: clamp(startSec, 0, SECONDARY_WEAPONS.length - 1),
       ammo: SECONDARY_WEAPONS.map((w) => this.ammoCap(w)), flares: FLARE.max, flareCharge: 0,
       fireCd: 0, secondaryCd: 0, flareCd: 0, energyDelay: 0, respawnAt: 0,
+      ultCharge: keepWeapons && this.me && Number.isFinite(Number(this.me.ultCharge)) ? Number(this.me.ultCharge) : 0,
+      domeUntil: 0, domeAbsorb: 0,
     };
     if (!this.deathPos) { this.deathPos = new THREE.Vector3(); this.deathQuat = new THREE.Quaternion(); }
     this.deathPos.copy(this.me.p); this.deathQuat.copy(this.me.q);
@@ -2839,8 +3824,9 @@ export class Game {
     if (this.me.fireCd > 0) return;
     let w = this.me.weapon;
     if (this.world?.modifier === 'rail') { w = RAIL_WEAPON; this.me.weapon = RAIL_WEAPON; }
-    const spec = WEAPONS[w] || WEAPONS[0];
-    const cost = spec.cost * this.weaponEnergyMult();
+    const baseSpec = WEAPONS[w] || WEAPONS[0];
+    const spec = evolvedWeapon(baseSpec, baseSpec.id, this.weaponLevel(w));
+    const cost = baseSpec.cost * this.weaponEnergyMult();
     if (this.me.energy < cost) {
       const now = performance.now();
       if (now > (this.nextDenyAt || 0)) { this.nextDenyAt = now + 900; this.addToast('ENERGY LOW', 'warn'); this.audio.denied(); }
@@ -2851,7 +3837,10 @@ export class Game {
     this.me.energyDelay = 0.42;
     const { fwd, right, up } = this.shipBasis();
     const origin = this.me.p.clone().addScaledVector(fwd, 2.15).addScaledVector(right, 0.55).addScaledVector(up, -0.28);
-    const offsets = spec.shots === 3 ? [-spec.spread, 0, spec.spread] : [0];
+    const count = Math.max(1, Math.floor(Math.max(Number(spec.shots) || 1, Number(spec.volley) || 1)));
+    const spread = Number(spec.spread) || 0;
+    // Projectile count = max(shots, volley), with offsets spread evenly across ±spread.
+    const offsets = count <= 1 ? [0] : Array.from({ length: count }, (_, i) => -spread + (2 * spread * i) / (count - 1));
     const mult = this.buffMult() * this.identityClass().damage * this.weaponDamageMult(w);
     for (const ang of offsets) {
       const dir = fwd.clone();
@@ -2867,16 +3856,18 @@ export class Game {
     if (!this.matchActive || this.ended || !this.me || !this.me.alive) return;
     if (this.me.secondaryCd > 0) return;
     const slot = clamp(this.me.secondary | 0, 0, SECONDARY_WEAPONS.length - 1);
-    const w = secondaryWeaponAt(slot);
-    const spec = WEAPONS[w];
-    if (!spec) return;
+        const w = secondaryWeaponAt(slot);
+    const baseSpec = WEAPONS[w];
+    if (!baseSpec) return;
+    const spec = evolvedWeapon(baseSpec, baseSpec.id, this.weaponLevel(w));
     if ((this.me.ammo[slot] || 0) <= 0) {
       const now = performance.now();
-      if (now > (this.nextDenyAt || 0)) { this.nextDenyAt = now + 900; this.addToast(t('game.toast.weaponEmpty', { name: spec.name.toUpperCase() }), 'warn'); this.audio.denied(); }
+      if (now > (this.nextDenyAt || 0)) { this.nextDenyAt = now + 900; this.addToast(t('game.toast.weaponEmpty', { name: baseSpec.name.toUpperCase() }), 'warn'); this.audio.denied(); }
       return;
     }
     this.me.ammo[slot] = Math.max(0, (this.me.ammo[slot] || 0) - 1);
     this.me.secondaryCd = 1 / Math.max(0.1, spec.rate * this.weaponCooldownMult(w));
+
     const { fwd, right, up } = this.shipBasis();
     const mult = this.buffMult() * this.identityClass().damage * this.weaponDamageMult(w);
     if (spec.mine) {
@@ -2892,18 +3883,15 @@ export class Game {
       return;
     }
     const origin = this.me.p.clone().addScaledVector(fwd, 2.5).addScaledVector(up, -0.35);
-    if (spec.volley > 1) {
-      const targetKey = this.findSeekerTargetKey();
-      const offsets = [-spec.spread, 0, spec.spread];
-      for (const ang of offsets) {
-        const dir = fwd.clone();
-        if (ang) dir.applyAxisAngle(up, ang).normalize();
-        const org = origin.clone().addScaledVector(right, ang * 16);
-        this.addLocalProjectile(w, org, dir, targetKey, mult);
-      }
-    } else {
-      const targetKey = spec.homing ? this.findSeekerTargetKey() : null;
-      this.addLocalProjectile(w, origin, fwd.clone().normalize(), targetKey, mult);
+    const count = Math.max(1, Math.floor(Math.max(Number(spec.shots) || 1, Number(spec.volley) || 1)));
+    const spread = Number(spec.spread) || 0;
+    const offsets = count <= 1 ? [0] : Array.from({ length: count }, (_, i) => -spread + (2 * spread * i) / (count - 1));
+    const targetKey = spec.homing ? this.findSeekerTargetKey() : null;
+    for (const ang of offsets) {
+      const dir = fwd.clone();
+      if (ang) dir.applyAxisAngle(up, ang).normalize();
+      const org = count > 1 ? origin.clone().addScaledVector(right, ang * 16) : origin;
+      this.addLocalProjectile(w, org, dir, targetKey, mult);
     }
     this.spawnSparkBurst(origin, spec.color, 6, 3.5);
     this.audio.missile();
@@ -3004,8 +3992,9 @@ export class Game {
   // Projectiles, impacts and robot visuals
   // -------------------------------------------------------------------------
   addLocalProjectile(w, origin, dir, targetKey, dmgMult = 1) {
-    const spec = WEAPONS[w] || WEAPONS[0];
-    const visual = this.effects.createPlayerShotVisual(w);
+    const baseSpec = WEAPONS[w] || WEAPONS[0];
+    const spec = evolvedWeapon(baseSpec, baseSpec.id, this.weaponLevel(w));
+    const visual = this.effects.createPlayerShotVisual(w, spec.evolved ? spec.color : undefined);
     this.effects.shotRoot.add(visual);
     visual.position.copy(origin);
     if (isSecondaryWeapon(w) || w === 5) visual.quaternion.setFromUnitVectors(_fwdZ, dir);
@@ -3015,6 +4004,7 @@ export class Game {
       w, pos: origin.clone(), dir: nd, visual, local: true, homing: !!spec.homing, mine: !!spec.mine,
       targetKey: targetKey || null, life: spec.life, radius: spec.radius, splash: spec.splash || 0,
       dmg: spec.dmg * dmgMult, pierce: Math.max(0, spec.pierce | 0), hitIds: new Set(), age: 0,
+      speed: spec.speed, color: spec.color,
     });
     const entry = [r2(origin.x), r2(origin.y), r2(origin.z), r3(nd.x), r3(nd.y), r3(nd.z), w];
     if (targetKey) entry.push(String(targetKey).slice(0, 28));
@@ -3097,10 +4087,11 @@ export class Game {
   detonateMine(s, now) {
     const pos = s.pos;
     const spec = WEAPONS[s.w] || WEAPONS[0];
+    const mineColor = s.color ?? spec.color;
     const pArr = [pos.x, pos.y, pos.z];
     const r = s.splash || 8.5;
-    this.effects.explosion(pArr, 1.0, spec.color, this.camera);
-    this.effects.spawnBurst(pArr, spec.color, 14, 12, 0.4);
+    this.effects.explosion(pArr, 1.0, mineColor, this.camera);
+    this.effects.spawnBurst(pArr, mineColor, 14, 12, 0.4);
     const d = this.me ? this.me.p.distanceTo(pos) : 25;
     if (d < 70) this.audio.explosion(0.9, d * 1.8, pArr);
     let first = true;
@@ -3126,7 +4117,7 @@ export class Game {
         const dmg = Math.max(1, Math.round(first ? s.dmg : s.dmg * 0.6));
         first = false;
         if (this.offline && pl.bot) this.damageOfflineBot(pl, dmg, this.pid, now);
-        else this.outEvents.push(['p_hit', pl.pid, dmg, this.pid, s.w]);
+        else { this.outEvents.push(['p_hit', pl.pid, dmg, this.pid, s.w]); grantUltCharge(this, ultChargeForDamage(dmg)); }
         this.addWeaponXp(s.w, dmg);
       }
     }
@@ -3142,7 +4133,7 @@ export class Game {
       s.age = (s.age || 0) + dt;
       if (s.mine) {
         // Drifting proximity mine: slows to a stop, then waits for a hostile target.
-        const speed = spec.speed * Math.exp(-3.2 * s.age);
+        const speed = (s.speed || spec.speed) * Math.exp(-3.2 * s.age);
         s.pos.addScaledVector(s.dir, speed * dt);
         if (!insideBoxes(this.shotBoxes, s.pos.x, s.pos.y, s.pos.z)) {
           s.pos.addScaledVector(s.dir, -speed * dt);
@@ -3179,7 +4170,7 @@ export class Game {
           if (len > 0.05) { _v1.multiplyScalar(1 / len); s.dir.lerp(_v1, Math.min(1, 3.5 * dt)).normalize(); }
         }
       }
-      const speed = spec.speed;
+      const speed = s.speed || spec.speed;
       const total = speed * dt;
       const steps = Math.max(1, Math.min(7, Math.ceil(total / 0.9)));
       const stepLen = total / steps;
@@ -3209,6 +4200,7 @@ export class Game {
       this.impactLocalShot(s, pos, 'wall', null, now);
       return true;
     }
+    // The raid reactor stays sealed (the Leviathan is the target), so shots pass through it.
     if (this.matchMode === 'coop' && this.hostSim && this.hostSim.reactorHp > 0) {
       const rp = this.world.reactorPos;
       const dx = pos.x - rp[0], dy = pos.y - rp[1], dz = pos.z - rp[2];
@@ -3219,7 +4211,20 @@ export class Game {
       }
     }
     const pA = [prev.x, prev.y, prev.z], pB = [pos.x, pos.y, pos.z];
-    if (this.matchMode === 'coop' && this.hostSim) {
+    // Destructible props: fuel tanks and supply crates take direct hits.
+    if (this.propState && this.propState.size && !s.mine) {
+      for (const [id, st] of this.propState) {
+        if (!st.alive) continue;
+        const def = PROPS[st.type];
+        if (!def) continue;
+        const rr = (Number(def.radius) || 2) + s.radius;
+        if (segmentDistanceSq(pA, pB, st.pos) <= rr * rr) {
+          this.impactLocalShot(s, pos, 'prop', id, now);
+          return true;
+        }
+      }
+    }
+    if ((this.matchMode === 'coop' || this.matchMode === 'raid') && this.hostSim) {
       for (const r of this.hostSim.relays) {
         if (!r.alive) continue;
         const rr = 2.5 + s.radius;
@@ -3293,6 +4298,7 @@ export class Game {
       const rid = targetId | 0;
       this.hitMarkerUntil = now + 140;
       this.addWeaponXp(s.w, s.dmg);
+      grantUltCharge(this, ultChargeForDamage(s.dmg));
       if (this.isHost && this.hostSim) {
         this.applyHostEvents(this.hostSim.applyRelayHit(rid, s.dmg, this.pid));
       } else {
@@ -3304,6 +4310,24 @@ export class Game {
         this.effects.explosion(pArr, boomSize, spec.color, this.camera);
         const d = this.me ? this.me.p.distanceTo(pos) : 25;
         this.audio.explosion(boomLevel, d * 1.8, pArr);
+      }
+      return;
+    }
+    if (kind === 'prop') {
+      const id = String(targetId || '');
+      const st = this.propState?.get(id);
+      const def = st ? PROPS[st.type] : null;
+      if (!st || !st.alive || !def) return;
+      const dmg = Math.max(1, Math.round(s.dmg));
+      this.hitMarkerUntil = now + 140;
+      this.audio.hit();
+      this.effects.spawnBurst(pArr, def.color, 6, 8, 0.3);
+      if ((this.isHost || this.offline) && this.hostSim && typeof this.hostSim.applyPropHit === 'function') {
+        // applyPropHit returns the drained host events: apply them locally and relay them to guests.
+        const propEvents = this.hostSim.applyPropHit(id, dmg, this.pid, now);
+        if (Array.isArray(propEvents) && propEvents.length) this.applyHostEvents(propEvents);
+      } else {
+        this.outEvents.push(['prop_hit_req', id, dmg, this.pid]);
       }
       return;
     }
@@ -3340,7 +4364,7 @@ export class Game {
       if (!target) return;
       const dmg = Math.max(1, Math.round(s.dmg));
       if (this.offline && target.bot) this.damageOfflineBot(target, dmg, this.pid, now);
-      else this.outEvents.push(['p_hit', target.pid, dmg, this.pid, s.w]);
+      else { this.outEvents.push(['p_hit', target.pid, dmg, this.pid, s.w]); grantUltCharge(this, ultChargeForDamage(dmg)); }
       this.addWeaponXp(s.w, dmg);
       this.hitMarkerUntil = now + 140;
       this.audio.hit();
@@ -3354,7 +4378,7 @@ export class Game {
           if (dd <= s.splash + 2.2) {
             const sd = Math.max(1, Math.round(s.dmg * 0.55));
             if (this.offline && other.bot) this.damageOfflineBot(other, sd, this.pid, now);
-            else this.outEvents.push(['p_hit', other.pid, sd, this.pid, s.w]);
+            else { this.outEvents.push(['p_hit', other.pid, sd, this.pid, s.w]); grantUltCharge(this, ultChargeForDamage(sd)); }
             this.addWeaponXp(s.w, sd);
           }
         }
@@ -3372,6 +4396,7 @@ export class Game {
     if (this.hostSim?.bots[botId]?.ally) return;
     const amount = Math.max(0.1, Math.round(dmg * 10) / 10);
     if (w !== null && w !== undefined) this.addWeaponXp(w, amount);
+    grantUltCharge(this, ultChargeForDamage(amount));
     if (this.isHost && this.hostSim) {
       const events = this.hostSim.applyHit(botId, amount, this.pid, performance.now());
       this.applyHostEvents(events);
@@ -3385,9 +4410,11 @@ export class Game {
 
   hitReactorDamage(dmg, w = null) {
     if (!this.matchActive || this.ended) return;
-    if (this.matchMode !== 'coop' || !this.hostSim || this.hostSim.reactorHp <= 0) return;
+    // Core Heist: the reactor cannot be destroyed; the crew must deliver the core instead.
+    if (this.matchMode !== 'coop' || isHeistObjective(this.world?.objective) || !this.hostSim || this.hostSim.reactorHp <= 0) return;
     const amount = Math.max(0.1, Math.round(dmg * 10) / 10);
     if (w !== null && w !== undefined) this.addWeaponXp(w, amount);
+    grantUltCharge(this, ultChargeForDamage(amount));
     if (this.isHost) {
       const events = this.hostSim.applyReactorHit(amount, performance.now());
       this.applyHostEvents(events);
@@ -3437,6 +4464,7 @@ export class Game {
       { color: 0xff5fb2, rad: 0.32, css: '#ff5fb2' }, { color: 0x9dff6a, rad: 0.42, css: '#9dff6a' },
     ];
     let played = 0;
+    if (list.length) this.lastHitByEnemyAt = performance.now();
     for (const e of list) {
       if (!Array.isArray(e) || e.length < 9) continue;
       const ox = +e[0], oy = +e[1], oz = +e[2], dx = +e[3], dy = +e[4], dz = +e[5];
@@ -3491,7 +4519,18 @@ export class Game {
     if (!this.me || !this.me.alive || this.ended) return;
     if (now < this.me.invulnUntil) return;
     if (this.matchMode === 'team' && attackerPid && attackerPid !== this.pid && this.teamOf(attackerPid) === this.teamOf(this.pid)) return;
-    const dmg = Math.round((clamp(Number(amount) || 0, 0, 200) / Math.max(0.5, this.identityClass().shield || 1)) * 10) / 10;
+    this.lastHitByEnemyAt = now;
+    let raw = clamp(Number(amount) || 0, 0, 200);
+    // Aegis Dome absorbs incoming damage before the shield.
+    if (this.me.domeUntil && now < this.me.domeUntil && (this.me.domeAbsorb || 0) > 0 && raw > 0) {
+      const absorbed = Math.min(this.me.domeAbsorb, raw);
+      this.me.domeAbsorb = Math.max(0, this.me.domeAbsorb - absorbed);
+      if (this.me.domeAbsorb <= 0) this.me.domeUntil = 0;
+      raw -= absorbed;
+      this.effects.spawnShockwave?.([this.me.p.x, this.me.p.y, this.me.p.z], 0x7fe6ff, 3.2, 0.35);
+      if (raw <= 0.01) { this.addToast('AEGIS DOME ABSORBED THE HIT', 'good'); return; }
+    }
+    const dmg = Math.round((raw / Math.max(0.5, this.identityClass().shield || 1)) * 10) / 10;
     if (dmg <= 0) return;
 
     this.me.shield = Math.max(0, this.me.shield - dmg);
@@ -3595,7 +4634,7 @@ export class Game {
       h.group.quaternion.copy(h.quat);
       const frac = clamp(b.hp / Math.max(1, b.maxHp), 0, 1);
       if (Math.abs(frac - h.lastFrac) > 0.002) { h.lastFrac = frac; h.bar.set(frac); }
-      const baseScale = h.boss ? 1.85 : h.ally ? 0.82 : 1;
+      const baseScale = h.baseScale || (h.boss ? 1.85 : h.ally ? 0.82 : 1);
       if (h.flash > 0) {
         h.flash = Math.max(0, h.flash - dt * 5);
         h.group.scale.setScalar(baseScale * (1 + h.flash * 0.09));
@@ -3677,6 +4716,16 @@ export class Game {
     const tag = (t?.tagName || '').toLowerCase();
     if (tag === 'input' || tag === 'textarea' || t?.isContentEditable) return;
     if (this.screenMode !== 'match') return;
+    if (this.spectating) {
+      if (e.code === 'ArrowLeft' || e.code === 'ArrowRight' || e.code === 'Tab' || e.code === 'KeyQ' || e.code === 'KeyE') {
+        e.preventDefault();
+        if (!e.repeat) {
+          const back = e.code === 'ArrowLeft' || e.code === 'KeyQ' || (e.code === 'Tab' && e.shiftKey);
+          this.cycleSpectateTarget(back ? -1 : 1);
+        }
+      }
+      return;
+    }
     const action = this.actionForCode(e.code);
     if (e.code === 'Enter' || action === 'chat') {
       if (!this.ended && !this.chatOpen) { e.preventDefault(); this.opts.onRequestChat?.(); }
@@ -3692,6 +4741,11 @@ export class Game {
       return;
     }
     this.keys.add(e.code);
+    if (action === 'ultimate' || (action === null && e.code === 'KeyB' && !this.settings?.keybinds?.ultimate)) {
+      e.preventDefault();
+      if (!e.repeat) this.activateUltimate();
+      return;
+    }
     if (action === 'flare') { e.preventDefault(); this.fireFlare(); return; }
     if (action === 'nextWeapon') { this.cycleSecondary(); return; }
     if (action === 'mapHold') { e.preventDefault(); this.mapHeld = true; return; }
@@ -3871,7 +4925,11 @@ export class Game {
 
     const haste = now < this.buffs.hasteUntil;
     const tune = lowGravityTuning(this.world?.modifier || 'none');
-    const speedK = (haste ? 1.32 : 1) * cls.speed * this.flightSpeedMult();
+    const evtId = this.activeMineEvent();
+    const evTune = eventFlightTuning(evtId);
+    const carrying = this.matchMode === 'coop' && isHeistObjective(this.world?.objective) && this.coreState === 'carried' && this.coreCarrier === this.pid;
+    const carryK = carrying ? HEIST.carrySpeedMult : 1;
+    const speedK = (haste ? 1.32 : 1) * cls.speed * this.flightSpeedMult() * evTune.speedMult * carryK;
     const boosting = boostHeld && (f !== 0 || s !== 0 || u !== 0) && me.boost > 0.5;
     me.flags = boosting ? 1 : 0;
     if (boosting) me.boost = Math.max(0, me.boost - 30 * dt);
@@ -3891,9 +4949,10 @@ export class Game {
         me.q.normalize();
       }
     }
+    if (evTune.upAccel) me.v.y += evTune.upAccel * dt;
     const drifting = !f && !s && !u;
-    me.v.multiplyScalar(Math.exp(-(assist && drifting ? 2.35 : 1.38) * tune.dampingMult * dt));
-    const cap = (boosting ? 56 : 40) * (haste ? 1.2 : 1) * cls.speed * this.flightSpeedMult() * tune.speedMult;
+    me.v.multiplyScalar(Math.exp(-(assist && drifting ? 2.35 : 1.38) * tune.dampingMult * evTune.dampingMult * dt));
+    const cap = (boosting ? 56 : 40) * (haste ? 1.2 : 1) * cls.speed * this.flightSpeedMult() * tune.speedMult * evTune.speedMult * carryK;
     const sp = me.v.length();
     if (sp > cap) me.v.multiplyScalar(cap / sp);
 
@@ -3945,11 +5004,13 @@ export class Game {
     if (!me) return;
     const baseFov = clamp(Number(this.settings.fov) || 78, 60, 110);
     let targetFov = baseFov;
+    const finNow = !!this.finisherUntil && performance.now() < this.finisherUntil;
+    const meltNow = this.matchActive && !this.ended && !!this.escapeActive;
     if (me.alive) {
       this.camera.position.copy(me.p);
       const right = _v1.set(1, 0, 0).applyQuaternion(me.q);
       const up = _v2.set(0, 1, 0).applyQuaternion(me.q);
-      const sh = this.settings.screenShake === false ? 0 : this.shake;
+      const sh = this.settings.screenShake === false ? 0 : this.shake + (meltNow ? 0.1 + 0.04 * Math.sin(this.time * 7) : 0);
       if (sh > 0.004) {
         this.camera.position.addScaledVector(right, Math.sin(this.time * 73) * sh * 0.14);
         this.camera.position.addScaledVector(up, Math.cos(this.time * 61) * sh * 0.14);
@@ -3960,7 +5021,7 @@ export class Game {
         this.camera.rotateY(Math.cos(this.time * 37) * sh * 0.009);
       }
       const boosting = !!(me.flags & 1);
-      targetFov = baseFov + (boosting ? 7 : 0) + clamp(me.v.length() / 56, 0, 1) * 2.5;
+      targetFov = baseFov + (boosting ? 7 : 0) + clamp(me.v.length() / 56, 0, 1) * 2.5 + (finNow ? FINISHER.fovKick : 0);
     } else {
       this.camera.position.copy(this.deathPos);
       this.camera.quaternion.copy(this.deathQuat);
@@ -3973,6 +5034,7 @@ export class Game {
 
   updateMatch(dt, rafNow, now) {
     if (this.screenMode !== 'match') return;
+    if (this.spectating) { this.updateSpectate(dt, now); return; }
     if (this.pendingJoin) {
       this.updateRemotePlayers(dt, now);
       this.updateBotsVisual(dt);
@@ -3989,7 +5051,13 @@ export class Game {
       return;
     }
     if (!this.hostSim || !this.me) return;
+    // Finisher cam: slow the simulation for a short beat, then clear the overlay.
+    if (this.finisherUntil) {
+      if (now < this.finisherUntil) dt *= FINISHER.slowScale;
+      else this.clearFinisher();
+    }
     const me = this.me;
+    if (me.domeUntil && now >= me.domeUntil) { me.domeUntil = 0; me.domeAbsorb = 0; }
     if (this.matchActive && !this.ended && !this.replayRecorder) this.createReplayRecorder();
     if (this.matchActive && !this.ended && !this.clipMatchStarted) { this.clipMatchStarted = true; this.startClipRecorder(); }
     this.elapsed += dt;
@@ -4015,6 +5083,9 @@ export class Game {
     if (this.isHost && this.matchActive && !this.ended) {
       const events = this.hostSim.update(dt, this.buildPlayerViews(), now);
       if (events.length) this.applyHostEvents(events);
+      // Host/offline heist: mirror the host-sim core so the visual and HUD track it without a guest batch.
+      const hc = this.hostSim.core;
+      if (hc) this.applyCoreSnapshot([hc.state, hc.pos?.[0] ?? 0, hc.pos?.[1] ?? 0, hc.pos?.[2] ?? 0, hc.carrier || '']);
       if (this.hostSim.timedOut) { this.hostSim.timedOut = false; this.hostEndMatch('failed', 'MELTDOWN'); }
       else if (this.isPvp() && this.hostSim.roundExpired) {
         this.hostSim.roundExpired = false;
@@ -4029,9 +5100,20 @@ export class Game {
     }
 
     this.reactorHp = this.isPve() ? this.hostSim.reactorHp : this.reactorMax;
-    this.escapeActive = this.matchMode === 'coop' && this.hostSim.escapeActive;
+    this.escapeActive = (this.matchMode === 'coop' || this.matchMode === 'raid') && this.hostSim.escapeActive;
     this.escapeRemaining = this.hostSim.escapeRemaining;
     if (this.escapeActive && !this.reactorDownHandled) this.handleReactorDown();
+    if (this.escapeActive && !this.ended) {
+      for (const mark of [30, 15, 5]) {
+        if (this.escapeRemaining > 0 && this.escapeRemaining <= mark && !this.calloutMarks[mark]) {
+          this.calloutMarks[mark] = true;
+          this.addToast(`MELTDOWN IN ${mark} SECONDS`, 'danger');
+          this.addFeed(`MELTDOWN — ${mark} SECONDS LEFT`, 'danger');
+          try { this.audio.eventAlert?.('lava'); } catch { /* audio is optional */ }
+          this.shake = Math.min(2.2, this.shake + (mark <= 5 ? 0.4 : 0.2));
+        }
+      }
+    }
 
     this.updateBotsVisual(dt);
     this.updateHazards(dt, now);
@@ -4064,7 +5146,7 @@ export class Game {
     }
 
     // Full-squad extraction: every living pilot must reach the exit.
-    if (this.matchActive && !this.ended && this.matchMode === 'coop' && me.alive && this.hostSim.reactorHp <= 0 && this.hostSim.escapeActive) {
+    if (this.matchActive && !this.ended && (this.matchMode === 'coop' || this.matchMode === 'raid') && me.alive && this.hostSim.reactorHp <= 0 && this.hostSim.escapeActive) {
       const ep = this.world.exitPos; const er = this.world.exitRadius || EXIT_RADIUS;
       const dx = me.p.x - ep[0], dy = me.p.y - ep[1], dz = me.p.z - ep[2];
       if (dx * dx + dy * dy + dz * dz < er * er && this.exitCooldown <= 0 && !this.extracted) {
@@ -4105,6 +5187,19 @@ export class Game {
           this.lastIntelReqAt = now;
           this.outEvents.push(['intel_req', this.pid]);
         }
+      }
+    }
+
+    // Adaptive soundtrack + meltdown/lava embers (throttled).
+    this.musicAcc += dt;
+    if (this.musicAcc >= 0.5) { this.musicAcc = 0; this.updateMusicIntensity(now); }
+    this.emAcc += dt;
+    if (this.emAcc >= 0.6 && this.world) {
+      this.emAcc = 0;
+      if (this.matchActive && !this.ended && this.escapeActive) {
+        this.effects.spawnEmbers?.(this.world.reactorPos, 0xff7a3d, 12, 2.6);
+      } else if (this.activeMineEvent() === 'lava' && me.alive) {
+        this.effects.spawnEmbers?.([me.p.x, me.p.y, me.p.z], 0xff7a3d, 6, 1.6);
       }
     }
 
@@ -4176,13 +5271,14 @@ export class Game {
     this.worldSeed = (Number.isFinite(+opts.seed) && +opts.seed > 0 ? Math.floor(+opts.seed) : (Math.floor(Math.random() * 0xffffffff) || 7)) >>> 0;
     this.screenMode = 'match';
     this.offline = true;
-    const pve = mode === 'coop' || mode === 'survival';
+    const pve = mode === 'coop' || mode === 'survival' || mode === 'raid';
+    const raidMode = mode === 'raid';
     const pilotBots = pve ? 0 : clamp(Math.floor(Number(opts.bots ?? 3) || 0), 0, 6);
     const wingmen = pve ? clamp(Math.floor(Number(opts.wingmen) || 0), 0, MAX_WINGMEN) : 0;
     const modifier = normalizeModifier(opts.modifier, mode);
     const rules = {
-      relays: mode === 'coop' && opts.relays !== false,
-      objective: mode === 'coop' && OBJECTIVE_IDS.includes(opts.objective) ? opts.objective : 'core',
+      relays: raidMode ? true : (mode === 'coop' && opts.relays !== false),
+      objective: mode === 'coop' && (opts.objective === 'heist' || OBJECTIVE_IDS.includes(opts.objective)) ? opts.objective : 'core',
       boss: mode === 'coop' && opts.boss !== false,
       hazards: opts.hazards !== false,
       killLimit: pve ? 0 : Math.floor(Number(opts.killLimit) || KILL_LIMIT),
@@ -4232,10 +5328,11 @@ export class Game {
     this.audio.startEngine(); this.audio.init(); this.audio.setAlarm(false);
     if (pilotBots) this.spawnOfflineBots(pilotBots, mode, this.team);
     this.setupGhost(opts.ghost);
-    const modeLabel = mode === 'coop' ? 'MINE RUN' : mode === 'survival' ? 'SURVIVAL' : mode === 'team' ? 'TEAM ANARCHY' : 'ANARCHY';
+    const modeLabel = mode === 'coop' ? 'MINE RUN' : mode === 'raid' ? 'LEVIATHAN RAID' : mode === 'survival' ? 'SURVIVAL' : mode === 'team' ? 'TEAM ANARCHY' : 'ANARCHY';
     const sub = mode === 'coop' ? `${String(world.mapName || '').toUpperCase()} // OFFLINE SOLO`
-      : mode === 'survival' ? `${String(world.mapName || '').toUpperCase()} // DEFEND THE REACTOR FOR ${SURVIVAL.waves} WAVES`
-        : `OFFLINE VS ${pilotBots} PILOT BOT${pilotBots === 1 ? '' : 'S'}`;
+      : mode === 'raid' ? `${String(world.mapName || '').toUpperCase()} // LEVIATHAN RAID // OFFLINE SOLO`
+        : mode === 'survival' ? `${String(world.mapName || '').toUpperCase()} // DEFEND THE REACTOR FOR ${SURVIVAL.waves} WAVES`
+          : `OFFLINE VS ${pilotBots} PILOT BOT${pilotBots === 1 ? '' : 'S'}`;
     const bannerTitle = opts.bannerTitle ? String(opts.bannerTitle) : expedition ? (expedition.title ? String(expedition.title) : 'EXPEDITION') : `SOLO // ${modeLabel}`;
     const expSub = `${String(world.mapName || '').toUpperCase()} // ${expTag}`;
     const bannerSub = opts.bannerSub ? String(opts.bannerSub) : expedition ? expSub : sub;
@@ -4251,6 +5348,8 @@ export class Game {
     if (mode === 'coop' && world.objective === 'blackbox') this.addFeed('RECOVER THE BLACK BOX BEFORE ATTACKING THE REACTOR', 'info');
     if (mode === 'coop' && world.objective === 'drill') this.addFeed('GUARD THE MINING DRILL UNTIL IT CORES THE REACTOR', 'info');
     if (mode === 'coop' && world.bossEnabled) this.addFeed('CORE WARDEN PRIME GUARDS THE REACTOR — THREE PHASES', 'danger');
+    if (mode === 'coop' && world.objective === 'heist') this.addFeed('CORE HEIST — BREAK THE RELAYS, CARRY THE CORE TO THE LANDING BAY', 'warn');
+    if (raidMode) this.addFeed('LEVIATHAN RAID — BREAK THE RELAYS, KILL THE LEVIATHAN, ESCAPE THE MELTDOWN', 'danger');
     this.netAcc = 0; this.helloCooldown = 999;
   }
 
@@ -4444,9 +5543,11 @@ export class Game {
   damageOfflineBot(target, dmg, attackerPid, now) {
     if (!target || !target.bot || !target.alive || this.ended) return;
     const amount = Math.max(1, Number(dmg) || 0);
+    if (attackerPid === this.pid) grantUltCharge(this, ultChargeForDamage(amount));
     target.shield = Math.max(0, target.shield - amount);
     target.lastRecv = now; target.metaAt = now;
     if (target.shield > 0) return;
+    if (attackerPid === this.pid) grantUltCharge(this, ultChargeForKill());
     target.alive = 0; target.flags = 0; target.vel.set(0, 0, 0);
     if (target.botAi) { target.botAi.respawnAt = now + 3400; target.botAi.path = []; target.botAi.pathIdx = 0; }
     const pos = [target.pos.x, target.pos.y, target.pos.z];
@@ -4480,13 +5581,15 @@ export class Game {
     const me = this.me;
     if (!me || !me.alive || !this.matchActive || this.ended || !this.world?.hazards?.length) { this.hazardTick = 0; return; }
     this.hazardTick -= dt;
+    const hzTune = eventHazardTuning(this.activeMineEvent());
     for (const h of this.world.hazards) {
       const dx = me.p.x - h.pos[0], dy = me.p.y - h.pos[1], dz = me.p.z - h.pos[2];
-      if (dx * dx + dy * dy + dz * dz > h.radius * h.radius) continue;
+      const hzRadius = (Number(h.radius) || 0) * hzTune.radiusMult;
+      if (dx * dx + dy * dy + dz * dz > hzRadius * hzRadius) continue;
       if (h.slow) me.v.multiplyScalar(Math.max(0.2, 1 - h.slow * dt));
       if (this.hazardTick <= 0) {
         this.hazardTick = 0.5;
-        this.applyLocalDamage(h.dps * 0.5 * (this.world?.hazardDamageMult || 1), null, null, now, h.pos);
+        this.applyLocalDamage(h.dps * 0.5 * (this.world?.hazardDamageMult || 1) * hzTune.dmgMult, null, null, now, h.pos);
         if (now > this.nextHazardToastAt) {
           this.nextHazardToastAt = now + 3600;
           this.addToast(t('game.toast.hazardDamage', { hazard: String(h.name || 'HAZARD').toUpperCase() }), 'warn');
@@ -4735,13 +5838,53 @@ export class Game {
         : this.hostSim.waveActive
           ? `Clear wave ${wave} of ${waves} — keep robots away from the reactor core`
           : `Wave ${Math.min(waves, survived + 1)} incoming — form up around the reactor`;
+    } else if (this.matchMode === 'raid') {
+      const relaysAlive = this.hostSim.relays.filter((r) => r.alive).length;
+      const boss = this.raidBossState();
+      if (this.escapeActive || this.reactorHp <= 0) {
+        const escaped = this.hostSim.escaped?.size || 0;
+        const total = Math.max(1, this.participantCount());
+        targetPos = ep; targetLabel = 'EXIT'; objColor = '#9dff7a';
+        objTitle = 'EMERGENCY — FULL EXTRACTION';
+        objText = this.escapeActive ? `Leviathan down — every living pilot must reach the exit (${Math.min(escaped, total)}/${total} extracted)` : 'Reach the exit pad';
+        if (this.escapeActive) { timerLabel = 'MELTDOWN'; timerSecs = Math.max(0, Math.ceil(this.escapeRemaining)); timerUrgent = timerSecs <= 20; }
+      } else if (relaysAlive > 0) {
+        targetPos = rp; targetLabel = `RELAYS · ${relaysAlive}`; objColor = '#58e9ff';
+        objTitle = 'LEVIATHAN RAID — BREACH';
+        objText = `Destroy ${relaysAlive} shield relay${relaysAlive > 1 ? 's' : ''} to wake the Leviathan`;
+      } else {
+        targetPos = boss ? boss.pos : rp; targetLabel = 'LEVIATHAN'; objColor = '#ff4d2e';
+        objTitle = 'LEVIATHAN';
+        objText = boss && boss.alive
+          ? `Bring it down — hull ${Math.ceil(boss.frac * 100)}%`
+          : 'The Leviathan is down — hold for the meltdown';
+      }
     } else if (this.matchMode === 'coop') {
       const relaysAlive = this.hostSim.relays.filter((r) => r.alive).length;
       const objective = this.world.objective || 'core';
       const sealedBox = objective === 'blackbox' && !this.hostSim.blackboxCollected && this.world.blackbox;
       const sealedDrill = objective === 'drill' && !this.hostSim.drillDone && this.world.drill;
       if (this.reactorHp > 0) {
-        if (sealedBox) {
+        if (objective === 'heist') {
+          if (this.coreState === 'carried') {
+            targetPos = ep; targetLabel = 'EXIT'; objColor = '#ffd166';
+            objTitle = 'CORE HEIST';
+            objText = this.coreCarrier === this.pid
+              ? 'You carry the core — protect it and reach the landing bay'
+              : `${this.nameOf(this.coreCarrier)} carries the core — escort them to the landing bay`;
+          } else if (this.coreState === 'loose' && this.corePos) {
+            targetPos = this.corePos; targetLabel = 'CORE'; objColor = '#ffd166';
+            objTitle = 'CORE HEIST';
+            objText = 'The core is loose — grab it and run it to the landing bay';
+          } else {
+            targetPos = relaysAlive ? rp : (this.corePos || rp);
+            targetLabel = relaysAlive ? `RELAYS · ${relaysAlive}` : 'CORE'; objColor = '#ffd166';
+            objTitle = 'CORE HEIST';
+            objText = relaysAlive
+              ? `Break ${relaysAlive} shield relay${relaysAlive > 1 ? 's' : ''} to unseal the reactor core`
+              : 'The core is unsealed — pull it loose and carry it to the landing bay';
+          }
+        } else if (sealedBox) {
           targetPos = this.world.blackbox.pos; targetLabel = 'BLACK BOX'; objColor = '#ffe066';
           objTitle = 'PRIMARY OBJECTIVE';
           objText = 'Recover the black box data core — the reactor stays sealed until it is aboard';
@@ -4806,12 +5949,23 @@ export class Game {
     const showReactor = this.isPve();
     if (dom.reactorPanel) dom.reactorPanel.classList.toggle('hidden', !showReactor);
     if (showReactor) {
-      const frac = clamp(this.reactorHp / Math.max(1, this.reactorMax), 0, 1);
-      if (dom.reactorFill) {
-        dom.reactorFill.style.width = `${(frac * 100).toFixed(1)}%`;
-        dom.reactorFill.classList.toggle('empty', frac <= 0);
+      const raidBoss = this.matchMode === 'raid' ? this.raidBossState() : null;
+      if (raidBoss) {
+        const live = !!raidBoss.alive && this.reactorHp > 0;
+        const frac = live ? raidBoss.frac : 0;
+        if (dom.reactorFill) {
+          dom.reactorFill.style.width = `${(frac * 100).toFixed(1)}%`;
+          dom.reactorFill.classList.toggle('empty', frac <= 0);
+        }
+        if (dom.reactorValue) dom.reactorValue.textContent = live ? `${Math.ceil(raidBoss.hp)} / ${raidBoss.maxHp}` : (this.reactorHp <= 0 ? 'OFFLINE' : 'DORMANT');
+      } else {
+        const frac = clamp(this.reactorHp / Math.max(1, this.reactorMax), 0, 1);
+        if (dom.reactorFill) {
+          dom.reactorFill.style.width = `${(frac * 100).toFixed(1)}%`;
+          dom.reactorFill.classList.toggle('empty', frac <= 0);
+        }
+        if (dom.reactorValue) dom.reactorValue.textContent = this.reactorHp > 0 ? `${Math.ceil(this.reactorHp)} / ${this.reactorMax}` : (this.matchMode === 'survival' ? 'DESTROYED' : 'OFFLINE');
       }
-      if (dom.reactorValue) dom.reactorValue.textContent = this.reactorHp > 0 ? `${Math.ceil(this.reactorHp)} / ${this.reactorMax}` : (this.matchMode === 'survival' ? 'DESTROYED' : 'OFFLINE');
     }
     if (dom.waveLine) {
       const isSurv = this.matchMode === 'survival' && !!this.hostSim;
@@ -4821,6 +5975,7 @@ export class Game {
         const wave = Math.max(1, Math.min(waves, Math.floor(this.hostSim.wave || 1)));
         const survived = Math.max(0, Math.floor(this.hostSim.survived || 0));
         if (this.hostSim.survivalWon) dom.waveValue.textContent = `COMPLETE — ${waves} / ${waves}`;
+        else if (this.hostSim.waveActive && wave >= SUDDEN_DEATH.wave) dom.waveValue.textContent = `WAVE ${wave} / ${waves} · ${SUDDEN_DEATH.label}`;
         else if (this.hostSim.waveActive) dom.waveValue.textContent = `WAVE ${wave} / ${waves}`;
         else if (survived > 0) dom.waveValue.textContent = `WAVE ${Math.min(waves, survived + 1)} / ${waves} · NEXT WAVE`;
         else dom.waveValue.textContent = `WAVE 1 / ${waves} · GET READY`;
@@ -4830,6 +5985,17 @@ export class Game {
       const hasIntel = !!this.world?.intel && this.isPve() && active;
       dom.intelLine.classList.toggle('hidden', !hasIntel);
       if (hasIntel && dom.intelStatus) dom.intelStatus.textContent = this.hostSim?.intelCollected ? 'RECOVERED' : `NOT FOUND · +${INTEL.score}`;
+    }
+    if (dom.coreLine) {
+      const heist = this.matchMode === 'coop' && isHeistObjective(this.world?.objective);
+      dom.coreLine.classList.toggle('hidden', !heist);
+      if (heist && dom.coreCarrier) {
+        let coreMsg = 'CORE SEALED — BREAK THE RELAYS';
+        if (this.coreState === 'delivered') coreMsg = 'CORE DELIVERED — ESCAPE!';
+        else if (this.coreState === 'carried') coreMsg = this.coreCarrier === this.pid ? 'YOU CARRY THE CORE — GET TO THE LANDING BAY' : `${this.nameOf(this.coreCarrier).toUpperCase()} CARRIES THE CORE`;
+        else if (this.coreState === 'loose') coreMsg = 'CORE LOOSE — GRAB IT AND RUN IT TO THE LANDING BAY';
+        dom.coreCarrier.textContent = coreMsg;
+      }
     }
     const showTimer = timerSecs >= 0;
     if (dom.escapeTimer) dom.escapeTimer.classList.toggle('hidden', !showTimer);
@@ -4870,14 +6036,28 @@ export class Game {
     if (dom.energyValue) dom.energyValue.textContent = String(Math.round(me.energy));
     if (dom.boostValue) dom.boostValue.textContent = String(Math.round(me.boost));
     if (dom.shieldFill) dom.shieldFill.classList.toggle('low', me.shield < shieldCap * 0.3);
+    if (dom.ultPanel || dom.ultFill || dom.ultName || dom.ultKey) {
+      const ult = ultimateOf(this);
+      const ultMax = ult.chargeMax || 100;
+      const charge = clamp(Number(me.ultCharge) || 0, 0, ultMax);
+      const ready = charge >= ultMax;
+      if (dom.ultFill) dom.ultFill.style.width = `${((charge / ultMax) * 100).toFixed(1)}%`;
+      if (dom.ultName) dom.ultName.textContent = ult.name.toUpperCase();
+      if (dom.ultKey) dom.ultKey.textContent = ultKeyOf(this);
+      if (dom.ultPanel) dom.ultPanel.classList.toggle('ready', ready && me.alive && active);
+    }
 
     if (this.world?.modifier === 'rail') me.weapon = RAIL_WEAPON;
     const pSpec = WEAPONS[me.weapon] || WEAPONS[0];
     const secSlot = clamp(me.secondary | 0, 0, SECONDARY_WEAPONS.length - 1);
     const sSpec = WEAPONS[secondaryWeaponAt(secSlot)] || WEAPONS[3];
-    if (dom.primaryName) dom.primaryName.textContent = pSpec.name;
-    if (dom.secondaryName) dom.secondaryName.textContent = sSpec.name;
     const pLvl = this.weaponLevel(me.weapon), sLvl = this.weaponLevel(sSpec.w);
+    const pEvo = isEvolvedWeapon(pLvl) ? evolutionFor(pSpec.id) : null;
+    const sEvo = isEvolvedWeapon(sLvl) ? evolutionFor(sSpec.id) : null;
+    if (dom.primaryName) dom.primaryName.textContent = weaponDisplayName(pSpec.name, pSpec.id, pLvl);
+    if (dom.secondaryName) dom.secondaryName.textContent = weaponDisplayName(sSpec.name, sSpec.id, sLvl);
+    if (dom.primaryEvo) { dom.primaryEvo.textContent = pEvo ? `EVOLVED · ${pEvo.name.toUpperCase()}` : ''; dom.primaryEvo.classList.toggle('hidden', !pEvo); }
+    if (dom.secondaryEvo) { dom.secondaryEvo.textContent = sEvo ? `EVOLVED · ${sEvo.name.toUpperCase()}` : ''; dom.secondaryEvo.classList.toggle('hidden', !sEvo); }
     if (dom.primaryLevel) { dom.primaryLevel.textContent = `LV ${pLvl}`; dom.primaryLevel.classList.toggle('up', pLvl > 1); }
     if (dom.secondaryLevel) { dom.secondaryLevel.textContent = `LV ${sLvl}`; dom.secondaryLevel.classList.toggle('up', sLvl > 1); }
     if (dom.ammoValue) dom.ammoValue.textContent = String(me.ammo[secSlot] ?? 0);
@@ -4913,7 +6093,7 @@ export class Game {
     if (!root) return;
     const entries = this.boardEntries(false).slice(0, 8);
     const limit = this.world?.killLimit || KILL_LIMIT;
-    if (this.dom.hudBoardTitle) this.dom.hudBoardTitle.textContent = this.matchMode === 'anarchy' ? `ANARCHY — ${limit} KILLS` : this.matchMode === 'team' ? `TEAM ANARCHY — ${limit} KILLS` : this.matchMode === 'survival' ? 'SURVIVAL — CREW SCORE' : 'CREW SCORE';
+    if (this.dom.hudBoardTitle) this.dom.hudBoardTitle.textContent = this.matchMode === 'anarchy' ? `ANARCHY — ${limit} KILLS` : this.matchMode === 'team' ? `TEAM ANARCHY — ${limit} KILLS` : this.matchMode === 'survival' ? 'SURVIVAL — CREW SCORE' : this.matchMode === 'raid' ? 'LEVIATHAN RAID — CREW SCORE' : 'CREW SCORE';
     root.replaceChildren();
     for (const e of entries) {
       const row = document.createElement('div');
@@ -4947,19 +6127,22 @@ export class Game {
       if (!h) continue;
       const b = this.hostSim.bots[h.id];
       if (!b || !b.alive) continue;
-      const bt = BOT_TYPES[h.kind] || { color: 0xff5a45 };
-      const big = h.kind === 'bomber' || h.kind === 'warden' || h.kind === 'bulwark';
+      const bt = BOT_TYPES[h.kind] || (h.kind === LEVIATHAN.kind ? { color: LEVIATHAN.eyeColor } : { color: 0xff5a45 });
+      const big = h.kind === 'bomber' || h.kind === 'warden' || h.kind === 'bulwark' || h.kind === LEVIATHAN.kind;
       if (b.ally) add([h.pos.x, h.pos.y, h.pos.z], '#42f5e6', 'ally');
       else add([h.pos.x, h.pos.y, h.pos.z], cssColor(bt.color), 'enemy', big);
     }
     if (this.matchMode === 'survival') {
       add(this.world.reactorPos, '#ff5a65', 'objective', true);
-    } else if (this.matchMode === 'coop') {
+    } else if (this.matchMode === 'coop' || this.matchMode === 'raid') {
       const rp = this.world.reactorPos, ep = this.world.exitPos;
-      if (this.hostSim.reactorHp > 0) {
+      if (this.hostSim.reactorHp > 0 && !this.hostSim.escapeActive) {
         add(rp, '#ff5a65', 'objective', true);
         for (const r of this.hostSim.relays) if (r.alive) add(r.pos, '#58e9ff', 'ally');
       } else if (this.hostSim.escapeActive) add(ep, '#9dff7a', 'objective', true);
+      if (this.matchMode === 'coop' && isHeistObjective(this.world.objective) && this.corePos && this.coreState !== 'delivered' && this.coreState !== 'sealed') {
+        add(this.corePos, '#ffd166', 'core', true);
+      }
     }
     if (this.isPve() && this.world.intel && !this.hostSim.intelCollected) add(this.world.intel.pos, '#ffd24a', 'bonus');
     for (const pl of this.players.values()) {
@@ -4986,7 +6169,7 @@ export class Game {
     const me = this.me;
     const fwd = _v1.set(0, 0, -1).applyQuaternion(me.q);
     const bots = this.world.bots.length ? this.hostSim.bots.map((b, i) => ({
-      alive: b.alive, pos: b.pos, cell: this.world.bots[i]?.cell || this.world.cells[0].id, big: b.kind === 'bomber' || b.kind === 'warden' || b.kind === 'bulwark', ally: !!this.world.bots[i]?.ally,
+      alive: b.alive, pos: b.pos, cell: this.world.bots[i]?.cell || this.world.cells[0].id, big: b.kind === 'bomber' || b.kind === 'warden' || b.kind === 'bulwark' || b.kind === LEVIATHAN.kind, ally: !!this.world.bots[i]?.ally,
     })) : [];
     const players = [];
     for (const pl of this.players.values()) {
@@ -5001,8 +6184,12 @@ export class Game {
     let target = null;
     if (this.matchMode === 'survival') {
       target = { cell: this.world.reactorCellId, pos: this.world.reactorPos };
-    } else if (this.matchMode === 'coop') {
-      target = this.hostSim.reactorHp > 0 ? { cell: this.world.reactorCellId, pos: this.world.reactorPos } : { cell: this.world.exitCellId, pos: this.world.exitPos };
+    } else if (this.matchMode === 'coop' || this.matchMode === 'raid') {
+      if (this.matchMode === 'coop' && isHeistObjective(this.world.objective) && this.coreState === 'loose' && this.corePos) {
+        target = { cell: cellAtPoint(this.corePos, this.cells).id, pos: this.corePos };
+      } else {
+        target = this.hostSim.reactorHp > 0 && !this.hostSim.escapeActive ? { cell: this.world.reactorCellId, pos: this.world.reactorPos } : { cell: this.world.exitCellId, pos: this.world.exitPos };
+      }
     }
     drawMap(canvas, {
       cells: this.cells, cellById: this.world.cellById, mapName: this.world.mapName, mode: this.matchMode,
@@ -5013,7 +6200,12 @@ export class Game {
       pings: this.pings.map((p) => ({ pos: p.pos, color: p.color, cell: cellAtPoint(p.pos, this.cells).id })),
       reactorAlive: this.hostSim.reactorHp > 0,
       intel: this.isPve() && this.world.intel && !this.hostSim.intelCollected ? { pos: this.world.intel.pos, cell: this.world.intel.cell } : null,
-      exitUnlocked: this.matchMode === 'coop' && this.hostSim.reactorHp <= 0 && this.hostSim.escapeActive, target,
+      exitUnlocked: (this.matchMode === 'coop' || this.matchMode === 'raid') && (this.hostSim.reactorHp <= 0 || this.hostSim.escapeActive) && this.hostSim.escapeActive,
+      target,
+      core: this.matchMode === 'coop' && isHeistObjective(this.world.objective) && this.corePos && this.coreState !== 'delivered' && this.coreState !== 'sealed'
+        ? { x: this.corePos[0], z: this.corePos[2], state: this.coreState } : null,
+      props: this.propState && this.propState.size
+        ? [...this.propState.values()].filter((st) => st.alive).map((st) => ({ x: st.pos[0], z: st.pos[2], type: st.type })) : null,
     });
   }
 }

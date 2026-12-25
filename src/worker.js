@@ -14,8 +14,9 @@ import {
   validateReplayShape, checkReplayAgainstResult, PARTY_CODE_RE, SHARE_CODE_RE,
   UNVERIFIED_RUN_XP_CAP, plausibilityCaps, expeditionXpMultiplier,
   mineNightRange, mineNightActive, mineNightXp, MINE_NIGHT_SKIN, MINE_NIGHT_XP_MULT,
-  normalizeGhostSamples, chaosConfig, utcWeekKey,
+  normalizeGhostSamples, chaosConfig, utcWeekKey, weeklyRange,
 } from './shared/features.js';
+import { COMMUNITY_RAID, communityRaidDamage, communityRaidPct } from './shared/epic.js';
 
 const CODE_ALPHABET = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
 const MEMBER_STALE_MS = 45 * 60 * 1000;
@@ -31,13 +32,13 @@ const QUEUE_SOLO_MS = 25000;
 const QUEUE_SOLO_WINGMEN = 3;
 const MAP_IDS = new Set(['abyss', 'arena', 'circuit', 'trench', 'spire']);
 
-// PvE modes (Mine Run and Survival) share wingman bots, crew scaling and complete/failed outcomes.
-function isPveMode(mode) { return mode === 'coop' || mode === 'survival'; }
+// PvE modes (Mine Run, Survival and Leviathan Raid) share wingman bots, crew scaling and complete/failed outcomes.
+function isPveMode(mode) { return mode === 'coop' || mode === 'survival' || mode === 'raid'; }
 
 function cleanMap(value, mode) {
   const v = String(value || '');
   if (MAP_IDS.has(v)) return v;
-  return mode === 'coop' ? 'abyss' : 'arena';
+  return mode === 'coop' || mode === 'raid' ? 'abyss' : 'arena';
 }
 function cleanKillLimit(value) {
   const n = Math.floor(Number(value));
@@ -156,8 +157,8 @@ function offlineImportXp(runs) {
     const kills = Math.max(0, Math.min(999, Math.floor(Number(raw.kills) || 0)));
     const duration = Math.max(0, Math.min(7200, Math.floor(Number(raw.duration) || 0)));
     if (pve) {
-      // Survival clears do not need an escape flag; Mine Run needs a complete run with an escape.
-      const escaped = mode === 'coop' && outcome === 'complete' && importFlag(raw.escaped);
+      // Survival clears do not need an escape flag; Mine Run and Raid need a complete run with an escape.
+      const escaped = (mode === 'coop' || mode === 'raid') && outcome === 'complete' && importFlag(raw.escaped);
       const won = mode === 'survival' ? outcome === 'complete' : escaped;
       let gain = runXp({ mode, difficulty, outcome, score, kills, escaped, won, duration });
       // Offline Expedition runs carry a cleared-mine count; mirror the client's bonus multiplier.
@@ -252,7 +253,7 @@ function clampAwardStats(room, player, outcome, winnerRaw, winnerTeam, confirm, 
   row.kills = Math.min(row.kills, caps.kills);
   row.score = Math.min(row.score, caps.score);
   let won = 0;
-  if (room.mode === 'coop') won = outcome === 'complete' && row.escaped ? 1 : 0;
+  if (room.mode === 'coop' || room.mode === 'raid') won = outcome === 'complete' && row.escaped ? 1 : 0;
   else if (room.mode === 'survival') won = outcome === 'complete' ? 1 : 0;
   else if (room.mode === 'team') won = winnerTeam >= 0 && row.team === winnerTeam ? 1 : 0;
   else won = row.pid && row.pid === winnerRaw ? 1 : 0;
@@ -270,6 +271,97 @@ async function cosmeticGrants(env, sub) {
 // True when a scheduled check should send the 30-minute Mine Night reminder.
 // The one-minute lower bound keeps a late cron run inside the window; the per-week
 // push_reminders row stops repeat sends.
+// ---------------------------------------------------------------------------
+// Weekly community raid: one shared World Eater HP pool for every pilot.
+// These helpers are best effort: a missing table or row must never break a route.
+// ---------------------------------------------------------------------------
+function communityRaidReward() {
+  return { badge: COMMUNITY_RAID.rewardBadge, name: 'World Eater', threshold: COMMUNITY_RAID.rewardThreshold };
+}
+async function communityRaidView(env, user, now) {
+  const week = weeklyRange(now).key;
+  const fallbackMax = COMMUNITY_RAID.maxHp;
+  // Pure read: the week row is only created when the first run deals damage.
+  let row = null;
+  try {
+    row = await env.DB.prepare('SELECT hp, max_hp FROM community_raid WHERE week_key = ?').bind(week).first();
+  } catch { row = null; }
+  // A missing row (first read of the week, or a fake DB in tests) behaves like a fresh week.
+  const maxHp = Math.max(1, Math.floor(Number(row?.max_hp) || fallbackMax));
+  const hp = row ? Math.max(0, Math.min(maxHp, Math.floor(Number(row.hp) || 0))) : fallbackMax;
+  let top = [];
+  try {
+    const rows = (await env.DB.prepare(
+      'SELECT h.damage AS damage, u.name AS name FROM community_raid_hits h LEFT JOIN users u ON u.sub = h.user_id WHERE h.week_key = ? ORDER BY h.damage DESC, h.updated_at ASC LIMIT ?',
+    ).bind(week, COMMUNITY_RAID.topCount).all()).results || [];
+    top = rows.map((r) => ({ name: cleanCallsign(r.name) || 'Pilot', damage: Math.max(0, Math.floor(Number(r.damage) || 0)) }));
+  } catch { top = []; }
+  let me = null;
+  if (user) {
+    let damage = 0;
+    try {
+      const hit = await env.DB.prepare('SELECT damage FROM community_raid_hits WHERE week_key = ? AND user_id = ?').bind(week, user.sub).first();
+      damage = Math.max(0, Math.floor(Number(hit?.damage) || 0));
+    } catch { damage = 0; }
+    me = { damage, eligible: damage >= COMMUNITY_RAID.rewardThreshold, threshold: COMMUNITY_RAID.rewardThreshold, badge: COMMUNITY_RAID.rewardBadge };
+  }
+  return {
+    week, bossName: COMMUNITY_RAID.bossName, hp, maxHp, pct: communityRaidPct(hp, maxHp), defeated: hp <= 0,
+    top, me, reward: communityRaidReward(),
+  };
+}
+// Apply one finished run's damage to the week's boss for every credited pilot.
+// entries: [{ sub, run }]. Returns a Map of user sub -> { result: { damage, hp, maxHp, defeated }, granted }.
+// The shared HP is removed with a compare-and-swap update, so the total recorded for the pilots
+// always matches what was really taken from the pool, even when two finishes race each other.
+async function applyCommunityRaidDamage(env, entries, now) {
+  const list = (Array.isArray(entries) ? entries : [])
+    .map((e) => ({ sub: String(e?.sub || ''), damage: communityRaidDamage(e?.run || {}) }))
+    .filter((e) => e.sub && e.damage > 0);
+  const out = new Map();
+  if (!list.length) return out;
+  const week = weeklyRange(now).key;
+  const fallbackMax = COMMUNITY_RAID.maxHp;
+  await env.DB.prepare('INSERT OR IGNORE INTO community_raid (week_key, hp, max_hp, updated_at) VALUES (?, ?, ?, ?)').bind(week, fallbackMax, fallbackMax, now).run();
+  const wanted = list.reduce((sum, e) => sum + e.damage, 0);
+  let removed = 0;
+  let hpAfter = 0;
+  let maxHp = fallbackMax;
+  for (let attempt = 0; attempt < 4; attempt++) {
+    const row = await env.DB.prepare('SELECT hp, max_hp FROM community_raid WHERE week_key = ?').bind(week).first();
+    maxHp = Math.max(1, Math.floor(Number(row?.max_hp) || fallbackMax));
+    const cur = row ? Math.max(0, Math.min(maxHp, Math.floor(Number(row.hp) || 0))) : maxHp;
+    if (cur <= 0) { removed = 0; hpAfter = 0; break; }
+    const take = Math.min(wanted, cur);
+    const upd = await env.DB.prepare('UPDATE community_raid SET hp = ?, updated_at = ? WHERE week_key = ? AND hp = ?').bind(cur - take, now, week, cur).run();
+    const changed = !upd?.meta || Number(upd.meta.changes) > 0;
+    if (changed) { removed = take; hpAfter = cur - take; break; }
+    // Another finish changed the HP between our read and write. Try again with the new value.
+  }
+  if (removed <= 0) return out;
+  let left = removed;
+  for (const e of list) {
+    const applied = Math.min(e.damage, left);
+    if (applied <= 0) continue;
+    left -= applied;
+    await env.DB.prepare(
+      'INSERT INTO community_raid_hits (week_key, user_id, damage, updated_at) VALUES (?, ?, ?, ?) ON CONFLICT(week_key, user_id) DO UPDATE SET damage = community_raid_hits.damage + excluded.damage, updated_at = excluded.updated_at',
+    ).bind(week, e.sub, applied, now).run();
+    let total = applied;
+    try {
+      const hit = await env.DB.prepare('SELECT damage FROM community_raid_hits WHERE week_key = ? AND user_id = ?').bind(week, e.sub).first();
+      if (hit) total = Math.max(applied, Math.floor(Number(hit.damage) || 0));
+    } catch { total = applied; }
+    let granted = false;
+    if (total >= COMMUNITY_RAID.rewardThreshold) {
+      const grant = await env.DB.prepare('INSERT OR IGNORE INTO cosmetic_grants (user_sub, item_id, created_at) VALUES (?, ?, ?)').bind(e.sub, COMMUNITY_RAID.rewardBadge, now).run();
+      granted = !grant?.meta || Number(grant.meta.changes) > 0;
+    }
+    out.set(e.sub, { result: { damage: applied, hp: hpAfter, maxHp, defeated: hpAfter <= 0 }, granted });
+  }
+  return out;
+}
+
 export function mineNightReminderDue(now = Date.now()) {
   const range = mineNightRange(now);
   if (range.active) return false;
@@ -452,7 +544,7 @@ function matchRules(room) {
     killLimit: cleanKillLimit(room.kill_limit),
     roundMinutes: cleanRoundMinutes(room.round_minutes),
     botCount: isPveMode(mode) ? cleanCoopBots(room.bot_count) : cleanBots(room.bot_count),
-    relays: mode !== 'survival' && !!room.relays,
+    relays: mode === 'raid' ? true : (mode !== 'survival' && !!room.relays),
     objective: cleanObjective(room.objective, mode),
     boss: !!room.boss && mode === 'coop',
     hazards: !!room.hazards,
@@ -812,6 +904,19 @@ const SCHEMA = [
     user_sub TEXT NOT NULL,
     created_at INTEGER NOT NULL,
     PRIMARY KEY (kind, week_key, user_sub)
+  )`,
+  `CREATE TABLE IF NOT EXISTS community_raid (
+    week_key TEXT PRIMARY KEY,
+    hp INTEGER NOT NULL,
+    max_hp INTEGER NOT NULL,
+    updated_at INTEGER NOT NULL
+  )`,
+  `CREATE TABLE IF NOT EXISTS community_raid_hits (
+    week_key TEXT NOT NULL,
+    user_id TEXT NOT NULL,
+    damage INTEGER NOT NULL DEFAULT 0,
+    updated_at INTEGER NOT NULL,
+    PRIMARY KEY (week_key, user_id)
   )`,
   'CREATE INDEX IF NOT EXISTS idx_party_members_user ON party_members(user_sub)',
   'CREATE INDEX IF NOT EXISTS idx_weekly_runs_week ON weekly_runs(week_key, score)',
@@ -1222,7 +1327,7 @@ async function roomView(env, code, user) {
     crew,
     fillBots: !!room.fill_bots,
     modifier: cleanModifier(room.modifier, mode),
-    relays: mode !== 'survival' && !!room.relays,
+    relays: mode === 'raid' ? true : (mode !== 'survival' && !!room.relays),
     autoStart: !!room.auto_start,
     autoRematch: !!room.auto_rematch,
     objective: cleanObjective(room.objective, mode),
@@ -1345,6 +1450,12 @@ async function cleanOldRooms(env, now) {
   await env.DB.prepare('DELETE FROM daily_starts WHERE started_at < ?').bind(now - 2 * 24 * 60 * 60 * 1000).run();
   await env.DB.prepare('DELETE FROM result_confirmations WHERE created_at < ?').bind(now - 7 * 24 * 60 * 60 * 1000).run();
   await env.DB.prepare('DELETE FROM match_replays WHERE created_at < ?').bind(now - 7 * 24 * 60 * 60 * 1000).run();
+  // Community raid history: keep this week and the recent weeks only.
+  try {
+    const raidCutoff = weeklyRange(now - 8 * 7 * 24 * 60 * 60 * 1000).key;
+    await env.DB.prepare('DELETE FROM community_raid WHERE week_key < ?').bind(raidCutoff).run();
+    await env.DB.prepare('DELETE FROM community_raid_hits WHERE week_key < ?').bind(raidCutoff).run();
+  } catch { /* best effort: older databases may not have the table yet */ }
   const old = await env.DB.prepare('SELECT code FROM rooms WHERE updated_at < ?').bind(now - ROOM_STALE_MS).all();
   for (const row of old.results || []) {
     await env.DB.prepare('DELETE FROM room_members WHERE room_code = ?').bind(row.code).run();
@@ -2075,7 +2186,7 @@ async function handleSharePage(request, env, url) {
   const kind = SHARE_KINDS.includes(row.kind) ? row.kind : 'offline';
   const who = p.name || 'A pilot';
   const mapName = MAP_NAMES[p.mapId] || 'Mine';
-  const modeLabel = p.mode === 'coop' ? 'Mine Run' : p.mode === 'survival' ? 'Survival' : p.mode === 'team' ? 'Team Anarchy' : p.mode === 'anarchy' ? 'Anarchy' : '';
+  const modeLabel = p.mode === 'coop' ? 'Mine Run' : p.mode === 'survival' ? 'Survival' : p.mode === 'raid' ? 'Leviathan Raid' : p.mode === 'team' ? 'Team Anarchy' : p.mode === 'anarchy' ? 'Anarchy' : '';
   let heading, desc, rows = [], seedCode = '';
   if (kind === 'seed') {
     seedCode = String(p.code || '');
@@ -2103,7 +2214,7 @@ async function handleSharePage(request, env, url) {
     beat = { href: '/?weekly=1', label: "Play this week's mine" };
   } else if (kind === 'offline') {
     const q = new URLSearchParams();
-    const mode = ['coop', 'anarchy', 'team', 'survival'].includes(p.mode) ? p.mode : 'coop';
+    const mode = ['coop', 'anarchy', 'team', 'survival', 'raid'].includes(p.mode) ? p.mode : 'coop';
     q.set('play', '1');
     q.set('mode', mode);
     if (MAP_IDS.has(p.mapId)) q.set('map', p.mapId);
@@ -2145,7 +2256,7 @@ async function handleApi(request, env, user, ctx = null) {
   if (path === '/api/metrics' && method === 'POST') return handleClientMetric(request, env, now);
   if (path === '/api/client-errors' && method === 'POST') return handleClientError(request, env, user, now);
 
-  // ----- Public reads (no sign-in): live stats, live watch feed, community digest -----
+  // ----- Public reads (no sign-in): live stats, live watch feed, community digest, community raid -----
   if (path === '/api/public/stats' && method === 'GET') {
     let online = 0;
     try {
@@ -2217,6 +2328,17 @@ async function handleApi(request, env, user, ctx = null) {
       }
     } catch { rooms = []; }
     return json({ rooms, updatedAt: now });
+  }
+
+  if (path === '/api/community-raid' && method === 'GET') {
+    try {
+      return json(await communityRaidView(env, user, now));
+    } catch {
+      return json({
+        week: weeklyRange(now).key, bossName: COMMUNITY_RAID.bossName, hp: COMMUNITY_RAID.maxHp, maxHp: COMMUNITY_RAID.maxHp,
+        pct: 0, defeated: false, top: [], me: null, reward: communityRaidReward(),
+      });
+    }
   }
 
   if (path === '/api/community/digest' && method === 'GET') {
@@ -2585,8 +2707,8 @@ async function handleApi(request, env, user, ctx = null) {
       return json({ room: await roomView(env, current.code, user), joined: true });
     }
     const openRooms = (await listRooms(env, user)).filter((r) => !r.mine);
-    // Quick-play finds a Mine Run crew; do not drop a pilot into a Survival lobby.
-    const pick = pickOpenRoom(openRooms.filter((r) => r.mode !== 'survival'));
+    // Quick-play finds a Mine Run crew; do not drop a pilot into a Survival or Raid lobby.
+    const pick = pickOpenRoom(openRooms.filter((r) => r.mode !== 'survival' && r.mode !== 'raid'));
     if (pick) {
       const roomRow = await env.DB.prepare('SELECT * FROM rooms WHERE code = ?').bind(pick.code).first();
       if (roomRow) {
@@ -3137,7 +3259,7 @@ async function handleApi(request, env, user, ctx = null) {
     const kind = String(b.kind || '');
     if (!SHARE_KINDS.includes(kind)) return fail('bad_request', 400);
     if (await throttle(env, user.sub, 'share_create', now)) return fail('rate_limited', 429);
-    const mode = ['coop', 'anarchy', 'team', 'survival'].includes(b.mode) ? b.mode : 'coop';
+    const mode = ['coop', 'anarchy', 'team', 'survival', 'raid'].includes(b.mode) ? b.mode : 'coop';
     const payload = {
       kind, mode,
       mapId: MAP_IDS.has(b.mapId) ? b.mapId : 'abyss',
@@ -3361,7 +3483,7 @@ async function handleApi(request, env, user, ctx = null) {
     return fail('not_found', 404);
   }
 
-  const roomMatch = path.match(/^\/api\/rooms\/([A-Za-z0-9]{4})(?:\/(join|leave|start|finish|ping|settings|ready|team|kick|state|vote-kick|confirm))?$/);
+  const roomMatch = path.match(/^\/api\/rooms\/([A-Za-z0-9]{4})(?:\/(join|leave|start|finish|ping|settings|ready|team|kick|state|vote-kick|confirm|spectate))?$/);
   if (roomMatch) {
     const code = cleanCode(roomMatch[1]);
     const action = roomMatch[2] || '';
@@ -3388,6 +3510,32 @@ async function handleApi(request, env, user, ctx = null) {
       if (joined.error === 'cannot_join') return fail('cannot_join', 403);
       if (joined.error) return fail(joined.error, 409);
       return json({ room: await roomView(env, code, user) });
+    }
+
+    // Watch a live room in 3D without taking a crew slot or joining the roster.
+    // The ticket can publish only what a spectator needs (the hello that asks the host for a sync)
+    // and cannot send presence, so the crew list and online indicators do not change.
+    if (action === 'spectate' && method === 'POST') {
+      if (rateExceeded('room_join', await rateCount(env, user.sub, 'room_join', now))) return fail('rate_limited', 429);
+      const suspended = await suspendGuard(env, user, now);
+      if (suspended) return suspended;
+      const room = await env.DB.prepare('SELECT * FROM rooms WHERE code = ?').bind(code).first();
+      if (!room) return fail('room_not_found', 404);
+      if (room.status === 'finished') return fail('room_finished', 409);
+      if (room.status !== 'lobby' && room.status !== 'playing') return fail('room_not_found', 404);
+      if (room.is_private && room.host_sub !== user.sub) {
+        const member = await env.DB.prepare('SELECT 1 AS ok FROM room_members WHERE room_code = ? AND user_sub = ?').bind(code, user.sub).first();
+        if (!member) return fail('not_member', 403);
+      }
+      await rateRecord(env, user.sub, 'room_join', now);
+      try {
+        const ticket = await createRealtimeTicket(env, {
+          room: `room:${code}`, userId: user.sub, origin: env.APP_ORIGIN, publish: true, presence: false,
+        });
+        return json({ code, realtime: ticket, room: await roomView(env, code, user) });
+      } catch (err) {
+        return fail('realtime_unavailable', 503);
+      }
     }
 
     if (action === 'ping' && method === 'POST') {
@@ -3445,7 +3593,7 @@ async function handleApi(request, env, user, ctx = null) {
         : cleanBots(b.botCount !== undefined ? b.botCount : room.bot_count);
       const fillBots = cleanFillBots(b.fillBots !== undefined ? b.fillBots : room.fill_bots, mode);
       const modifier = cleanModifier(b.modifier === undefined ? room.modifier : b.modifier, mode);
-      const relays = mode === 'survival' ? 0 : (b.relays === undefined ? (room.relays ? 1 : 0) : (b.relays ? 1 : 0));
+      const relays = mode === 'survival' ? 0 : mode === 'raid' ? 1 : (b.relays === undefined ? (room.relays ? 1 : 0) : (b.relays ? 1 : 0));
       const autoStart = b.autoStart ? 1 : 0;
       const autoRematch = b.autoRematch ? 1 : 0;
       const objective = cleanObjective(b.objective === undefined ? room.objective : b.objective, mode);
@@ -3637,7 +3785,7 @@ async function handleApi(request, env, user, ctx = null) {
       const boss = !!room.boss && room.mode === 'coop';
       const hazards = !!room.hazards;
       for (const p of players) {
-        if (room.mode === 'coop') p.won = outcome === 'complete' && !!p.escaped ? 1 : 0;
+        if (room.mode === 'coop' || room.mode === 'raid') p.won = outcome === 'complete' && !!p.escaped ? 1 : 0;
         else if (room.mode === 'survival') p.won = outcome === 'complete' ? 1 : 0;
         else if (room.mode === 'team') p.won = winnerTeam >= 0 && p.team === winnerTeam ? 1 : 0;
         else p.won = p.pid && p.pid === winnerRaw ? 1 : 0;
@@ -3648,7 +3796,7 @@ async function handleApi(request, env, user, ctx = null) {
         detail: String(b.detail || '').slice(0, 40),
         winner: outcome === 'anarchy' ? winnerRaw : '', winnerTeam,
         killLimit: cleanKillLimit(room.kill_limit),
-        escapedPid: room.mode === 'coop' && outcome === 'complete' ? String(b.escapedPid || b.detail || '').slice(0, 40) : '',
+        escapedPid: (room.mode === 'coop' || room.mode === 'raid') && outcome === 'complete' ? String(b.escapedPid || b.detail || '').slice(0, 40) : '',
         duration, score: topScore, players, finishedAt: now, replayVerified,
       };
       const upd = await env.DB.prepare("UPDATE rooms SET status = 'finished', updated_at = ? WHERE code = ? AND status = 'playing' AND match_id = ?").bind(now, code, matchId).run();
@@ -3682,13 +3830,46 @@ async function handleApi(request, env, user, ctx = null) {
       if (stmts.length) await env.DB.batch(stmts);
       const grantedSkin = mineNightActive(now) && !beforeGrants.includes(MINE_NIGHT_SKIN);
       const grantsAfter = grantedSkin ? [...beforeGrants, MINE_NIGHT_SKIN] : beforeGrants;
+      // Weekly community raid: a verified run chips the shared World Eater HP pool.
+      // Every pilot in the validated result is credited through their own room membership row;
+      // the finish response reports the finishing pilot's own share.
+      let communityRaid = null;
+      let grantedEater = false;
+      try {
+        if (replayVerified) {
+          const pveRaid = room.mode === 'coop' || room.mode === 'raid' || room.mode === 'survival';
+          const entries = [];
+          for (const m of members.results || []) {
+            if (!m?.user_sub) continue;
+            const base = players.find((p) => p.callsign.toLowerCase() === (m.callsign || '').toLowerCase());
+            if (!base) continue;
+            entries.push({
+              sub: m.user_sub,
+              run: {
+                mode: room.mode, score: base.score, kills: base.kills, escaped: !!base.escaped,
+                won: pveRaid ? outcome === 'complete' : !!base.won, duration,
+              },
+            });
+          }
+          const raidHits = await applyCommunityRaidDamage(env, entries, now);
+          const mine = raidHits.get(user.sub);
+          if (mine) {
+            communityRaid = mine.result;
+            if (mine.granted && !grantsAfter.includes(COMMUNITY_RAID.rewardBadge)) {
+              grantedEater = true;
+              grantsAfter.push(COMMUNITY_RAID.rewardBadge);
+            }
+          }
+        }
+      } catch { communityRaid = null; }
       const meRow = await env.DB.prepare('SELECT * FROM users WHERE sub = ?').bind(user.sub).first();
       const profile = meRow ? profileFromRow(meRow, grantsAfter) : null;
       const unlocks = profile ? newUnlocks(beforeLevel, profile.level) : [];
       if (grantedSkin) unlocks.push(mineNightUnlock());
+      if (grantedEater) unlocks.push({ kind: 'badge', id: COMMUNITY_RAID.rewardBadge, name: 'World Eater', glyph: '☠' });
       await bumpMetric(env, 'rooms_finished', now);
       await safePublish(env, `room:${code}`, 'room', { type: 'finished', matchId, outcome, summary });
-      return json({ ok: true, summary, profile, xpGained: selfXpGained, unlocks });
+      return json({ ok: true, summary, profile, xpGained: selfXpGained, unlocks, ...(communityRaid ? { communityRaid } : {}) });
     }
 
     if (action === 'confirm' && method === 'POST') {
@@ -3755,7 +3936,7 @@ async function handleApi(request, env, user, ctx = null) {
     const rawMode = url.searchParams.get('mode') || '';
     const rawMap = url.searchParams.get('map') || '';
     const rawSeason = String(url.searchParams.get('season') || '');
-    const filterMode = ['coop', 'anarchy', 'team', 'survival'].includes(rawMode) ? rawMode : '';
+    const filterMode = ['coop', 'anarchy', 'team', 'survival', 'raid'].includes(rawMode) ? rawMode : '';
     const filterMap = MAP_IDS.has(rawMap) ? rawMap : '';
     const filtered = !!(filterMode || filterMap);
     const currentKey = seasonKey(now);

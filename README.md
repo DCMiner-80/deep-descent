@@ -10,7 +10,7 @@ The **Play now — no account** button starts an offline solo run at once. Sign-
 
 ## Desktop app
 
-Windows, Linux and macOS builds are on the [Releases page](https://github.com/DCMiner-80/deep-descent/releases/latest). The current release is **v1.2.0**.
+Windows, Linux and macOS builds are on the [Releases page](https://github.com/DCMiner-80/deep-descent/releases/latest). The current release is **v1.3.0**.
 
 | OS | File |
 | --- | --- |
@@ -29,9 +29,10 @@ Windows, Linux and macOS builds are on the [Releases page](https://github.com/DC
 ### Game modes
 
 - **Mine Run (co-op, up to 8 pilots):** Break the reactor's shield relays, destroy the reactor and reach the exit pad before the 90 second meltdown ends. Downed pilots can be revived by an ally holding `R`, or they rebuild after 18 seconds. The host can add 0–4 wingman drones or fill empty pilot slots with wingmen (up to 4).
+- **Leviathan Raid (co-op, up to 8 pilots):** Break the shield relays to wake the Leviathan, bring it down through three phases while it calls in escorts, then escape the meltdown. Works offline and online.
 - **Anarchy (free-for-all):** Set a kill target, an optional round timer and up to 6 robots. The first pilot to the kill target wins, or the pilot with the most kills when time runs out.
 - **Team Anarchy:** Cyan Squad fights Orange Squad with no friendly fire. Teams auto-balance, pilots can switch squads in the lobby, and team kills add to the squad score.
-- **Survival:** A solo or co-op defense on any mine layout. Kill ten robot waves before they drain the reactor. Pilots pick an upgrade card every third wave.
+- **Survival:** A solo or co-op defense on any mine layout. Kill ten robot waves before they drain the reactor. Wave 10 is **Sudden Death**: a Core Warden Prime boss and its escorts. Pilots pick an upgrade card every third wave.
 - **Expedition (offline solo):** Chain 3 mines (Descent) or 5 mines (Deep Descent) in one run. Each stage has a rotating objective and modifier, rising difficulty and a boss on the final mine. Shield damage and upgrades carry to the next stage.
 - **Practice range:** A solo drill on Foundry Ring with no crew and no rankings.
 - **Offline solo:** Play Mine Run, Anarchy or Team Anarchy against bots with no account. Offline sorties save XP, unlocks, challenges and runs in this browser.
@@ -48,8 +49,9 @@ Windows, Linux and macOS builds are on the [Releases page](https://github.com/DC
 - **Weekly Chaos:** One rotating Anarchy rule each ISO week (Railgun Duel, Low Gravity, Hazard Storm, Thin Shields) on a set map, playable offline against five bot pilots.
 - **Wingman drones and crew scaling:** Reactor health and robot strength grow with crew size (human pilots plus wingmen). Anarchy and Team Anarchy do not scale.
 - **Match modifiers:** Hazard surge (more hazards, 1.5x damage), Thin shields (shield cap 55), Faster meltdown (45 second escape window, Mine Run only) and Standard rules.
-- **Objectives (Mine Run):** **Core Run** (break the relays, destroy the reactor, extract), **Black Box** (recover the data core first) and **Hold the Drill** (guard the drill while it cores the reactor).
+- **Objectives (Mine Run):** **Core Run** (break the relays, destroy the reactor, extract), **Black Box** (recover the data core first), **Hold the Drill** (guard the drill while it cores the reactor) and **Core Heist** (break the relays, pull the core loose, carry it to the landing bay; the carrier flies slower and the reactor cannot be destroyed instead).
 - **Hazards and boss:** Plasma vents, cryo fields and shock arcs damage ships in rooms. **Core Warden Prime** is an optional three-phase boss that guards the reactor.
+- **Mine events and props:** In PvE matches the host starts timed mine events: blackout, cave-in, gravity surge and lava surge. Fuel tanks explode when shot and supply crates pay score.
 
 | Layout | Rooms | Notes |
 | --- | --- | --- |
@@ -64,10 +66,12 @@ Every layout works with every mode. Each match builds its mine from a shared see
 ### Ships, combat and progression
 
 - **Ship classes:** Scout (fast, light shield), Vanguard (balanced) and Juggernaut (heavy shield, slower).
+- **Ship ultimates:** Damage dealt charges a meter. When it is full, press `B` to fire your class ultimate: Scout **Phase Dash** (blink forward and ignore damage briefly), Vanguard **Aegis Dome** (a dome absorbs damage for you and nearby allies) or Juggernaut **Quake Slam** (a shockwave blasts robots and ships around you).
 - **Loadouts:** Skirmisher, Breacher and Lancer. Each limits which primary and secondary weapons you can carry.
 - **Primary weapons:** Pulse Laser, Spreadfire, Plasma Cannon and Railgun.
 - **Secondary weapons:** Concussion, Seeker, Proximity Mine and Swarm Pod.
 - **Weapon levels:** Each weapon gains levels 1–5 during a run from the damage it deals. Each level adds +15% damage and +4% fire rate.
+- **Weapon evolutions:** A weapon that reaches level 5 evolves for the rest of the run with new stats, a new color and a new name (for example Railgun becomes Nova Lance and Pulse Laser becomes Twin Storm).
 - **Upgrade cards:** After each relay in Mine Run, every third Survival wave and every fourth PvP kill, pick one of three cards. Press `1`, `2` or `3`, or click a card. Upgrades last for the run.
 - **Pickups and power-ups:** Shield, Energy and Ammo pickups; Overdrive, Afterburner and Repair Kit power-ups. An optional Intel Core in a side room awards 500 score.
 - **Robots:** Spider Drone, Wasp Interceptor, Driller, Sentry Turret, War Monger and Core Warden, plus Stinger, Bulwark and Seeder. Difficulty (Cadet, Pilot, Ace) scales health, damage and reactor strength.
@@ -80,6 +84,7 @@ Every layout works with every mode. Each match builds its mine from a shared see
 - **Find a game:** The home screen checks for an open room first. If none is open, you wait in a short queue. A second waiting pilot starts a shared public room with you. If no one joins within 25 seconds, the Worker opens a room with you and three wingmen. The **Open Mines** panel lists open rooms and the online count.
 - **Fill empty slots with bots:** The host can fill empty pilot slots in every mode (wingmen in Mine Run, hostile robots in PvP).
 - **Reconnect:** If the realtime link drops, the game retries, rejoins the room and resyncs crew state from the host.
+- **Drop in and spectate:** The Open Mines list marks running co-op and raid rooms with a free slot. Press **Drop in** to join the match in progress. Press **Watch live** on a lobby or running room to watch in 3D as a spectator without taking a crew slot.
 - **Lobby tools:** Four-character room codes, invite links, private rooms, host settings (mode, layout, difficulty, max pilots, kill target, round timer, bots, modifier, relays, objective, boss, hazards), ready flags, auto-start, auto-rematch, team switch, host kick, host handover and lobby chat.
 - **Parties:** Up to 4 pilots can form a party with a six-character code. The leader can press **Find game with party** to open a public co-op room and pull the whole party into it.
 - **Friends:** Each pilot has a six-character friend code. See who is online, join a friend's room, remove a friend or add pilots from recent runs. Invites appear on the friend's home screen.
@@ -100,6 +105,7 @@ Every layout works with every mode. Each match builds its mine from a shared see
 ### Records, results and replays
 
 - **Records:** Sector records on the home screen show top pilots, fastest escapes and recent runs, with map, mode and season filters. Seasons are UTC calendar months; past winners stay on the records panel.
+- **Community raid:** Every UTC week all pilots share one boss, the **World Eater**. Each finished online run with a verified replay deals damage to its shared health pool, and pilots who deal at least 2,500 damage in the week earn the **World Eater** badge. The home screen shows its health and top contributors.
 - **Pilot record and awards:** Your career page shows level, XP, totals, per-map bests and your last 20 runs. Awards: Top Gun (kills), Escape Artist (escapes), High Score (best score) and Veteran (missions).
 - **Result card and share links:** Save your after-action report as a PNG. **Share result** creates a short link (`/s/CODE`) to a public result page. Shared links work without sign-in.
 - **Beat-my-run links:** Shared pages link back into the same mine: `?seed=CODE`, `?daily=1`, `?weekly=1` or `?play=1` with the run's mode, map, difficulty, modifier, objective and seed.
@@ -136,6 +142,7 @@ Every layout works with every mode. Each match builds its mine from a shared see
 | Left mouse / Right mouse | Fire primary / secondary |
 | `1` `2` `3` `4` / `X` | Select primary / cycle secondary weapons |
 | `F` | Deploy a flare |
+| `B` | Fire your ship's ultimate when the meter is full |
 | `Tab` or `M` | Tactical map |
 | `R` (hold near a downed ally) | Revive in Mine Run |
 | `V` | Ping the location ahead of you |

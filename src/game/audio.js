@@ -38,6 +38,10 @@ export class GameAudio {
     this.musicFx = null;
     this.music = null;
     this.musicPaused = false;
+    // Adaptive soundtrack: 0 calm, 1 combat, 2 critical. Extra layers fade in on their own buses.
+    this.intensity = 0;
+    this.combatBus = null;
+    this.criticalBus = null;
     // 3D listener for positioned sounds (updated from the camera every frame).
     this.listener = { x: 0, y: 0, z: 0, fx: 0, fy: 0, fz: -1, ux: 0, uy: 1, uz: 0 };
   }
@@ -148,6 +152,14 @@ export class GameAudio {
       const wet = this.ctx.createGain(); wet.gain.value = 0.34;
       delay.connect(feedback); feedback.connect(delay); delay.connect(wet); wet.connect(this.musicBus);
       this.musicFx = { delay, feedback, wet };
+      // Adaptive layers sit under the music bus, so music volume and pause apply to them too.
+      this.combatBus = this.ctx.createGain();
+      this.combatBus.gain.value = 0.0001;
+      this.combatBus.connect(this.musicBus);
+      this.criticalBus = this.ctx.createGain();
+      this.criticalBus.gain.value = 0.0001;
+      this.criticalBus.connect(this.musicBus);
+      this.applyIntensity(true);
       this.applyListener();
       this.startMusic();
       if (this.ctx.state === 'suspended') this.ctx.resume().catch(() => {});
@@ -183,6 +195,32 @@ export class GameAudio {
     const g = this.musicBus.gain;
     g.cancelScheduledValues(t);
     g.setTargetAtTime(this.musicPaused ? 0.0001 : Math.max(0.0001, this.musicVolume), t, this.musicPaused ? 0.04 : 0.18);
+  }
+
+  // Adaptive music layers: 0 calm (base track only), 1 combat, 2 critical.
+  setIntensity(level) {
+    const next = Math.max(0, Math.min(2, Math.floor(Number(level) || 0)));
+    if (next === this.intensity) return;
+    this.intensity = next;
+    this.applyIntensity(false);
+  }
+
+  applyIntensity(immediate = false) {
+    if (!this.ctx) return;
+    const t = this.ctx.currentTime;
+    const combat = this.intensity >= 1 ? 1 : 0.0001;
+    const critical = this.intensity >= 2 ? 1 : 0.0001;
+    const set = (bus, target, tc) => {
+      if (!bus || !bus.gain) return;
+      const g = bus.gain;
+      if (immediate) { if (g.setValueAtTime) g.setValueAtTime(target, t); else g.value = target; }
+      else {
+        if (g.cancelScheduledValues) g.cancelScheduledValues(t);
+        if (g.setTargetAtTime) g.setTargetAtTime(target, t, tc); else g.value = target;
+      }
+    };
+    set(this.combatBus, combat, 0.35);
+    set(this.criticalBus, critical, 0.25);
   }
 
   tone({ type = 'sine', freq = 440, endFreq = null, dur = 0.15, gain = 0.08, delay = 0, pan = 0, pos = null, spatial = null }) {
@@ -317,6 +355,69 @@ export class GameAudio {
   denied() { this.tone({ type: 'square', freq: 190, endFreq: 140, dur: 0.14, gain: 0.04 }); }
   escape() { this.tone({ type: 'sine', freq: 300, endFreq: 1400, dur: 0.6, gain: 0.07 }); }
 
+  // --- Epic expansion sound effects ---
+  // Ship ultimate: rising power sweep with a low thump.
+  ultimate() {
+    this.tone({ type: 'sawtooth', freq: 140, endFreq: 620, dur: 0.45, gain: 0.075 });
+    this.tone({ type: 'square', freq: 280, endFreq: 1240, dur: 0.35, gain: 0.035, delay: 0.03 });
+    this.tone({ type: 'sine', freq: 70, endFreq: 34, dur: 0.5, gain: 0.11 });
+    this.noise({ dur: 0.35, gain: 0.08, freq: 500, endFreq: 4200, type: 'bandpass', q: 0.9 });
+  }
+
+  // Weapon evolution: bright four-note rise.
+  evolution() {
+    this.tone({ type: 'triangle', freq: 660, dur: 0.1, gain: 0.06 });
+    this.tone({ type: 'triangle', freq: 880, dur: 0.11, gain: 0.06, delay: 0.09 });
+    this.tone({ type: 'triangle', freq: 1320, dur: 0.16, gain: 0.065, delay: 0.18 });
+    this.tone({ type: 'sine', freq: 1760, dur: 0.28, gain: 0.055, delay: 0.26 });
+    this.noise({ dur: 0.3, gain: 0.035, freq: 2800, endFreq: 7200, type: 'bandpass', q: 1.2, delay: 0.05 });
+  }
+
+  // Mine event warning stingers.
+  eventAlert(kind = '') {
+    if (kind === 'blackout') {
+      this.tone({ type: 'sine', freq: 520, endFreq: 190, dur: 0.5, gain: 0.075 });
+      this.tone({ type: 'sine', freq: 390, endFreq: 130, dur: 0.55, gain: 0.06, delay: 0.32 });
+    } else if (kind === 'cavein') {
+      this.noise({ dur: 0.7, gain: 0.14, freq: 220, endFreq: 70, type: 'lowpass', q: 1.1 });
+      this.tone({ type: 'sine', freq: 85, endFreq: 32, dur: 0.6, gain: 0.14 });
+    } else if (kind === 'grav') {
+      this.tone({ type: 'sine', freq: 180, endFreq: 720, dur: 0.65, gain: 0.07 });
+      this.tone({ type: 'triangle', freq: 240, endFreq: 960, dur: 0.7, gain: 0.035, delay: 0.08 });
+    } else if (kind === 'lava') {
+      this.tone({ type: 'sawtooth', freq: 150, endFreq: 420, dur: 0.4, gain: 0.075 });
+      this.tone({ type: 'sawtooth', freq: 150, endFreq: 300, dur: 0.4, gain: 0.06, delay: 0.05 });
+      this.noise({ dur: 0.55, gain: 0.09, freq: 700, endFreq: 2600, type: 'bandpass', q: 1.0 });
+    } else {
+      this.tone({ type: 'square', freq: 880, dur: 0.09, gain: 0.04 });
+      this.tone({ type: 'square', freq: 660, dur: 0.12, gain: 0.04, delay: 0.1 });
+    }
+  }
+
+  // Core Heist: the core locks onto the carrier.
+  corePickup() {
+    this.tone({ type: 'sine', freq: 520, dur: 0.1, gain: 0.07 });
+    this.tone({ type: 'triangle', freq: 780, dur: 0.12, gain: 0.07, delay: 0.08 });
+    this.tone({ type: 'triangle', freq: 1170, dur: 0.2, gain: 0.075, delay: 0.16 });
+    this.tone({ type: 'sine', freq: 1560, dur: 0.28, gain: 0.055, delay: 0.25 });
+  }
+
+  // Leviathan boss roar and the Sudden Death wake-up.
+  leviathanRoar() {
+    this.tone({ type: 'sawtooth', freq: 82, endFreq: 38, dur: 1.1, gain: 0.16 });
+    this.tone({ type: 'square', freq: 120, endFreq: 46, dur: 0.9, gain: 0.075, delay: 0.06 });
+    this.tone({ type: 'sine', freq: 44, endFreq: 28, dur: 1.25, gain: 0.18 });
+    this.noise({ dur: 1.0, gain: 0.13, freq: 420, endFreq: 130, type: 'bandpass', q: 0.7 });
+    this.noise({ dur: 0.35, gain: 0.06, freq: 1100, endFreq: 300, type: 'bandpass', q: 1.2, delay: 0.2 });
+  }
+
+  // Finisher cam: slow-motion whoosh that lands with a low boom.
+  finisher() {
+    this.tone({ type: 'sine', freq: 880, endFreq: 110, dur: 0.8, gain: 0.1 });
+    this.noise({ dur: 0.9, gain: 0.11, freq: 3600, endFreq: 180, type: 'bandpass', q: 0.9 });
+    this.tone({ type: 'sine', freq: 60, endFreq: 30, dur: 0.9, gain: 0.14, delay: 0.35 });
+  }
+
   startEngine() {
     if (!this.ctx || this.engine) return;
     try {
@@ -425,6 +526,17 @@ export class GameAudio {
       if (s === 13) this.musicSnare(t, 0.5);
       if (s === 14) this.musicTom(t, 118, 70, 0.2);
       if (s === 15) this.musicTom(t, 92, 56, 0.22);
+    }
+    // Adaptive layers: combat adds drive (octave bass, extra kick and percussion);
+    // critical adds urgent stabs and risers on top.
+    if (this.intensity >= 1) {
+      if (s % 4 === 0) this.musicCombatKick(t);
+      if (s % 2 === 0) this.musicCombatBass(mtof(chord.root + 12 + MUSIC_BASS_STEPS[s / 2]), t, MUSIC_STEP * 1.7);
+      if (s % 4 === 2) this.musicCombatPerc(t);
+    }
+    if (this.intensity >= 2) {
+      if (s % 2 === 1 || s === 0) this.musicCriticalStab(mtof(chord.arp[(s + 2) % 4] + 12), t, s);
+      if (s % 4 === 3) this.musicCriticalRiser(t);
     }
   }
 
@@ -594,5 +706,78 @@ export class GameAudio {
     g.gain.exponentialRampToValueAtTime(0.0001, t + 1.1);
     src.connect(filt); filt.connect(g); g.connect(this.musicBus);
     src.start(t, 0); src.stop(t + 1.15);
+  }
+
+  // --- Adaptive music layer instruments (routed through the combat/critical buses) ---
+  musicCombatKick(t) {
+    const ctx = this.ctx, out = this.combatBus || this.musicBus;
+    if (!ctx || !out) return;
+    const osc = ctx.createOscillator(); osc.type = 'sine';
+    osc.frequency.setValueAtTime(175, t);
+    osc.frequency.exponentialRampToValueAtTime(52, t + 0.09);
+    const g = ctx.createGain();
+    g.gain.setValueAtTime(0.0001, t);
+    g.gain.exponentialRampToValueAtTime(0.26, t + 0.005);
+    g.gain.exponentialRampToValueAtTime(0.0001, t + 0.2);
+    osc.connect(g); g.connect(out);
+    osc.start(t); osc.stop(t + 0.22);
+  }
+
+  musicCombatBass(freq, t, dur) {
+    const ctx = this.ctx, out = this.combatBus || this.musicBus;
+    if (!ctx || !out) return;
+    const osc = ctx.createOscillator(); osc.type = 'square'; osc.frequency.setValueAtTime(freq, t);
+    const filt = ctx.createBiquadFilter(); filt.type = 'lowpass'; filt.Q.value = 3.2;
+    filt.frequency.setValueAtTime(520, t);
+    filt.frequency.exponentialRampToValueAtTime(190, t + dur);
+    const g = ctx.createGain();
+    g.gain.setValueAtTime(0.0001, t);
+    g.gain.exponentialRampToValueAtTime(0.085, t + 0.008);
+    g.gain.exponentialRampToValueAtTime(0.0001, t + dur);
+    osc.connect(filt); filt.connect(g); g.connect(out);
+    osc.start(t); osc.stop(t + dur + 0.03);
+  }
+
+  musicCombatPerc(t) {
+    const ctx = this.ctx, out = this.combatBus || this.musicBus;
+    if (!ctx || !out || !this.noiseBuffer) return;
+    const src = ctx.createBufferSource(); src.buffer = this.noiseBuffer;
+    const filt = ctx.createBiquadFilter(); filt.type = 'bandpass'; filt.frequency.value = 2400; filt.Q.value = 1.4;
+    const g = ctx.createGain();
+    g.gain.setValueAtTime(0.0001, t);
+    g.gain.exponentialRampToValueAtTime(0.045, t + 0.003);
+    g.gain.exponentialRampToValueAtTime(0.0001, t + 0.08);
+    src.connect(filt); filt.connect(g); g.connect(out);
+    src.start(t, Math.random() * 0.9); src.stop(t + 0.1);
+  }
+
+  musicCriticalStab(freq, t, stepInBar) {
+    const ctx = this.ctx, out = this.criticalBus || this.musicBus;
+    if (!ctx || !out) return;
+    const osc = ctx.createOscillator(); osc.type = 'sawtooth'; osc.frequency.setValueAtTime(freq, t);
+    const osc2 = ctx.createOscillator(); osc2.type = 'square'; osc2.frequency.setValueAtTime(freq * 1.5, t);
+    const filt = ctx.createBiquadFilter(); filt.type = 'lowpass'; filt.Q.value = 5;
+    filt.frequency.setValueAtTime(1800 + (stepInBar % 4 === 0 ? 900 : 0), t);
+    filt.frequency.exponentialRampToValueAtTime(420, t + 0.11);
+    const g = ctx.createGain();
+    g.gain.setValueAtTime(0.0001, t);
+    g.gain.exponentialRampToValueAtTime(0.05, t + 0.005);
+    g.gain.exponentialRampToValueAtTime(0.0001, t + 0.14);
+    osc.connect(filt); osc2.connect(filt); filt.connect(g); g.connect(out);
+    osc.start(t); osc2.start(t); osc.stop(t + 0.16); osc2.stop(t + 0.16);
+  }
+
+  musicCriticalRiser(t) {
+    const ctx = this.ctx, out = this.criticalBus || this.musicBus;
+    if (!ctx || !out) return;
+    const osc = ctx.createOscillator(); osc.type = 'triangle';
+    osc.frequency.setValueAtTime(220, t);
+    osc.frequency.exponentialRampToValueAtTime(880, t + MUSIC_STEP * 2.2);
+    const g = ctx.createGain();
+    g.gain.setValueAtTime(0.0001, t);
+    g.gain.exponentialRampToValueAtTime(0.035, t + 0.04);
+    g.gain.exponentialRampToValueAtTime(0.0001, t + MUSIC_STEP * 2.4);
+    osc.connect(g); g.connect(out);
+    osc.start(t); osc.stop(t + MUSIC_STEP * 2.5 + 0.02);
   }
 }

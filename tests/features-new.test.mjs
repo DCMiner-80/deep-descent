@@ -228,7 +228,10 @@ test('survival world builds with dormant wave robots, no relays, no boss and cre
   const waveBots = world.bots.filter((b) => b.wave);
   assert.equal(waveBots.length, 8);
   assert.ok(waveBots.every((b) => b.dormant === true && b.optional === false && !b.ally));
-  assert.equal(world.bots.filter((b) => b.boss).length, 0);
+  const suddenBosses = world.bots.filter((b) => b.boss && b.suddenDeath);
+  assert.equal(suddenBosses.length, 1, 'survival has one dormant Sudden Death boss');
+  assert.ok(suddenBosses.every((b) => b.dormant === true && b.kind === 'warden'));
+  assert.equal(world.bots.filter((b) => b.boss && !b.suddenDeath).length, 0);
   assert.deepEqual([...new Set(waveBots.map((b) => b.kind))].sort(), ['bulwark', 'driller', 'drone', 'seeder', 'stinger', 'wasp']);
   for (const b of world.bots) {
     assert.ok(BOT_TYPES[b.kind], `valid kind ${b.kind}`);

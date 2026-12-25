@@ -34,7 +34,7 @@
 
     <main class="hero-main">
       <div class="hero-copy">
-        <div class="eyebrow"><span></span> SIX-AXIS COMBAT SIMULATION // BUILD 2.7</div>
+        <div class="eyebrow"><span></span> SIX-AXIS COMBAT SIMULATION // BUILD 2.8</div>
         <h1>DESCEND<br /><em>DEEPER.</em></h1>
         <p class="lede" data-i18n="hero.lede">Pilot a six-degree-of-freedom attack ship through a live, hostile mine. Break the reactor core with your crew, fight through the meltdown, or go free-for-all in Anarchy.</p>
         <div class="hero-actions">
@@ -289,6 +289,21 @@
             </div>
           </div>
 
+          <div id="community-panel" class="panel community-panel hidden">
+            <div class="panel-head panel-head-row">
+              <div><span class="panel-kicker">COMMUNITY RAID</span><h3 data-i18n="community.title">WORLD EATER — COMMUNITY RAID</h3></div>
+              <span class="mono dim" id="community-week"></span>
+            </div>
+            <p class="hint" data-i18n="community.desc">Every finished online run chips the shared health of the World Eater. Bring it down together before the week resets.</p>
+            <div class="community-bar-row">
+              <div class="xp-bar community-bar"><div id="community-fill" class="xp-fill community-fill"></div></div>
+              <span class="mono community-hp" id="community-hp"></span>
+            </div>
+            <p id="community-status" class="community-status"></p>
+            <p id="community-mine" class="hint"></p>
+            <div class="community-top-wrap"><h4 data-i18n="community.top">TOP CONTRIBUTORS</h4><div id="community-top" class="records-list"></div></div>
+          </div>
+
           <div id="seed-panel" class="panel seed-panel">
             <div class="panel-head panel-head-row">
               <div><span class="panel-kicker">SEEDS</span><h3 data-i18n="seed.title">SHARE-A-SEED CHALLENGES</h3></div>
@@ -364,6 +379,7 @@
                 <span data-i18n="create.mode">Mode</span>
                 <select id="create-mode">
                   <option value="coop" data-i18n="opt.coop">Mine Run — Co-op</option>
+                  <option value="raid">Leviathan Raid — 8-pilot boss fight</option>
                   <option value="anarchy" data-i18n="opt.anarchy">Anarchy — Free-for-all</option>
                   <option value="team" data-i18n="opt.team">Team Anarchy — 2 squads</option>
                   <option value="survival" data-i18n="opt.survival">Survival — Defend the reactor</option>
@@ -423,7 +439,7 @@
                 </select>
               </label>
               <label class="field coop-field" id="create-wingmen-field">
-                <span data-i18n="create.wingmen">Wingman bots (Mine Run / Survival)</span>
+                <span data-i18n="create.wingmen">Wingman bots (Mine Run / Survival / Raid)</span>
                 <select id="create-wingmen">
                   <option value="0" selected>0 wingmen</option><option value="1">1 wingman</option>
                   <option value="2">2 wingmen</option><option value="3">3 wingmen</option><option value="4">4 wingmen</option>
@@ -437,7 +453,7 @@
                 </select>
               </label>
               <label class="setting-check field-wide" id="create-fillbots-field">
-                <input id="create-fillbots" type="checkbox" /><span data-i18n="create.fillBots">Fill empty slots with bots at launch (up to 6; wingman drones in Mine Run)</span>
+                <input id="create-fillbots" type="checkbox" /><span data-i18n="create.fillBots">Fill empty slots with bots at launch (up to 6; wingman drones in Mine Run, Survival and Raid)</span>
               </label>
               <label class="setting-check field-wide" id="create-private-field">
                 <input id="create-private" type="checkbox" /><span data-i18n="create.private">Private room — only pilots with the code can join, and it is hidden from Open Mines</span>
@@ -571,6 +587,7 @@
           <label class="field"><span>Mode</span>
             <select id="solo-mode">
               <option value="coop">Mine Run — Co-op</option>
+              <option value="raid">Leviathan Raid — boss fight</option>
               <option value="expedition" data-i18n="opt.expedition">Expedition — chain 3 or 5 mines</option>
               <option value="anarchy">Anarchy — vs pilot bots</option>
               <option value="team">Team Anarchy — vs bots</option>
@@ -605,7 +622,7 @@
           <label class="field pvp-field"><span>Pilot bots</span>
             <select id="solo-bots"><option value="1">1 bot</option><option value="2">2 bots</option><option value="3" selected>3 bots</option><option value="4">4 bots</option><option value="5">5 bots</option><option value="6">6 bots</option></select>
           </label>
-          <label class="field coop-field"><span>Wingman bots (Mine Run / Survival)</span>
+          <label class="field coop-field"><span>Wingman bots (Mine Run / Survival / Raid)</span>
             <select id="solo-wingmen"><option value="0" selected>0 wingmen</option><option value="1">1 wingman</option><option value="2">2 wingmen</option><option value="3">3 wingmen</option><option value="4">4 wingmen</option></select>
           </label>
           <label class="field expedition-hide"><span>Match modifier</span>
@@ -701,6 +718,7 @@
               <label class="field"><span>Mode</span>
                 <select id="rs-mode">
                   <option value="coop">Mine Run — Co-op</option>
+                  <option value="raid">Leviathan Raid — 8-pilot boss fight</option>
                   <option value="anarchy">Anarchy — Free-for-all</option>
                   <option value="team">Team Anarchy — 2 squads</option>
                   <option value="survival">Survival — Defend the reactor</option>
@@ -748,7 +766,7 @@
                   <option value="10">10 minutes</option><option value="15">15 minutes</option>
                 </select>
               </label>
-              <label class="field coop-field" id="rs-wingmen-field"><span>Wingman bots (Mine Run / Survival)</span>
+              <label class="field coop-field" id="rs-wingmen-field"><span>Wingman bots (Mine Run / Survival / Raid)</span>
                 <select id="rs-wingmen">
                   <option value="0">0 wingmen</option><option value="1">1 wingman</option><option value="2">2 wingmen</option>
                   <option value="3">3 wingmen</option><option value="4">4 wingmen</option>
@@ -771,6 +789,7 @@
                   <option value="core">Core Run — relays + reactor</option>
                   <option value="blackbox">Black Box — recover data core first</option>
                   <option value="drill">Hold the Drill — guard the mining rig</option>
+                  <option value="heist">Core Heist — carry the core to the landing bay</option>
                 </select>
               </label>
             </div>
@@ -778,7 +797,7 @@
               <label class="setting-check"><input id="rs-private" type="checkbox" /><span>Private room (code only)</span></label>
               <label class="setting-check"><input id="rs-autostart" type="checkbox" /><span>Auto-start in lobby when every pilot is ready</span></label>
               <label class="setting-check"><input id="rs-rematch" type="checkbox" /><span>Auto-rematch after a run when every pilot is ready</span></label>
-              <label class="setting-check"><input id="rs-fillbots" type="checkbox" /><span>Fill empty slots with bots at launch (up to 6; wingman drones in Mine Run)</span></label>
+              <label class="setting-check"><input id="rs-fillbots" type="checkbox" /><span>Fill empty slots with bots at launch (up to 6; wingman drones in Mine Run, Survival and Raid)</span></label>
               <label class="setting-check coop-field"><input id="rs-boss" type="checkbox" /><span>Core Warden Prime boss (3 phases)</span></label>
               <label class="setting-check"><input id="rs-hazards" type="checkbox" /><span>Environmental hazards (plasma vents, cryo leaks, shock fields)</span></label>
             </div>
@@ -833,6 +852,11 @@
     <div id="damage-vignette" class="hud-vignette"></div>
     <div id="alarm-vignette" class="hud-vignette"></div>
     <div class="hud-frame" aria-hidden="true"></div>
+    <div id="spectate-bar" class="spectate-bar hidden" aria-live="polite">
+      <span class="spectate-live"><i></i><span data-i18n="spectate.live">LIVE</span></span>
+      <div class="spectate-who"><b id="spectate-name">CONNECTING…</b><span id="spectate-hint" data-i18n="spectate.hint">Arrow keys: switch pilot · Esc: exit</span></div>
+      <button id="spectate-exit" class="btn btn-secondary btn-sm" type="button" data-i18n="spectate.exit">Exit</button>
+    </div>
     <div id="nameplates"></div>
     <div id="ping-layer" class="ping-layer"></div>
     <canvas id="threat-canvas" class="threat-canvas" aria-hidden="true"></canvas>
@@ -846,6 +870,10 @@
           <span class="reactor-label">REACTOR</span>
           <div class="hud-bar reactor-bar"><div class="hud-fill reactor-fill" id="reactor-fill"></div></div>
           <span class="mono reactor-value" id="reactor-value">100%</span>
+        </div>
+        <div class="core-line hidden" id="core-line">
+          <span class="core-label">REACTOR CORE</span>
+          <b id="core-carrier">CORE SEALED — BREAK THE RELAYS</b>
         </div>
         <div class="intel-line hidden" id="intel-line">
           <span class="intel-label">INTEL CORE</span>
@@ -892,6 +920,10 @@
 
     <!-- bottom left: ship status -->
     <div class="hud-bl">
+      <div id="ult-panel" class="hud-panel ult-panel">
+        <div class="ult-head"><span class="ult-kicker">ULTIMATE</span><b id="ult-name">Aegis Dome</b><kbd id="ult-key">B</kbd></div>
+        <div class="hud-bar ult-bar"><div class="hud-fill ult-fill" id="ult-fill"></div></div>
+      </div>
       <div class="hud-panel status-panel">
         <div class="ship-tag"><span>SHIELD</span><b id="shield-value">100</b></div>
         <div class="hud-bar shield-bar"><div class="hud-fill shield-fill" id="shield-fill"></div></div>
@@ -915,13 +947,14 @@
             <span data-w="2" class="wslot" title="Plasma Cannon (3)"></span>
             <span data-w="3" class="wslot" title="Railgun (4)"></span>
           </div>
-          <div class="weapon-meta"><span class="weapon-tag">PRIMARY</span><b id="primary-name">Pulse Laser</b><span class="wlevel" id="primary-level">LV 1</span></div>
+          <div class="weapon-meta"><span class="weapon-tag">PRIMARY</span><b id="primary-name">Pulse Laser</b><span id="primary-evo" class="evo-badge hidden"></span><span class="wlevel" id="primary-level">LV 1</span></div>
         </div>
         <div class="weapon-sep"></div>
         <div class="weapon-row">
           <div class="weapon-main">
             <span class="weapon-tag">SECONDARY</span>
             <b id="secondary-name">Concussion</b>
+            <span id="secondary-evo" class="evo-badge hidden"></span>
             <span class="wlevel" id="secondary-level">LV 1</span>
             <div class="weapon-sep-dots" id="secondary-slots"><span data-w="0" class="wslot active"></span><span data-w="1" class="wslot"></span><span data-w="2" class="wslot"></span><span data-w="3" class="wslot"></span></div>
           </div>
@@ -938,6 +971,8 @@
     <div id="game-toasts" class="game-toasts"></div>
     <div id="game-chat-log" class="game-chat-log"></div>
     <div id="big-banner" class="big-banner hidden"><div class="banner-line"></div><h2 id="banner-title">MINE RUN</h2><p id="banner-sub">DESTROY THE REACTOR CORE</p></div>
+    <div id="mine-event" class="mine-event hidden" aria-live="polite"><span class="mine-event-kicker">MINE EVENT</span><b id="mine-event-name"></b><span id="mine-event-desc"></span></div>
+    <div id="finisher-overlay" aria-hidden="true"><div class="finisher-line"></div><h2 id="finisher-title"></h2></div>
 
     <div id="lock-prompt" class="lock-prompt hidden"><span class="mouse-ico">◉</span><b>CLICK TO CAPTURE MOUSE</b><span>Keyboard flight is already active. Press Enter to chat.</span></div>
     <div id="revive-hint" class="revive-hint hidden"></div>
@@ -1066,6 +1101,7 @@
         </label>
         <p class="hint" id="results-share-note" data-i18n="results.shareNote">Anyone with this link can see your result.</p>
       </div>
+      <p class="results-community hidden" id="results-community"></p>
       <p class="results-note" id="results-note">Scores are saved to the crew log. The host can launch another run from the lobby.</p>
     </div>
   </div>

@@ -2,6 +2,7 @@
 // challenges, objectives, hazards, run validation and chat safety.
 // Imported by both the browser client and the Cloudflare Worker.
 import { ESCAPE_SECONDS, MODIFIERS, REPLAY_MAX_CHARS } from './config.js';
+import { RAID } from './epic.js';
 
 // ---------------------------------------------------------------------------
 // Ship classes and loadouts
@@ -119,6 +120,8 @@ export const COSMETICS = {
     { id: 'veteran', name: 'Veteran', glyph: '★', unlockLevel: 4 },
     { id: 'elite', name: 'Elite', glyph: '✹', unlockLevel: 6 },
     { id: 'legend', name: 'Legend', glyph: '♛', unlockLevel: 10 },
+    // Community raid reward: granted through cosmetic_grants for weekly World Eater damage.
+    { id: 'eater', name: 'World Eater', glyph: '☠', unlockLevel: 9999, special: 'communityRaid' },
   ],
   decals: [
     { id: 'none', name: 'Clean Hull', glyph: '', unlockLevel: 1 },
@@ -201,7 +204,7 @@ export function resolveSelection(selection = {}, level = MAX_LEVEL, bonus = []) 
 
 // XP for one logged run. Deliberately generous but bounded.
 export function runXp(run = {}) {
-  const mode = ['coop', 'anarchy', 'team', 'survival'].includes(run.mode) ? run.mode : 'coop';
+  const mode = ['coop', 'anarchy', 'team', 'survival', 'raid'].includes(run.mode) ? run.mode : 'coop';
   const diff = ['cadet', 'pilot', 'ace'].includes(run.difficulty) ? run.difficulty : 'pilot';
   const diffMult = { cadet: 0.85, pilot: 1, ace: 1.25 }[diff];
   const score = clampNum(Number(run.score) || 0, 0, 1e7);
@@ -210,6 +213,7 @@ export function runXp(run = {}) {
   const won = !!run.won;
   let xp = 40 + score / 25 + kills * 8 + (escaped ? 60 : 0) + (won ? 50 : 0);
   if (mode === 'coop') xp += run.outcome === 'complete' ? 80 : 20;
+  else if (mode === 'raid') xp += run.outcome === 'complete' ? RAID.xpComplete : RAID.xpFailed;
   else if (mode === 'survival') xp += run.outcome === 'complete' ? 100 : 25;
   else if (won) xp += 40;
   if (Number(run.duration) > 0) xp += Math.min(40, Math.floor(Number(run.duration) / 15));
@@ -261,6 +265,10 @@ export const OBJECTIVES = {
   drill: {
     id: 'drill', name: 'Hold the Drill', tag: 'DEFENSE',
     desc: 'Guard the mining drill while it cores the reactor. The reactor is sealed until the drill finishes.',
+  },
+  heist: {
+    id: 'heist', name: 'Core Heist', tag: 'EXTRACTION',
+    desc: 'Break the relays, pull the reactor core loose and carry it to the landing bay.',
   },
 };
 export const OBJECTIVE_IDS = Object.keys(OBJECTIVES);
@@ -409,8 +417,8 @@ export function plausibilityCaps(mode, duration) {
 export function validateRunResult(input = {}, context = {}) {
   const mode = String(input.mode || context.mode || '');
   const outcome = String(input.outcome || '');
-  if (!['coop', 'anarchy', 'team', 'survival'].includes(mode)) return { ok: false, reason: 'bad_mode' };
-  const allowed = mode === 'coop' || mode === 'survival' ? ['complete', 'failed'] : ['anarchy'];
+  if (!['coop', 'anarchy', 'team', 'survival', 'raid'].includes(mode)) return { ok: false, reason: 'bad_mode' };
+  const allowed = mode === 'coop' || mode === 'survival' || mode === 'raid' ? ['complete', 'failed'] : ['anarchy'];
   if (!allowed.includes(outcome)) return { ok: false, reason: 'bad_outcome' };
   const duration = Number(input.duration);
   if (!Number.isFinite(duration) || duration < 0 || duration > 7200) return { ok: false, reason: 'bad_duration' };
@@ -442,8 +450,9 @@ export function validateRunResult(input = {}, context = {}) {
   if (totalKills > Math.max(12, Math.ceil(duration * 1.2) + 8)) return { ok: false, reason: 'impossible_total_kills' };
   // PvP cross-check: every pilot kill comes from a pilot death in the same match.
   // Deaths can be higher (hazards, crashes), but kills can never be higher than deaths.
-  if (mode !== 'coop' && mode !== 'survival' && totalKills > totalDeaths) return { ok: false, reason: 'kills_exceed_deaths' };
-  if (mode === 'coop') {
+  if (mode !== 'coop' && mode !== 'survival' && mode !== 'raid' && totalKills > totalDeaths) return { ok: false, reason: 'kills_exceed_deaths' };
+  // Raid runs follow the Mine Run escape rules: break the relays, kill the Leviathan, escape.
+  if (mode === 'coop' || mode === 'raid') {
     const escaped = players.filter((p) => p?.escaped).length;
     if (outcome === 'complete' && escaped < 1) return { ok: false, reason: 'complete_without_escape' };
     if (outcome === 'complete' && duration < 8) return { ok: false, reason: 'too_fast_to_escape' };
@@ -509,6 +518,7 @@ export const KEY_ACTIONS = [
   { id: 'mapHold', label: 'Hold map', def: 'Tab' },
   { id: 'revive', label: 'Revive ally', def: 'KeyR' },
   { id: 'ping', label: 'Ping location', def: 'KeyV' },
+  { id: 'ultimate', label: 'Ship ultimate', def: 'KeyB' },
   { id: 'chat', label: 'Open chat', def: 'Enter' },
 ];
 export const KEY_ACTION_IDS = KEY_ACTIONS.map((a) => a.id);
@@ -567,7 +577,7 @@ export function pickOpenRoom(rooms) {
 // Build the offline progress import payload from local runs (max 30).
 // The server recomputes XP from these fields with runXp().
 export function offlineImportRuns(runs, pid = '') {
-  const modes = ['coop', 'anarchy', 'team', 'survival'];
+  const modes = ['coop', 'anarchy', 'team', 'survival', 'raid'];
   const out = [];
   for (const run of Array.isArray(runs) ? runs : []) {
     if (!run || typeof run !== 'object') continue;
@@ -581,7 +591,7 @@ export function offlineImportRuns(runs, pid = '') {
       escaped: me.escaped, won: run.won,
     };
     if (!modes.includes(entry.mode)) continue;
-    const pve = entry.mode === 'coop' || entry.mode === 'survival';
+    const pve = entry.mode === 'coop' || entry.mode === 'survival' || entry.mode === 'raid';
     // Expedition runs carry the cleared-mine count so the server can award the same bonus XP.
     const exp = entry.expedition && typeof entry.expedition === 'object' && !Array.isArray(entry.expedition) ? entry.expedition : null;
     const expLen = exp ? Number(exp.length) : 0;
@@ -596,7 +606,7 @@ export function offlineImportRuns(runs, pid = '') {
       score: clampNum(Math.floor(Number(entry.score) || 0), 0, 10000000),
       kills: clampNum(Math.floor(Number(entry.kills) || 0), 0, 999),
       duration: clampNum(Math.floor(Number(entry.duration) || 0), 0, 7200),
-      escaped: entry.mode === 'coop' && !!entry.escaped,
+      escaped: (entry.mode === 'coop' || entry.mode === 'raid') && !!entry.escaped,
       won: !pve && !!entry.won,
       ...(expedition ? { expedition } : {}),
     });
@@ -753,13 +763,13 @@ export const PARTY_CODE_RE = /^[A-Z0-9]{6}$/;
 export const REPLAY_VERSION = 1;
 export const REPLAY_MAX_EVENTS = 1500;
 export const REPLAY_MAX_SAMPLES = 2000;
-export const REPLAY_KINDS = ['kill', 'death', 'escape', 'relay', 'pickup', 'hazard', 'reactor', 'down', 'revive', 'objective', 'finish'];
+export const REPLAY_KINDS = ['kill', 'death', 'escape', 'relay', 'pickup', 'hazard', 'reactor', 'down', 'revive', 'objective', 'finish', 'core', 'prop'];
 function finiteNum(v) { return typeof v === 'number' && Number.isFinite(v); }
 export function validateReplayShape(replay) {
   if (!replay || typeof replay !== 'object' || Array.isArray(replay)) return { ok: false, reason: 'replay_invalid' };
   if (replay.v !== REPLAY_VERSION) return { ok: false, reason: 'replay_invalid' };
   if (!DAILY_MAPS.includes(replay.mapId)) return { ok: false, reason: 'replay_invalid' };
-  if (!['coop', 'anarchy', 'team', 'survival'].includes(replay.mode)) return { ok: false, reason: 'replay_invalid' };
+  if (!['coop', 'anarchy', 'team', 'survival', 'raid'].includes(replay.mode)) return { ok: false, reason: 'replay_invalid' };
   const dur = Number(replay.dur);
   if (!Number.isFinite(dur) || dur < 0 || dur > 7200) return { ok: false, reason: 'replay_invalid' };
   if (!Array.isArray(replay.players) || replay.players.length < 1 || replay.players.length > 8) return { ok: false, reason: 'replay_invalid' };

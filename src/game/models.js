@@ -5,6 +5,7 @@ import * as THREE from 'three';
 import {
   CELLS, CELL_BY_ID, FACE_KEYS, EXIT_POS, REACTOR_POS, LIGHT_COLORS, makeRng, hashString,
 } from './level.js';
+import { PROPS, LEVIATHAN } from '../shared/epic.js';
 
 const TAU = Math.PI * 2;
 const texCache = new Map();
@@ -947,6 +948,52 @@ export function createBotVisual(kind) {
     dispenser.rotation.x = Math.PI / 2; dispenser.position.z = 2.2; group.add(dispenser);
     const eyeS = makeGlowSprite('#d9ffb8', 1.7, 0.9); eyeS.position.set(0, 0.1, -2.15); group.add(eyeS);
     const glow = makeGlowSprite('#9dff6a', 3.0, 0.5); glow.position.set(0, 0, 0.4); group.add(glow);
+  } else if (kind === 'leviathan') {
+    // Leviathan raid boss: armored serpent-mech with a furnace core (front = -Z). Built at about
+    // LEVIATHAN.radius / 1.85 so the game's standard 1.85 boss scale renders it at LEVIATHAN.radius.
+    radius = LEVIATHAN.radius / 1.85; eyeColor = LEVIATHAN.eyeColor;
+    const armor = sharedMat(0x3a2a30, { roughness: 0.42, metalness: 0.82 });
+    const hot = emissiveMat(LEVIATHAN.eyeColor, 1, { transparent: true, opacity: 0.95 });
+    const head = new THREE.Mesh(new THREE.DodecahedronGeometry(1.55, 0), armor);
+    head.scale.set(1.35, 1.0, 1.5); head.position.z = -3.35; group.add(head);
+    const jaw = new THREE.Mesh(new THREE.ConeGeometry(0.95, 1.9, 6), dark);
+    jaw.rotation.x = -Math.PI / 2; jaw.position.set(0, -0.45, -4.55); group.add(jaw);
+    for (const s of [-1, 1]) {
+      const mandible = new THREE.Mesh(new THREE.ConeGeometry(0.34, 2.3, 5), steel);
+      mandible.rotation.x = -Math.PI / 2; mandible.rotation.z = s * 0.4;
+      mandible.position.set(s * 1.35, -0.15, -4.35); group.add(mandible);
+      const horn = new THREE.Mesh(new THREE.ConeGeometry(0.28, 1.7, 5), steel);
+      horn.position.set(s * 1.15, 1.1, -2.8); horn.rotation.x = -0.5; horn.rotation.z = s * -0.35; group.add(horn);
+      const brow = new THREE.Mesh(new THREE.SphereGeometry(0.3, 10, 8), eye(0xfff0d8));
+      brow.position.set(s * 0.72, 0.42, -4.65); group.add(brow);
+      const browGlow = makeGlowSprite('#ff7a45', 1.9, 0.9); browGlow.position.set(s * 0.72, 0.42, -4.85); group.add(browGlow);
+    }
+    // Segmented body plates with glowing vents.
+    const segs = [[-1.5, 1.9, armor], [0.5, 1.7, hull], [2.25, 1.4, armor], [3.7, 1.05, dark]];
+    for (const [z, r, mat] of segs) {
+      const seg = new THREE.Mesh(new THREE.CylinderGeometry(r * 0.92, r, 1.7, 8), mat);
+      seg.rotation.x = Math.PI / 2; seg.position.z = z; group.add(seg);
+      const vent = new THREE.Mesh(new THREE.TorusGeometry(r * 0.86, 0.13, 6, 20), emissiveMat(LEVIATHAN.eyeColor, 1));
+      vent.position.z = z - 0.55; group.add(vent);
+    }
+    // Furnace core in the chest.
+    const chest = new THREE.Mesh(new THREE.IcosahedronGeometry(1.05, 0), hot);
+    chest.position.set(0, 0.15, -1.25); chest.scale.set(1.2, 1.1, 1.15); group.add(chest);
+    const chestGlow = makeGlowSprite('#ff7a45', 7.5, 0.75); chestGlow.position.set(0, 0.15, -1.7); group.add(chestGlow);
+    // Orbiting armor rings.
+    for (let i = 0; i < 3; i++) {
+      const ring = new THREE.Mesh(new THREE.TorusGeometry(2.4 + i * 0.55, 0.16, 6, 30), emissiveMat(i === 1 ? 0xffb347 : LEVIATHAN.eyeColor, 1));
+      ring.position.z = -1.4 + i * 1.7;
+      ring.rotation.set(i === 1 ? 0.4 : 0, i === 2 ? 0.5 : 0.15, 0.1);
+      group.add(ring); spin.push({ mesh: ring, ax: i * 0.4, ay: 0.9 + i * 0.3, az: i === 0 ? 0.5 : 0.15 });
+    }
+    // Dorsal spikes and rear thrust glow.
+    for (let i = 0; i < 4; i++) {
+      const spike = new THREE.Mesh(new THREE.ConeGeometry(0.34, 1.5, 4), steel);
+      spike.position.set(0, 1.75 - i * 0.18, -0.8 + i * 1.35); spike.rotation.x = 0.25; group.add(spike);
+    }
+    const tailGlow = makeGlowSprite('#ff6a3a', 5.0, 0.6); tailGlow.position.set(0, 0, 4.9); group.add(tailGlow);
+    const aura = makeGlowSprite('#ff3d1f', 11.5, 0.32); aura.position.set(0, 0, 0.5); group.add(aura);
   } else {
     // warden
     radius = 2.8; eyeColor = 0xff2f8f;
@@ -1228,6 +1275,67 @@ export function createFlareVisual() {
   g.add(core);
   const glow = makeGlowSprite('#ffd27a', 4.2, 0.95); g.add(glow);
   return g;
+}
+
+// Destructible prop: a pressure fuel tank or a banded supply crate. Centered at the origin.
+export function createPropVisual(type = 'fuel') {
+  const def = PROPS[type] || PROPS.fuel;
+  const group = new THREE.Group();
+  if (def.id === 'crate') {
+    const boxMat = sharedMat(0x6b5a33, { roughness: 0.55, metalness: 0.55 });
+    // Kept inside PROPS.crate.radius (1.8): box ±1.1, straps ±1.15, marker top 1.77.
+    const box = new THREE.Mesh(new THREE.BoxGeometry(2.2, 2.2, 2.2), boxMat);
+    group.add(box);
+    const trim = emissiveMat(def.color, 0.9);
+    const strapA = new THREE.Mesh(new THREE.BoxGeometry(2.3, 0.3, 2.3), trim); group.add(strapA);
+    const strapB = new THREE.Mesh(new THREE.BoxGeometry(0.3, 2.3, 2.3), trim); group.add(strapB);
+    const cluster = new THREE.Mesh(new THREE.BoxGeometry(1.2, 0.36, 1.2), sharedMat(0x3a3340, { roughness: 0.5, metalness: 0.7 }));
+    cluster.position.y = 1.22; group.add(cluster);
+    const marker = new THREE.Mesh(new THREE.OctahedronGeometry(0.22, 0), emissiveMat(0xffe066, 1));
+    marker.position.set(0, 1.55, 0); group.add(marker);
+    const glow = makeGlowSprite('#ffd166', 4.2, 0.4); glow.position.y = 0.3; group.add(glow);
+  } else {
+    const tankMat = sharedMat(0x4a3a36, { roughness: 0.42, metalness: 0.8 });
+    const steel = sharedMat(0x77828d, { roughness: 0.35, metalness: 0.88 });
+    // Kept inside PROPS.fuel.radius (2.2): tank ends at y ±1.875, valve top 2.16, bands radius 1.16.
+    const body = new THREE.Mesh(new THREE.CylinderGeometry(1.05, 1.05, 2.7, 12), tankMat);
+    group.add(body);
+    const capGeo = new THREE.SphereGeometry(1.05, 12, 8);
+    const top = new THREE.Mesh(capGeo, steel); top.scale.y = 0.5; top.position.y = 1.35; group.add(top);
+    const bottom = new THREE.Mesh(capGeo, steel); bottom.scale.y = 0.5; bottom.position.y = -1.35; group.add(bottom);
+    const bandMat = emissiveMat(def.color, 1);
+    for (const y of [-0.85, 0, 0.85]) {
+      const band = new THREE.Mesh(new THREE.TorusGeometry(1.07, 0.09, 6, 20), bandMat);
+      band.rotation.x = Math.PI / 2; band.position.y = y; group.add(band);
+    }
+    const valve = new THREE.Mesh(new THREE.CylinderGeometry(0.24, 0.34, 0.42, 8), steel); valve.position.y = 1.95; group.add(valve);
+    const warn = new THREE.Mesh(new THREE.OctahedronGeometry(0.3, 0), emissiveMat(0xffe066, 1)); warn.position.set(0, 0, 1.1); group.add(warn);
+    const glow = makeGlowSprite('#ff8a3d', 4.6, 0.42); glow.position.y = 0.2; group.add(glow);
+  }
+  group.userData = { type: def.id, radius: def.radius };
+  return group;
+}
+
+// Core Heist: the reactor core torn loose from the reactor, carried by a pilot. Centered at the origin.
+export function createCoreVisual() {
+  const group = new THREE.Group();
+  const coreMat = new THREE.MeshBasicMaterial({ color: 0xff5a3a, toneMapped: false }); coreMat.userData.shared = false;
+  const core = new THREE.Mesh(new THREE.IcosahedronGeometry(1.25, 1), coreMat); group.add(core);
+  const innerMat = new THREE.MeshBasicMaterial({ color: 0xfff1c9, toneMapped: false }); innerMat.userData.shared = false;
+  const inner = new THREE.Mesh(new THREE.IcosahedronGeometry(0.62, 1), innerMat); group.add(inner);
+  const cageMat = new THREE.MeshBasicMaterial({ color: 0xffb347, wireframe: true, transparent: true, opacity: 0.7, toneMapped: false }); cageMat.userData.shared = false;
+  const cage = new THREE.Mesh(new THREE.IcosahedronGeometry(1.7, 1), cageMat); group.add(cage);
+  const ringMat = new THREE.MeshBasicMaterial({ color: 0xffd166, toneMapped: false }); ringMat.userData.shared = false;
+  const rings = [];
+  for (let i = 0; i < 2; i++) {
+    const ring = new THREE.Mesh(new THREE.TorusGeometry(2.1 + i * 0.35, 0.12, 8, 34), ringMat);
+    ring.rotation.set(i ? 1.1 : Math.PI / 2.2, i ? 0.5 : 0, 0.3);
+    group.add(ring); rings.push(ring);
+  }
+  const glow = makeGlowSprite('#ff7a3d', 9.5, 0.75); group.add(glow);
+  const halo = makeGlowSprite('#ffd166', 5.6, 0.55); group.add(halo);
+  group.userData = { core, inner, cage, rings, glow, halo, radius: 2.4, kind: 'core' };
+  return group;
 }
 
 // Animated pickup bob + rotation, called per frame.

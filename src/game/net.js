@@ -72,6 +72,7 @@ async function request(path, { method = 'GET', body = undefined, timeoutMs = 150
         replay_too_large: 'The replay data was too large to save.',
         replay_not_found: 'No replay is saved for that match.',
         replay_mismatch: 'The replay does not match the reported result.',
+        community_raid_unavailable: 'The community raid is not available right now.',
         forbidden: 'You cannot do that.',
       };
       throw new ApiError(messages[code] || `Request failed (${res.status}).`, res.status, code);
@@ -89,6 +90,7 @@ export const api = {
   listRooms: () => request('/api/rooms'),
   createRoom: (payload) => request('/api/rooms', { method: 'POST', body: payload }),
   joinRoom: (code, payload) => request(`/api/rooms/${encodeURIComponent(code)}/join`, { method: 'POST', body: payload }),
+  spectateRoom: (code) => request(`/api/rooms/${encodeURIComponent(code)}/spectate`, { method: 'POST', body: {} }),
   getRoom: (code) => request(`/api/rooms/${encodeURIComponent(code)}`),
   leaveRoom: (code) => request(`/api/rooms/${encodeURIComponent(code)}/leave`, { method: 'POST', body: {} }),
   startRoom: (code) => request(`/api/rooms/${encodeURIComponent(code)}/start`, { method: 'POST', body: {} }),
@@ -114,6 +116,7 @@ export const api = {
   dailyFinish: (payload) => request('/api/daily/finish', { method: 'POST', body: payload }),
   publicStats: () => request('/api/public/stats'),
   watch: () => request('/api/watch'),
+  communityRaid: () => request('/api/community-raid'),
   voiceIce: () => request('/api/voice/ice'),
   blocks: () => request('/api/blocks'),
   blockPilot: (payload) => request('/api/blocks', { method: 'POST', body: payload }),
@@ -160,10 +163,12 @@ export const api = {
 
 // Thin wrapper around the managed Freebuff realtime socket.
 export class RoomSocket {
-  constructor({ code, onMessage, onStatus }) {
+  constructor({ code, onMessage, onStatus, ticketUrl }) {
     this.code = code;
     this.onMessage = onMessage;
     this.onStatus = onStatus;
+    // Spectators renew their read-only ticket through /api/rooms/:code/spectate instead of /api/realtime/ticket.
+    this.ticketUrl = ticketUrl || '';
     this.conn = null;
     this.status = 'idle';
     this.lastPresence = null;
@@ -172,6 +177,7 @@ export class RoomSocket {
   connect() {
     if (this.conn) return;
     this.conn = connectRealtime({
+      ...(this.ticketUrl ? { ticketUrl: this.ticketUrl } : {}),
       room: `room:${this.code}`,
       // In a hosted VM preview the page is https while the local helper is loopback;
       // route its socket through the app Worker so the browser only needs same-origin wss.

@@ -6,9 +6,10 @@ import {
 import {
   OBJECTIVE_IDS, BOSS, HAZARD_TYPES, DRILL_SECONDS, BLACKBOX_RADIUS, INTEL, normalizeModifier, crewScale,
 } from '../shared/features.js';
+import { PROPS, HEIST, LEVIATHAN, SUDDEN_DEATH, leviathanHp } from '../shared/epic.js';
 
 // PvE modes share crew scaling, robot respawns and the optional intel objective.
-export function isPveMode(mode) { return mode === 'coop' || mode === 'survival'; }
+export function isPveMode(mode) { return mode === 'coop' || mode === 'survival' || mode === 'raid'; }
 
 // ---------------------------------------------------------------------------
 // Abyss Mine (classic 17-room expedition)
@@ -558,7 +559,7 @@ export function createWorld(seed, mode = 'coop', difficulty = 'pilot', options =
   const diff = DIFFICULTIES[difficulty] || DIFFICULTIES.pilot;
   const opts = typeof options === 'string' ? { mapId: options } : (options || {});
   const rules = opts.rules || {};
-  const map = getMapDef(opts.mapId) || MAP_DEFS[mode === 'coop' ? 'abyss' : 'arena'];
+  const map = getMapDef(opts.mapId) || MAP_DEFS[mode === 'coop' || mode === 'raid' ? 'abyss' : 'arena'];
   const cells = map.cells.map((c) => ({ ...c, c: [...c.c], h: [...c.h], portals: { ...c.portals } }));
   const cellById = Object.fromEntries(cells.map((c) => [c.id, c]));
   const nav = buildNav(cells);
@@ -624,6 +625,38 @@ export function createWorld(seed, mode = 'coop', difficulty = 'pilot', options =
         optional: false, wave: true, dormant: true,
       });
     }
+  } else if (mode === 'raid') {
+    // Leviathan Raid: one dormant Leviathan plus dormant escorts, woken by the host.
+    const rc = cellById[map.reactorCell] || cells[cells.length - 1];
+    const keepIn = (p, pad) => [
+      Math.max(rc.c[0] - rc.h[0] + pad, Math.min(rc.c[0] + rc.h[0] - pad, p[0])),
+      Math.max(rc.c[1] - rc.h[1] + pad, Math.min(rc.c[1] + rc.h[1] - pad, p[1])),
+      Math.max(rc.c[2] - rc.h[2] + pad, Math.min(rc.c[2] + rc.h[2] - pad, p[2])),
+    ];
+    const ring = Math.min(Math.max(0, Math.min(rc.h[0], rc.h[2]) - 4), Math.max(9.6, Math.min(rc.h[0], rc.h[2]) * 0.52));
+    const leviathanHome = keepIn([
+      map.reactorPos[0] - ring * 0.65,
+      map.reactorPos[1] + Math.min(4, rc.h[1] * 0.25),
+      map.reactorPos[2] - ring * 0.75,
+    ], 3.5);
+    botDefs.push({
+      kind: LEVIATHAN.kind, boss: true, dormant: true, raid: true, cell: rc.id, home: leviathanHome,
+      maxHp: leviathanHp(rules.crew || 1), optional: false,
+    });
+    const escortKinds = ['wasp', 'drone'];
+    for (let i = 0; i < LEVIATHAN.adds.escorts; i++) {
+      const kind = escortKinds[i % escortKinds.length];
+      const a = (i / LEVIATHAN.adds.escorts) * Math.PI * 2 + 0.7;
+      const home = keepIn([
+        map.reactorPos[0] + Math.cos(a) * ring,
+        map.reactorPos[1] + (i % 2 ? 3.2 : -2.6),
+        map.reactorPos[2] + Math.sin(a) * ring,
+      ], 3.5);
+      botDefs.push({
+        kind, dormant: true, raidAdd: true, cell: rc.id, home,
+        maxHp: Math.round(BOT_TYPES[kind].hp * diff.hp * crewMul.robotHp), optional: false,
+      });
+    }
   } else if (botCount > 0) {
     const kinds = ['drone', 'wasp', 'driller', 'stinger', 'bulwark', 'seeder', 'wasp', 'drone'];
     for (let i = 0; i < botCount; i++) {
@@ -641,13 +674,23 @@ export function createWorld(seed, mode = 'coop', difficulty = 'pilot', options =
     }
   }
   // Mission rules: objective, multi-phase boss and environmental hazards.
-  const objective = mode === 'coop' && OBJECTIVE_IDS.includes(rules.objective) ? rules.objective : 'core';
+  const objective = mode === 'coop' && (OBJECTIVE_IDS.includes(rules.objective) || rules.objective === HEIST.id) ? rules.objective : 'core';
   const bossEnabled = mode === 'coop' && rules.boss !== false && rules.boss !== 0;
   const hazardsEnabled = rules.hazards !== false && rules.hazards !== 0;
   if (bossEnabled) {
     const rc = cellById[map.reactorCell] || cells[cells.length - 1];
     const home = [rc.c[0] - rc.h[0] * 0.42, rc.c[1] + rc.h[1] * 0.3, rc.c[2] - rc.h[2] * 0.4];
     botDefs.push({ kind: BOSS.kind, boss: true, cell: rc.id, home, maxHp: Math.round(BOT_TYPES[BOSS.kind].hp * diff.hp * BOSS.hpMult * crewMul.robotHp), optional: false });
+  }
+  // Sudden Death: Survival's last wave wakes a dormant Core Warden Prime boss (the host wakes it).
+  if (mode === 'survival') {
+    const rc = cellById[map.reactorCell] || cells[cells.length - 1];
+    const home = [rc.c[0] + rc.h[0] * 0.45, rc.c[1] + rc.h[1] * 0.25, rc.c[2] + rc.h[2] * 0.45];
+    botDefs.push({
+      kind: SUDDEN_DEATH.bossKind, boss: true, dormant: true, suddenDeath: true, cell: rc.id, home,
+      maxHp: Math.round(BOT_TYPES[SUDDEN_DEATH.bossKind].hp * diff.hp * SUDDEN_DEATH.bossHpMult * crewMul.robotHp),
+      optional: false,
+    });
   }
   // Wingman drones: allied escort bots for PvE modes, launched with the crew.
   if (wingmen > 0) {
@@ -662,6 +705,8 @@ export function createWorld(seed, mode = 'coop', difficulty = 'pilot', options =
     }
   }
   botDefs.forEach((b, i) => { b.id = i; });
+  const suddenBossDef = botDefs.find((b) => b.suddenDeath);
+  const suddenDeathBossId = suddenBossDef ? suddenBossDef.id : null;
 
   const startSpawns = map.startSpawns.map((s) => ({ p: [...s.p], q: [...s.q] }));
   const arenaSpawns = map.arenaSpawns.map((p) => [...p]);
@@ -669,7 +714,7 @@ export function createWorld(seed, mode = 'coop', difficulty = 'pilot', options =
 
   // Shield relays protect the reactor with a damage shield until both are destroyed.
   const reactorCell = cellById[map.reactorCell] || cells[cells.length - 1];
-  const relaysEnabled = mode === 'coop' && rules.relays !== false && objective !== 'drill';
+  const relaysEnabled = mode === 'raid' ? true : (mode === 'coop' && rules.relays !== false && objective !== 'drill');
   const relays = relaysEnabled ? [-1, 1].map((s, i) => ({
     id: i, hp: 120, maxHp: 120, alive: true,
     pos: [
@@ -688,6 +733,11 @@ export function createWorld(seed, mode = 'coop', difficulty = 'pilot', options =
     const sc = cells.find((c) => c.kind === 'start') || cells[0];
     return { cell: sc.id, pos: [sc.c[0] + sc.h[0] * 0.45, sc.c[1] - sc.h[1] * 0.3, sc.c[2] - sc.h[2] * 0.25], radius: 30, seconds: DRILL_SECONDS };
   })() : null;
+  // Core Heist: the loose reactor core a pilot must carry to the landing bay.
+  const core = objective === HEIST.id ? {
+    pos: [map.reactorPos[0], map.reactorPos[1] - 2, map.reactorPos[2] + Math.min(6, reactorCell.h[2] * 0.3)],
+    active: false, radius: HEIST.pickupRadius,
+  } : null;
 
   // Optional bonus objective: a hidden intel core in a side room, away from the main objective.
   let intel = null;
@@ -729,6 +779,61 @@ export function createWorld(seed, mode = 'coop', difficulty = 'pilot', options =
     }
   }
 
+  // Destructible props: fuel tanks and supply crates inside rooms, clear of hazards and key points.
+  // Placed from a separate seeded RNG so existing modes keep their old layouts exactly.
+  const props = [];
+  if (mode === 'coop' || mode === 'raid' || mode === 'survival' || mode === 'anarchy' || mode === 'team') {
+    const propRng = makeRng((Number(seed) ^ 0x5070c0de) >>> 0);
+    const fuelCount = Math.round(PROPS.count * PROPS.fuelShare);
+    const propCells = cells.filter((c) => c.kind !== 'start' && c.kind !== 'tunnel' && c.kind !== 'reactor');
+    const candidates = (relaxed) => {
+      const out = [];
+      for (const cell of propCells) {
+        const margin = relaxed ? 3.5 : 5;
+        for (const fx of [-0.72, -0.36, 0, 0.36, 0.72]) {
+          for (const fz of [-0.72, -0.36, 0, 0.36, 0.72]) {
+            for (const fy of [-0.25, 0.2]) {
+              const x = cell.c[0] + fx * Math.max(0, cell.h[0] - margin);
+              const y = cell.c[1] + fy * Math.max(0, cell.h[1] - margin);
+              const z = cell.c[2] + fz * Math.max(0, cell.h[2] - margin);
+              const dist = (p) => Math.hypot(x - p[0], y - p[1], z - p[2]);
+              if (dist(map.reactorPos) <= (relaxed ? 8.5 : 12)) continue;
+              if (dist(map.exitPos) <= (relaxed ? 6 : 9)) continue;
+              if (relays.some((r) => Math.hypot(x - r.pos[0], y - r.pos[1], z - r.pos[2]) <= (relaxed ? 5.5 : 7))) continue;
+              if (hazards.some((h) => h.cell === cell.id && dist(h.pos) <= h.radius + (relaxed ? 3.2 : 5.2))) continue;
+              if (core && dist(core.pos) <= 5) continue;
+              out.push([x, y, z, cell.id]);
+            }
+          }
+        }
+      }
+      return out;
+    };
+    const place = (strictGap) => {
+      const pool = candidates(!strictGap);
+      for (let i = pool.length - 1; i > 0; i--) {
+        const j = Math.floor(propRng() * (i + 1));
+        [pool[i], pool[j]] = [pool[j], pool[i]];
+      }
+      while (props.length < PROPS.count && pool.length) {
+        const type = props.length < fuelCount ? 'fuel' : 'crate';
+        const def = PROPS[type];
+        const gap = strictGap ? def.radius + 4.5 : def.radius + 1.2;
+        let idx = -1;
+        for (let i = 0; i < pool.length; i++) {
+          const c = pool[i];
+          if (props.some((p) => Math.hypot(c[0] - p.pos[0], c[1] - p.pos[1], c[2] - p.pos[2]) <= gap)) continue;
+          idx = i; break;
+        }
+        if (idx < 0) break;
+        const [x, y, z, cellId] = pool.splice(idx, 1)[0];
+        props.push({ id: `prop-${props.length}`, type, cell: cellId, pos: [x, y, z], hp: def.hp, maxHp: def.hp });
+      }
+    };
+    place(true);
+    if (props.length < PROPS.count) place(false);
+  }
+
   const roomLights = cells.filter((c) => c.kind !== 'tunnel').map((c) => ({
     cell: c.id, pos: [...c.c], color: LIGHT_COLORS[c.kind] || 0x88bbff,
   }));
@@ -744,6 +849,7 @@ export function createWorld(seed, mode = 'coop', difficulty = 'pilot', options =
     exitPos: [...map.exitPos], exitCellId: map.exitCell,
     relays, relaysEnabled,
     objective, bossEnabled, hazardsEnabled, hazards, blackbox, drill, intel,
+    raid: mode === 'raid', props, core, suddenDeathBossId,
     modifier, maxShield: modifier === 'shield' ? 55 : SHIP_MAX_SHIELD,
     hazardDamageMult: modifier === 'hazard' ? 1.5 : 1,
     crewScale: scale, wingmen,
