@@ -15,7 +15,7 @@ The community digest script reads public data from `GET /api/community/digest`. 
 
 ## Setup steps
 
-1. **Discord server and invite.** Create the server, make a permanent invite, then set `COMMUNITY_DISCORD_URL` in `src/client/main.js` (near the top, line 55) to that invite URL. Rebuild and deploy. The hero button stays hidden while the value is empty.
+1. **Discord server and invite.** Create the server, make a permanent invite, then set `COMMUNITY_DISCORD_URL` in `src/client/main.js` (near the top) to that invite URL. Rebuild and deploy. The hero button stays hidden while the value is empty.
 2. **Discord webhook.** In the channel for the announcements, open *Edit Channel → Integrations → Webhooks → New Webhook*. Copy the webhook URL. Add it as a GitHub repository secret named `DISCORD_WEBHOOK_URL` (*Settings → Secrets and variables → Actions*).
 3. **Worker secret for push reminders.** Generate a random string (for example `openssl rand -hex 24`). Add the same value in two places:
    - GitHub repository secret `CRON_SECRET`.

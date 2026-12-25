@@ -8,23 +8,29 @@ Prepared December 2026. Companion file: [portal-submission.md](portal-submission
 
 ## 1. Fact sheet
 
-**One-line pitch:** Deep Descent is a free browser 6DOF mine shooter: fly a ship through hostile underground mines with up to eight pilots, break the reactor and escape the meltdown.
+**One-line pitch:** Deep Descent is a free browser 6DOF mine shooter: fly a ship through hostile underground mines with up to eight pilots, raid the Leviathan, pull off a Core Heist, fire ship ultimates, break the reactor and escape the meltdown.
 
 **Description (3 sentences):**
-Deep Descent is a browser-based 3D six-degrees-of-freedom (6DOF) shooter inspired by classic Descent games. Fly with a crew in Mine Run co-op, defend the reactor in Survival, or fight free-for-all and squad battles in Anarchy modes. Play now in your browser with no account, or sign in with Freebuff for online rooms, friends and saved progress.
+Deep Descent is a browser-based 3D six-degrees-of-freedom (6DOF) shooter inspired by classic Descent games. Fly with a crew in Mine Run co-op, wake and kill the Leviathan in Leviathan Raid, defend the reactor in Survival, or fight free-for-all and squad battles in Anarchy. Play now in your browser with no account, or sign in with Freebuff for online rooms, friends, saved progress and the weekly World Eater community raid.
 
 **Feature bullets**
 - **Mine Run (co-op, up to 8 pilots):** break two shield relays, destroy the reactor, escape before the meltdown. Revive downed allies or rebuild after 18 seconds.
+- **Leviathan Raid (co-op, up to 8 pilots):** break the shield relays to wake the Leviathan, bring it down through three phases while it calls in escorts, then escape the meltdown. Works offline and online.
 - **Anarchy (free-for-all) and Team Anarchy (Cyan Squad vs Orange Squad):** kill target, round timer, hostile bots up to 6.
-- **Survival:** ten robot waves assault the reactor; pick an upgrade card every third wave.
+- **Survival:** ten robot waves assault the reactor; wave 10 is Sudden Death, a Core Warden Prime boss with escorts. Pick an upgrade card every third wave.
+- **Core Heist (Mine Run objective):** break the relays, pull the reactor core loose and carry it to the landing bay. The carrier flies slower and the reactor cannot be destroyed instead.
+- **Ship ultimates:** damage dealt charges a meter. When it is full, press `B` to fire your class ultimate: Scout Phase Dash, Vanguard Aegis Dome or Juggernaut Quake Slam.
+- **Weapon evolutions and finisher cam:** a weapon that reaches level 5 evolves for the rest of the run (for example Pulse Laser becomes Twin Storm and Railgun becomes Nova Lance). The deciding blow in a match gets a short slow-motion finisher shot.
+- **Mine events and props:** blackout, cave-in, gravity surge and lava surge events in PvE matches. Fuel tanks explode when shot and supply crates pay score.
+- **Weekly community raid:** every UTC week all pilots share one boss, the World Eater. Each finished online run with a verified replay deals damage to its health pool; 2,500 damage in a week earns the World Eater badge. The home screen shows its health and top contributors.
 - **5 mine layouts:** Abyss Mine (17 rooms), Foundry Ring, Crossfire, Glass Trench and Cinder Spire.
-- **Objectives and boss:** Core Run, Black Box, Hold the Drill, mine hazards and the optional three-phase Core Warden Prime boss.
+- **Objectives and boss:** Core Run, Black Box, Hold the Drill, Core Heist, mine hazards and the optional three-phase Core Warden Prime boss.
 - **Ships and loadouts:** Scout, Vanguard, Juggernaut; Skirmisher, Breacher, Lancer; 8 weapons (Pulse Laser, Spreadfire, Plasma Cannon, Railgun, Concussion, Seeker, Proximity Mine, Swarm Pod); weapon auto-upgrades and upgrade cards.
 - **Robots:** 9 types including Stinger (kamikaze), Bulwark (flank it) and Seeder (lays mines).
 - **Wingman drones:** 0–4 allied drones that escort and shoot robots.
 - **Daily and weekly goals:** Mine of the Day, weekly community mine, share-a-seed challenges, daily/weekly challenges, monthly seasons and records.
 - **Extra modes:** Practice range, offline solo vs bots, guided first run, Flight School tutorial.
-- **Online features:** rooms with 4-letter codes, quick-play queue, parties, friends, invites, chat, pings, radio lines, vote kick, reports, blocks, browser notifications.
+- **Online features:** rooms with 4-letter codes, quick-play queue, parties, friends, invites, chat, pings, radio lines, vote kick, reports, blocks, browser notifications, drop-in to running co-op and raid rooms, and 3D spectate.
 - **Replays and sharing:** 2D replay viewer, result card PNG, share links (`/s/CODE`).
 - **Accessibility and options:** 3 languages (English, Spanish, Portuguese), colour palettes, key remapping, gamepad support, touch controls, HUD scale, text size, screen shake toggle, Performance/Quality presets.
 - **Offline:** installable web app, plus desktop builds for Windows, Linux and macOS (the desktop app now carries the game files and falls back to offline mode when the site cannot be reached).
@@ -42,6 +48,7 @@ Deep Descent is a browser-based 3D six-degrees-of-freedom (6DOF) shooter inspire
 | Left / right mouse | Fire primary / secondary |
 | `1` `2` `3` `4`, `X` | Select primary, cycle secondary |
 | `F` | Flare |
+| `B` | Fire your ship's ultimate when the meter is full |
 | `Tab` or `M` | Tactical map |
 | `V`, `Z` `G` `H` `J` | Location ping, quick radio |
 | `Enter` | Crew chat |
@@ -55,22 +62,24 @@ Deep Descent is a browser-based 3D six-degrees-of-freedom (6DOF) shooter inspire
 **Facts you can quote**
 - Free in the browser, no download and no account needed to start playing.
 - Runs on WebGL in modern desktop and mobile browsers; keyboard/mouse, gamepad and touch controls.
-- The game ships with no external model or audio files: visuals and audio are generated at runtime in code. The browser bundle is one `app.js` of about 1 MB, plus styles, fonts and icons.
-- The desktop app is a thin Electron window (~2 MB of bundled game files) for Windows (x64), Linux (x64) and macOS (Intel and Apple silicon). Builds are not code-signed (SmartScreen/macOS Gatekeeper warnings are expected; see the README).
-- Online play uses Freebuff sign-in. Offline solo, the practice range, Flight School and the guided first run need no account.
+- The game ships with no external model or audio files: visuals and audio are generated at runtime in code. The browser bundle is one `app.js` of about 1.2 MB, plus styles, fonts and icons.
+- The desktop app is a thin Electron window with the game files bundled for offline play, for Windows (x64), Linux (x64) and macOS (Intel and Apple silicon). Builds are not code-signed (SmartScreen/macOS Gatekeeper warnings are expected; see the README).
+- Online play uses Freebuff sign-in. Play now (guided first run), offline solo and Expedition need no account; the practice range and Flight School open from the home screen after sign-in.
+- The current web and desktop release is v1.3.0 (in-game BUILD 2.8).
 
 ---
 
-## 2. What is new in this release
+## 2. What is new in v1.3.0 (BUILD 2.8)
 
-- **Play now with no account:** the landing page's main button starts an offline mission at once. Sign-in is only for online rooms, friends and saved progress.
-- **Guided first run is the default start:** new pilots go straight into the guided Mine Run on Abyss Mine (Cadet, 2 wingmen). It now saves XP and a local record.
-- **Quick-play never leaves you alone:** if no human joins the queue in about 25 seconds, the game opens a room and launches a match with 3 wingman drones. The home screen shows how many pilots are online and lists open mines.
-- **Mine Night:** every Saturday 19:00–21:00 UTC, tied to the weekly community mine. The home screen shows a live countdown and "LIVE NOW" banner.
-- **Expedition mode (offline solo):** chain 3 mines (Descent) or 5 mines (Deep Descent) with carried-over shield damage and upgrade cards; difficulty ramps to Ace and XP grows with cleared mines.
-- **True offline desktop app:** the desktop build packs the game inside the app and switches to it when the site is unreachable. Online play still uses the live site when connected.
-- **Graphics and audio pass:** procedural panel textures, shadows on the Quality preset, and 3D positioned sound for world events.
-- **Landing media:** the landing page now has a 44-second gameplay trailer (built from real in-game captures) and six screenshots in a Media section.
+- **Leviathan Raid (co-op, up to 8 pilots):** break two shield relays to wake the Leviathan, bring it down through three phases while it calls in escorts, then escape the meltdown. Works offline and online.
+- **Core Heist (Mine Run objective):** break the relays, pull the reactor core loose and carry it to the landing bay. The carrier flies slower and the reactor cannot be destroyed instead.
+- **Ship ultimates:** damage dealt charges a meter. When it is full, press `B` to fire your class ultimate: Scout Phase Dash, Vanguard Aegis Dome or Juggernaut Quake Slam.
+- **Weapon evolutions and finisher cam:** a weapon that reaches level 5 evolves for the rest of the run (for example Pulse Laser becomes Twin Storm and Railgun becomes Nova Lance). The deciding blow in a match gets a short slow-motion finisher shot.
+- **Mine events and destructible props:** blackout, cave-in, gravity surge and lava surge events in PvE matches. Fuel tanks explode when shot and supply crates pay score.
+- **World Eater community raid:** every UTC week all pilots share one boss. Each finished online run with a verified replay deals damage to its health pool; 2,500 damage in a week earns the World Eater badge. The home screen shows its health and top contributors.
+- **Drop in and 3D spectate:** Open Mines marks running co-op and raid rooms with a free slot. Press Drop in to join in progress, or Watch live to spectate in 3D without taking a crew slot.
+- **Sudden Death:** wave 10 of Survival wakes a Core Warden Prime boss and its escorts.
+- **Version:** web and desktop builds are v1.3.0 (in-game BUILD 2.8).
 
 ---
 
@@ -103,7 +112,7 @@ Rules below come from the 2026 research listed in section 8. Always re-read a su
 - Link directly to the game: https://deep-descent-x0e4wn.freebuff.site
 - Say "free in the browser, no download, no account needed to start".
 - Attach gameplay footage (video or GIF) or a real screenshot. Posting text only performs badly and breaks some subreddit rules.
-- Ready media files are in `public/assets/media/`: `deep-descent-trailer.mp4` (44 s, 1920x1080) and six 1600x900 screenshots (`screenshot-guided-run.jpg`, `screenshot-mine-flight.jpg`, `screenshot-solo-anarchy.jpg`, `screenshot-survival.jpg`, `screenshot-expedition.jpg`, `screenshot-tactical-map.jpg`). `screenshot-home.jpg` shows the new Play now landing page.
+- Ready media files are in `public/assets/media/`: `deep-descent-trailer.mp4` (44 s, 1920x1080) and six 1600x900 screenshots (`screenshot-guided-run.jpg`, `screenshot-mine-flight.jpg`, `screenshot-solo-anarchy.jpg`, `screenshot-survival.jpg`, `screenshot-expedition.jpg`, `screenshot-tactical-map.jpg`). `screenshot-home.jpg` shows the new Play now landing page. These captures predate v1.3.0 and do not show the Leviathan Raid, ultimates, mine events or World Eater; add a fresh clip or screenshots when available.
 - Do not use generated/AI art as gameplay footage for subreddits that ban AI content.
 - Post one place at a time and answer comments for a few hours.
 
@@ -111,14 +120,14 @@ Rules below come from the 2026 research listed in section 8. Always re-read a su
 - **Audience:** ~727 weekly visitors; the exact Descent/6DOF community. Recent posts include 6DOF games inspired by Descent.
 - **Rules:** no explicit self-promotion rule found. Join the community, comment for a few days, or ask the mods before posting. Do not drop a bare link.
 - **Title:** "I made a free browser 6DOF mine shooter inspired by Descent — play in your tab, no download"
-- **Body:** "Hi pilots — I grew up on Descent and built Deep Descent: 6DOF flight, mine layouts with reactor runs, shield relays, meltdown escapes, a three-phase boss, 8 weapons and 9 robot types. Co-op Mine Run takes up to 8 pilots with wingmen for empty slots; there is also Survival and free-for-all/team Anarchy. It runs in the browser (WebGL), Play now needs no account, and the weekly community mine gives everyone the same seed every week. I would love feedback from Descent veterans: flight feel, mine layouts, difficulty. Play: https://deep-descent-x0e4wn.freebuff.site — source: https://github.com/DCMiner-80/deep-descent"
+- **Body:** "Hi pilots — I grew up on Descent and built Deep Descent: 6DOF flight, mine layouts with reactor runs, shield relays, meltdown escapes, a three-phase boss, 8 weapons and 9 robot types. The v1.3.0 update adds a Leviathan Raid (wake it, kill it through three phases, escape), the Core Heist objective, ship ultimates on B, weapon evolutions at level 5, mine events and exploding fuel tanks. Co-op Mine Run takes up to 8 pilots with wingmen for empty slots; there is also Survival and free-for-all/team Anarchy, plus a weekly online World Eater boss that all pilots damage together. It runs in the browser (WebGL), Play now needs no account, and the weekly community mine gives everyone the same seed every week. I would love feedback from Descent veterans: flight feel, mine layouts, difficulty. Play: https://deep-descent-x0e4wn.freebuff.site — source: https://github.com/DCMiner-80/deep-descent"
 - **Attach:** 30–60 s gameplay clip or GIF (relay run and meltdown escape), plus 2–3 screenshots.
 
 ### r/WebGames — direct browser game
 - **Audience:** ~19K weekly visitors.
 - **Rules:** direct browser-playable link only; title must start with the game's name; at most one verification step (Play now must not require sign-in); no AI-generated games; 3 months between reposts.
 - **Title:** "Deep Descent — free 6DOF mine shooter, play in your browser with no download"
-- **Body:** "Deep Descent is a free browser 3D 6DOF mine shooter. Press Play now and you are flying — no account, no download. Crew up for co-op Mine Run (up to 8 pilots, or wingmen when no one joins), hold the reactor in Survival, or fight in Anarchy. There is a guided first run for new pilots, a practice range, gamepad and touch controls, and a weekly community mine. Online rooms use a free Freebuff sign-in; offline solo does not. Play: https://deep-descent-x0e4wn.freebuff.site"
+- **Body:** "Deep Descent is a free browser 3D 6DOF mine shooter. Press Play now and you are flying — no account, no download. Crew up for co-op Mine Run (up to 8 pilots, or wingmen when no one joins), wake and kill the Leviathan in Leviathan Raid, hold the reactor in Survival, or fight in Anarchy. The v1.3.0 update adds a Core Heist objective, ship ultimates on B, weapon evolutions, mine events and exploding fuel tanks. There is a guided first run for new pilots, gamepad and touch controls, a weekly community mine and the weekly World Eater boss (online). Online rooms use a free Freebuff sign-in; offline solo does not. Play: https://deep-descent-x0e4wn.freebuff.site"
 - **Attach:** gameplay GIF (controls and shooting) in the post.
 - **Note:** must be free and playable right now; single verification step only.
 
@@ -126,21 +135,21 @@ Rules below come from the 2026 research listed in section 8. Always re-read a su
 - **Audience:** ~28K weekly visitors.
 - **Rules:** free build playable now; include your role; direct game link; one post per month per project.
 - **Title:** "[Browser] Deep Descent — free 6DOF mine shooter, co-op for up to 8 pilots"
-- **Body:** "I am the developer. Deep Descent is a free browser 6DOF shooter: fly through underground mines, destroy shield relays and the reactor, then escape the meltdown. Play solo offline with wingmen, or sign in to crew up in online rooms. It has 5 mines, 4 modes, Survival waves, bosses, hazards, upgrade cards, daily and weekly mines, and an Expedition mode that chains 3 or 5 mines with carried-over gear. Play now (no account): https://deep-descent-x0e4wn.freebuff.site"
+- **Body:** "I am the developer. Deep Descent is a free browser 6DOF shooter: fly through underground mines, destroy shield relays and the reactor, then escape the meltdown. Play solo offline with wingmen, or sign in to crew up in online rooms. It has 5 mines and 5 online modes (Mine Run, Leviathan Raid, Anarchy, Team Anarchy, Survival), ship ultimates, weapon evolutions, mine events, hazards, upgrade cards, daily and weekly mines, an Expedition mode that chains 3 or 5 mines, and a weekly online World Eater boss for all pilots. Play now (no account): https://deep-descent-x0e4wn.freebuff.site"
 - **Attach:** gameplay clip or 2–3 screenshots.
 
 ### r/indiegames — gameplay media required
 - **Audience:** ~71K weekly visitors, 4.4K contributions.
 - **Rules:** promotion must include an image, GIF or video of gameplay; at most 2 posts per week; devlogs, marketing commentary, social-channel promotion and generative-AI posts are banned. Keep the post about the game itself.
 - **Title:** "Deep Descent — a free 6DOF mine shooter in your browser"
-- **Body:** "Deep Descent is a browser 3D 6DOF shooter inspired by classic Descent. Fly a ship through five underground mines, break shield relays, destroy the reactor and escape the 90-second meltdown with your crew. It has 4 modes (Mine Run co-op for 8, Anarchy, Team Anarchy, Survival), 9 robot types, 8 weapons, upgrade cards, a three-phase boss, and a weekly community mine. Free to play, no download, no account needed for offline play. Play: https://deep-descent-x0e4wn.freebuff.site"
+- **Body:** "Deep Descent is a browser 3D 6DOF shooter inspired by classic Descent. Fly a ship through five underground mines, break shield relays, destroy the reactor and escape the 90-second meltdown with your crew. It has 5 online modes (Mine Run co-op for 8, Leviathan Raid, Anarchy, Team Anarchy, Survival), 9 robot types, 8 weapons, upgrade cards, a three-phase boss, ship ultimates, weapon evolutions, mine events, and a weekly online World Eater community raid. Free to play, no download, no account needed for offline play. Play: https://deep-descent-x0e4wn.freebuff.site"
 - **Attach:** 30–60 s gameplay video or GIF (required).
 
 ### r/IndieGaming — larger showcase
 - **Audience:** ~195K weekly visitors, 8.8K contributions.
 - **Rules:** account at least one week old with posting history; promotional posts limited to one every two weeks; include context; follow the sub's self-promotion rules.
 - **Title:** "Deep Descent — 6DOF mine combat in the browser (free, co-op up to 8)"
-- **Body:** "I built a browser 6DOF shooter inspired by Descent: mine layouts with reactors, relays and meltdown escapes, 9 robot types, 8 weapons, wingman drones, and a co-op mode for up to 8 pilots. Also Survival and PvP. The whole thing runs in a tab with WebGL, has an offline solo mode and a guided first run. Play: https://deep-descent-x0e4wn.freebuff.site"
+- **Body:** "I built a browser 6DOF shooter inspired by Descent: mine layouts with reactors, relays and meltdown escapes, 9 robot types, 8 weapons, wingman drones, and a co-op mode for up to 8 pilots. The v1.3.0 update adds a Leviathan Raid, Core Heist, ship ultimates, weapon evolutions, mine events and a weekly online World Eater boss that all pilots damage together. Also Survival and PvP. The whole thing runs in a tab with WebGL, has an offline solo mode and a guided first run. Play: https://deep-descent-x0e4wn.freebuff.site"
 - **Attach:** gameplay trailer clip + 2–3 screenshots.
 - **Note:** only post if the account meets the age/history rule.
 
@@ -148,19 +157,19 @@ Rules below come from the 2026 research listed in section 8. Always re-read a su
 - **Audience:** ~22K weekly visitors.
 - **Rules:** developers are welcome to share FPS games with context and a flair; general self-promotion capped at twice a week.
 - **Title:** "[Dev] Deep Descent — free 6DOF mine shooter, co-op for 8 in the browser"
-- **Body:** "Deep Descent is a 3D 6DOF shooter in the spirit of Descent: no gravity, six axes of movement, robots in underground mines, 8 weapons and upgrade cards. The objective is to break the reactor and escape before the meltdown. Co-op runs up to 8 pilots with wingmen for empty slots; PvP and Survival are included. Browser, free, no download. Play: https://deep-descent-x0e4wn.freebuff.site"
+- **Body:** "Deep Descent is a 3D 6DOF shooter in the spirit of Descent: no gravity, six axes of movement, robots in underground mines, 8 weapons and upgrade cards. The objective is to break the reactor and escape before the meltdown. Co-op runs up to 8 pilots with wingmen for empty slots, plus a Leviathan Raid boss fight, Core Heist, ship ultimates, mine events, PvP and Survival. A new weekly online World Eater boss lets every pilot chip the same health pool. Browser, free, no download. Play: https://deep-descent-x0e4wn.freebuff.site"
 - **Attach:** gameplay clip; add developer flair.
 
 ### r/boomershooters
 - **Audience:** ~23K weekly visitors.
 - **Rules:** FPS content only; developer posts need two weeks between them; AI-generated content is banned; discussion community that allows advertising.
 - **Title:** "Deep Descent — free browser 6DOF shooter (Descent-style mine runs)"
-- **Body:** "Not a corridor shooter, but in the classic 6DOF family: fly through mine tunnels, fight 9 robot types, destroy the reactor and escape the meltdown. 5 layouts, 8 weapons, upgrade cards, a three-phase boss, solo offline or co-op for up to 8. Free in the browser. Play: https://deep-descent-x0e4wn.freebuff.site"
+- **Body:** "Not a corridor shooter, but in the classic 6DOF family: fly through mine tunnels, fight 9 robot types, destroy the reactor and escape the meltdown. 5 layouts, 8 weapons, upgrade cards, a three-phase boss, ship ultimates on B, weapon evolutions, mine events and a Leviathan Raid. Solo offline or co-op for up to 8, plus the online weekly World Eater community boss. Free in the browser. Play: https://deep-descent-x0e4wn.freebuff.site"
 - **Attach:** a short raw gameplay video (no AI-generated visuals).
 
 ### itch.io — Release announcements board
 - **Rules:** use the Release announcements board for self-promotion; other boards are not the place.
-- **Draft:** "We are live on itch! Deep Descent is a free browser 6DOF mine shooter. Play it in your browser, no download. Thanks for trying it — feedback welcome in the comments." Include the game page link and a GIF.
+- **Draft:** "We are live on itch! Deep Descent is a free browser 6DOF mine shooter — play it in your browser, no download. Version 1.3.0 adds the Leviathan Raid, Core Heist, ship ultimates, weapon evolutions, mine events and the weekly online World Eater community raid. Thanks for trying it — feedback welcome in the comments." Include the game page link and a GIF.
 - **itch page copy:** use the fact sheet above; add the controls table, screenshots, and "Play in browser" button. HTML upload: ZIP with `index.html` at the root (limits: ≤1,000 files, ≤500 MB extracted, ≤200 MB per file).
 
 ### DescentBB — 6DoF Game Development forum
@@ -206,7 +215,7 @@ Rules below come from the 2026 research listed in section 8. Always re-read a su
 >
 > Hi [Name],
 > I watched your [video/stream title] and thought [one specific detail] was great — that is the kind of crowd my game is for.
-> I made Deep Descent: a free 6DOF mine shooter that runs in the browser (no download, no key). You fly with up to 8 pilots, break a reactor, and escape the meltdown; there is also Survival and PvP.
+> I made Deep Descent: a free 6DOF mine shooter that runs in the browser (no download, no key). You fly with up to 8 pilots, break a reactor, and escape the meltdown; v1.3.0 adds a Leviathan Raid, Core Heist, ship ultimates, mine events and an online weekly World Eater boss. There is also Survival and PvP.
 > Trailer/clip: [link to the 30–60 s gameplay clip or landing page]
 > Play: https://deep-descent-x0e4wn.freebuff.site
 > No obligation at all — if you try it and like it, a short video would help a lot. Happy to answer questions or join a stream.
@@ -248,6 +257,7 @@ Do this after itch.io and the community posts, and only with a guest build (Play
 
 - [ ] Create the community Discord server; create a permanent invite; copy the URL; set it in the client `COMMUNITY_DISCORD_URL` constant (empty = link hidden); rebuild and deploy.
 - [x] Record the final gameplay clip (30–60 s) and capture 4–6 screenshots after the graphics pass; put them in the landing page media section. — Done: `public/assets/media/deep-descent-trailer.mp4` (44 s) and six screenshots, shown in the landing page Media section.
+- [ ] Refresh the landing media for v1.3.0: record a 30–60 s clip and new screenshots that show the Leviathan Raid, an ultimate, mine events and the World Eater panel; replace the files in `public/assets/media/` and update the gallery captions.
 - [ ] Create an itch.io creator account and publish the HTML5 page (ZIP of the built game with `index.html` at root); add cover, screenshots, controls and the fact sheet.
 - [ ] Post the itch.io release announcement.
 - [ ] Post in r/descent first (join or ask mods first), then r/WebGames and r/playmygame (respect each sub's frequency caps).

@@ -35,7 +35,7 @@ Windows, Linux and macOS builds are on the [Releases page](https://github.com/DC
 - **Survival:** A solo or co-op defense on any mine layout. Kill ten robot waves before they drain the reactor. Wave 10 is **Sudden Death**: a Core Warden Prime boss and its escorts. Pilots pick an upgrade card every third wave.
 - **Expedition (offline solo):** Chain 3 mines (Descent) or 5 mines (Deep Descent) in one run. Each stage has a rotating objective and modifier, rising difficulty and a boss on the final mine. Shield damage and upgrades carry to the next stage.
 - **Practice range:** A solo drill on Foundry Ring with no crew and no rankings.
-- **Offline solo:** Play Mine Run, Anarchy or Team Anarchy against bots with no account. Offline sorties save XP, unlocks, challenges and runs in this browser.
+- **Offline solo:** Play Mine Run, Leviathan Raid, Survival, Anarchy, Team Anarchy or Expedition against bots with no account. Offline sorties save XP, unlocks, challenges and runs in this browser.
 - **Offline progress import:** When you sign in on a device with offline sorties, the home screen offers a one-time import of offline XP to your account.
 - **Daily rival ghost:** Mine of the Day saves the day's best run path and plays it as a ghost ship on your next run.
 - **Named bot pilots:** Offline Anarchy and Team Anarchy use six named pilots with Cadet, Pilot and Ace skill tiers. The home screen has an **Anarchy now** button for a one-click match against five bot pilots.

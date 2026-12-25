@@ -1,7 +1,7 @@
 {
   "name": "Deep Descent",
   "short_name": "Deep Descent",
-  "description": "A six-degree-of-freedom mine shooter. Play solo against bots offline, or crew up online for co-op Mine Run and Anarchy.",
+  "description": "A free six-degree-of-freedom mine shooter. Play solo offline or crew up online for Mine Run, Leviathan Raid, Core Heist and Anarchy, with ship ultimates and a weekly World Eater boss.",
   "start_url": "./",
   "scope": "./",
   "display": "standalone",

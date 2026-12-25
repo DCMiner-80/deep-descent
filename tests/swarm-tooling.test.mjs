@@ -8,6 +8,7 @@ import { fileURLToPath } from 'node:url';
 import {
   crc32, createZipBuffer, listZipEntries, itchPageMarkdown, applyPortalIndexHtml, MAX_FILES,
 } from '../scripts/portal-pack.mjs';
+import { DICTS } from '../src/client/i18n.js';
 import {
   formatDigest, pickAutoKind, normalizeSite, mapName, modifierName, postWebhook, DEFAULT_SITE,
 } from '../scripts/discord-digest.mjs';
@@ -74,6 +75,67 @@ test('itch page copy has the upload name, credits and links', () => {
   assert.match(md, /Doug Cimini/);
   assert.match(md, /https:\/\/deep-descent-x0e4wn\.freebuff\.site/);
   assert.match(md, /42 files/);
+});
+
+test('v1.3.0 launch copy covers the expansion in the hero, home strip, launch kit and portal page', async () => {
+  const html = await read('public/index.html');
+  const kit = await read('docs/launch-kit.md');
+  const watch = await read('public/watch.html');
+  const card = await read('src/client/resultcard.js');
+  const page = itchPageMarkdown({ files: 42, bytes: 22 * 1024 * 1024, version: '1.3.0' });
+  const hero = html.slice(html.indexOf('id="hero-overlay"'), html.indexOf('id="home-overlay"'));
+  const home = html.slice(html.indexOf('id="home-overlay"'), html.indexOf('id="solo-overlay"'));
+  const terms = ['leviathan raid', 'core heist', 'ultimate', 'mine events', 'world eater'];
+
+  // Hero: current manual label, 5 online modes, ultimate key and the launcher lede.
+  assert.ok(!hero.includes('v2.7'), 'hero manual label is current');
+  assert.match(hero, /<b>5<\/b><span data-i18n="hero\.feat\.modes">online modes<\/span>/);
+  assert.match(hero, /<kbd>B<\/kbd>/);
+  const heroLede = hero.match(/data-i18n="hero\.lede">([^<]*)</);
+  assert.ok(heroLede, 'hero lede has fallback text');
+  assert.equal(heroLede[1].replace(/&amp;/g, '&'), DICTS.en['hero.lede'], 'hero fallback matches en');
+  for (const term of terms) assert.ok(DICTS.en['hero.lede'].toLowerCase().includes(term), `hero lede mentions ${term}`);
+  assert.notEqual(DICTS.es['hero.lede'], DICTS.en['hero.lede'], 'es translates the hero lede');
+  assert.notEqual(DICTS.pt['hero.lede'], DICTS.en['hero.lede'], 'pt translates the hero lede');
+
+  // Home: short What's New strip with the five expansion items, translated in all languages.
+  const stripMatch = home.match(/<section id="whats-new"[\s\S]*?<\/section>/);
+  assert.ok(stripMatch, 'home has the What\'s New strip');
+  const strip = stripMatch[0];
+  const stripKeys = [
+    'whatsNew.title', 'whatsNew.sub',
+    'whatsNew.raid.name', 'whatsNew.raid.desc', 'whatsNew.heist.name', 'whatsNew.heist.desc',
+    'whatsNew.ult.name', 'whatsNew.ult.desc', 'whatsNew.events.name', 'whatsNew.events.desc',
+    'whatsNew.eater.name', 'whatsNew.eater.desc',
+  ];
+  const fallback = new Map([...strip.matchAll(/data-i18n="([^"]+)">([^<]*)</g)].map((m) => [m[1], m[2].replace(/&amp;/g, '&')]));
+  for (const key of stripKeys) {
+    assert.ok(strip.includes(`data-i18n="${key}"`), `strip uses ${key}`);
+    assert.equal(fallback.get(key), DICTS.en[key], `strip fallback for ${key} matches en`);
+    for (const lang of ['en', 'es', 'pt']) assert.ok(DICTS[lang][key] && DICTS[lang][key].trim(), `${lang} has ${key}`);
+    assert.notEqual(DICTS.es[key], DICTS.en[key], `es translates ${key}`);
+    assert.notEqual(DICTS.pt[key], DICTS.en[key], `pt translates ${key}`);
+  }
+  for (const term of terms) assert.ok(strip.toLowerCase().includes(term), `strip mentions ${term}`);
+
+  // Launch kit and portal page copy cover the same features and state the guest limits.
+  for (const term of terms) {
+    assert.ok(kit.toLowerCase().includes(term), `launch kit mentions ${term}`);
+    assert.ok(page.toLowerCase().includes(term), `itch page copy mentions ${term}`);
+  }
+  assert.match(kit, /What is new in v1\.3\.0/);
+  assert.match(page, /v1\.3\.0/);
+  assert.match(page, /Build 2\.8/);
+  assert.match(page, /\| B \| Fire your ship's ultimate/);
+  assert.match(page, /Play now \(the guided first run\), offline solo \(including Leviathan Raid and Survival\) and Expedition work with no account/);
+  assert.doesNotMatch(page, /Flight School and Practice work with no account/);
+  assert.match(page, /Expedition stages can include Core Heist/);
+
+  // Raid is named in the records filter, watch page and result card.
+  const recMode = html.slice(html.indexOf('<select id="rec-mode">'), html.indexOf('</select>', html.indexOf('<select id="rec-mode">')));
+  assert.ok(recMode.includes('<option value="raid">Leviathan Raid</option>'), 'records filter has Raid');
+  assert.ok(watch.includes("raid: 'Leviathan Raid'"), 'watch page names Raid rooms');
+  assert.ok(card.includes("raid: 'Leviathan Raid'"), 'result card names Raid runs');
 });
 
 test('formatDigest builds daily, weekly and Minenight messages', () => {

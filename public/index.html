@@ -4,7 +4,7 @@
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
   <title>Deep Descent — 6DOF Mine Combat</title>
-  <meta name="description" content="A six-degree-of-freedom mine shooter for up to eight pilots. Crew up for a co-op reactor run or fight free-for-all Anarchy over the internet." />
+  <meta name="description" content="A free six-degree-of-freedom mine shooter for up to eight pilots. Run the reactor, raid the Leviathan, pull off a Core Heist, fire ship ultimates and fight the World Eater in your browser." />
   <meta name="theme-color" content="#050a12" />
   <link rel="manifest" href="./manifest.webmanifest" />
   <link rel="apple-touch-icon" href="./icons/icon-192.png" />
@@ -36,7 +36,7 @@
       <div class="hero-copy">
         <div class="eyebrow"><span></span> SIX-AXIS COMBAT SIMULATION // BUILD 2.8</div>
         <h1>DESCEND<br /><em>DEEPER.</em></h1>
-        <p class="lede" data-i18n="hero.lede">Pilot a six-degree-of-freedom attack ship through a live, hostile mine. Break the reactor core with your crew, fight through the meltdown, or go free-for-all in Anarchy.</p>
+        <p class="lede" data-i18n="hero.lede">Pilot a six-degree-of-freedom attack ship through a live, hostile mine. Crew up for Mine Run, a Core Heist or the Leviathan Raid, charge your ultimate, brave mine events and strike the World Eater with every pilot in the weekly community raid.</p>
         <div class="hero-actions">
           <button id="hero-play-btn" class="btn btn-primary btn-lg" type="button"><span class="btn-ico">▸</span> <span data-i18n="hero.playNow">Play now — no account</span></button>
           <button id="hero-anarchy-btn" class="btn btn-secondary btn-lg" type="button"><span class="btn-ico">▸</span> <span data-i18n="btn.anarchyNow">Anarchy now — 5 bot pilots</span></button>
@@ -51,7 +51,7 @@
           <div class="feature"><b>8</b><span data-i18n="hero.feat.pilots">pilots per mine</span></div>
           <div class="feature"><b>5</b><span data-i18n="hero.feat.maps">mine layouts</span></div>
           <div class="feature"><b>6DOF</b><span data-i18n="hero.feat.dof">full 3D flight</span></div>
-          <div class="feature"><b>3</b><span data-i18n="hero.feat.modes">online modes</span></div>
+          <div class="feature"><b>5</b><span data-i18n="hero.feat.modes">online modes</span></div>
         </div>
         <div id="hero-mine-night" class="hero-mine-night-banner">
           <span class="mine-night-badge" id="hero-mine-night-badge" data-i18n="hero.mineNightBadge">MINE NIGHT</span>
@@ -64,7 +64,7 @@
       </div>
 
       <aside class="manual-card" id="manual-card">
-        <div class="manual-head"><span>FLIGHT MANUAL</span><span class="mono dim">v2.7 / QUICK REFERENCE</span></div>
+        <div class="manual-head"><span>FLIGHT MANUAL</span><span class="mono dim">v2.8 / QUICK REFERENCE</span></div>
         <div class="manual-grid">
           <div><kbd>W</kbd><kbd>A</kbd><kbd>S</kbd><kbd>D</kbd><span>Thrust · Strafe</span></div>
           <div><kbd>Space</kbd><kbd>C</kbd><span>Ascend · Descend</span></div>
@@ -74,8 +74,10 @@
           <div><kbd>LMB</kbd><kbd>RMB</kbd><span>Primary · Missile</span></div>
           <div><kbd>1</kbd><kbd>2</kbd><kbd>3</kbd><kbd>X</kbd><span>Select weapons</span></div>
           <div><kbd>F</kbd><span>Deploy flare</span></div>
+          <div><kbd>B</kbd><span>Ship ultimate (when charged)</span></div>
           <div><kbd>Tab</kbd><kbd>M</kbd><span>Tactical map</span></div>
           <div><kbd>Enter</kbd><span>Crew chat</span></div>
+          <div><kbd>V</kbd><kbd>Z</kbd><kbd>G</kbd><kbd>H</kbd><kbd>J</kbd><span>Ping · quick radio</span></div>
         </div>
         <div class="manual-foot">No gravity. No brakes. Six ways to move, and a reactor that wants you dead.</div>
       </aside>
@@ -122,7 +124,7 @@
     </section>
 
     <footer class="hero-foot">
-      <span>CO-OP MINE RUN</span><i></i><span>ANARCHY DEATHMATCH</span><i></i><span>TEAM ANARCHY</span><i></i><span>REALTIME OVER THE INTERNET</span>
+      <span>CO-OP MINE RUN</span><i></i><span>LEVIATHAN RAID</span><i></i><span>CORE HEIST</span><i></i><span>ANARCHY DEATHMATCH</span><i></i><span>REALTIME OVER THE INTERNET</span>
     </footer>
     <footer class="credit-foot" aria-label="Credits">
       <p class="credit-by">Created By Developer: <strong>Doug Cimini</strong></p>
@@ -169,6 +171,21 @@
           <div><span data-i18n="home.kills">KILLS</span><b id="stat-kills">0</b></div>
         </div>
       </div>
+
+      <section id="whats-new" class="whats-new" aria-labelledby="whats-new-title">
+        <div class="whats-new-head">
+          <span class="panel-kicker">BUILD 2.8</span>
+          <h3 id="whats-new-title" data-i18n="whatsNew.title">WHAT'S NEW IN v1.3.0</h3>
+          <span class="whats-new-sub" data-i18n="whatsNew.sub">Five new threats and tools in the Leviathan update.</span>
+        </div>
+        <ul class="whats-new-list" role="list">
+          <li><b data-i18n="whatsNew.raid.name">LEVIATHAN RAID</b><span data-i18n="whatsNew.raid.desc">Break the relays to wake it, kill it through three phases and escape.</span></li>
+          <li><b data-i18n="whatsNew.heist.name">CORE HEIST</b><span data-i18n="whatsNew.heist.desc">Pull the core loose and carry it to the landing bay.</span></li>
+          <li><b data-i18n="whatsNew.ult.name">SHIP ULTIMATES</b><span data-i18n="whatsNew.ult.desc">Charge with damage, then press B for Phase Dash, Aegis Dome or Quake Slam.</span></li>
+          <li><b data-i18n="whatsNew.events.name">MINE EVENTS &amp; PROPS</b><span data-i18n="whatsNew.events.desc">Blackouts, cave-ins, gravity and lava surges. Shoot fuel tanks and crates.</span></li>
+          <li><b data-i18n="whatsNew.eater.name">WORLD EATER</b><span data-i18n="whatsNew.eater.desc">Every verified online run chips the shared weekly boss.</span></li>
+        </ul>
+      </section>
 
       <div class="home-grid">
         <div class="home-col home-col-left">
@@ -294,7 +311,7 @@
               <div><span class="panel-kicker">COMMUNITY RAID</span><h3 data-i18n="community.title">WORLD EATER — COMMUNITY RAID</h3></div>
               <span class="mono dim" id="community-week"></span>
             </div>
-            <p class="hint" data-i18n="community.desc">Every finished online run chips the shared health of the World Eater. Bring it down together before the week resets.</p>
+            <p class="hint" data-i18n="community.desc">Every verified online run chips the shared health of the World Eater. Bring it down together before the week resets.</p>
             <div class="community-bar-row">
               <div class="xp-bar community-bar"><div id="community-fill" class="xp-fill community-fill"></div></div>
               <span class="mono community-hp" id="community-hp"></span>
@@ -528,7 +545,7 @@
             <p class="hint" id="records-season-note"></p>
             <div class="record-filters">
               <label class="field field-small"><span>Map</span><select id="rec-map"><option value="">All maps</option><option value="abyss">Abyss Mine</option><option value="arena">Foundry Ring</option><option value="circuit">Crossfire</option><option value="trench">Glass Trench</option><option value="spire">Cinder Spire</option></select></label>
-              <label class="field field-small"><span>Mode</span><select id="rec-mode"><option value="">All modes</option><option value="coop">Mine Run</option><option value="anarchy">Anarchy</option><option value="team">Team Anarchy</option><option value="survival">Survival</option></select></label>
+              <label class="field field-small"><span>Mode</span><select id="rec-mode"><option value="">All modes</option><option value="coop">Mine Run</option><option value="raid">Leviathan Raid</option><option value="anarchy">Anarchy</option><option value="team">Team Anarchy</option><option value="survival">Survival</option></select></label>
               <label class="field field-small"><span>Season</span><select id="rec-season"><option value="">This season</option><option value="all">All time</option></select></label>
             </div>
             <div id="records-awards" class="awards-row"></div>

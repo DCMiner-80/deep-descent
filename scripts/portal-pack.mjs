@@ -176,22 +176,28 @@ export function itchPageMarkdown({ files = 0, bytes = 0, version = '' } = {}) {
 
 ## Short description
 
-A free browser 6DOF mine shooter for up to 8 pilots. Fly through underground mines, break the reactor and escape the meltdown.
+A free browser 6DOF mine shooter for up to 8 pilots. Raid the Leviathan, pull off a Core Heist, charge ship ultimates, survive mine events and escape the meltdown.
 
 ## Long description
 
-Deep Descent is a browser-based 3D six-degrees-of-freedom (6DOF) shooter inspired by classic Descent games. There is no gravity and no brakes: thrust, strafe, roll, pitch and yaw through five underground mine layouts.
+Deep Descent is a browser-based 3D six-degrees-of-freedom (6DOF) shooter inspired by classic Descent games. There is no gravity and no brakes: thrust, strafe, roll, pitch and yaw through five underground mine layouts. Version 1.3.0 (Build 2.8) adds the Leviathan Raid, Core Heist, ship ultimates, weapon evolutions, mine events and destructible props.
 
-Play solo against bot pilots with no account. Sign-in is not needed to start: press Play now and the guided first run teaches the controls. Online rooms, friends, saved progress and leaderboards use a free sign-in on the main site.
+Play solo against bot pilots with no account. Sign-in is not needed to start: press Play now and the guided first run teaches the controls. Online rooms, friends, saved progress, leaderboards and the weekly World Eater raid use a free sign-in on the main site.
 
 **Modes**
 - Mine Run: co-op for up to 8 pilots. Break the shield relays, destroy the reactor and escape before the meltdown. Revive downed allies or rebuild at the bay.
+- Leviathan Raid: co-op for up to 8 pilots. Break the shield relays to wake the Leviathan, bring it down through three phases while it calls in escorts, then escape the meltdown. Works offline and online.
 - Anarchy and Team Anarchy: free-for-all or Cyan Squad vs Orange Squad with named bot pilots when seats are open.
-- Survival: hold the reactor through ten robot waves.
+- Survival: hold the reactor through ten robot waves. Wave 10 is Sudden Death: a Core Warden Prime boss and its escorts.
 - Expedition: chain 3 or 5 mines and carry your upgrades and shield damage.
-- Practice range and Flight School: learn six-axis flight at your own pace.
+- Practice range and Flight School: learn six-axis flight at your own pace (home screen on the main site).
 
 **Features**
+- Core Heist objective: break the relays, pull the reactor core loose and carry it to the landing bay. The carrier flies slower, and the reactor cannot be destroyed instead. Playable in online Mine Run rooms on the main site, and as an Expedition stage offline.
+- Ship ultimates: damage dealt charges a meter. When it is full, press B to fire your class ultimate: Scout Phase Dash, Vanguard Aegis Dome or Juggernaut Quake Slam.
+- Weapon evolutions: a weapon that reaches level 5 evolves for the rest of the run (for example Pulse Laser becomes Twin Storm and Railgun becomes Nova Lance). The deciding blow gets a short slow-motion finisher shot.
+- Mine events and props: blackout, cave-in, gravity surge and lava surge events. Fuel tanks explode when shot and supply crates pay score.
+- World Eater community raid: on the main site, every finished online run with a verified replay deals damage to the shared weekly boss. Deal 2,500 damage in a week to earn the World Eater badge.
 - 5 mine layouts: Abyss Mine, Foundry Ring, Crossfire, Glass Trench and Cinder Spire.
 - 3 ship classes, 3 weapon loadouts, 8 weapons and upgrade cards.
 - 9 robot types, hazards, objectives and the three-phase Core Warden Prime boss.
@@ -200,7 +206,7 @@ Play solo against bot pilots with no account. Sign-in is not needed to start: pr
 - 3 languages (English, Spanish, Portuguese), colour palettes, key rebinding, gamepad and touch controls.
 - Original retro synth soundtrack and sound effects, generated at runtime.
 
-**Portal build note:** this pack is the guest build. The bundled index.html forces guest mode automatically, so no query flag is needed. Play now, offline solo modes, Survival, Expedition, Flight School and Practice work with no account. Sign-in, online rooms, the live watch link and community links are hidden or disabled in this build.
+**Portal build note:** this pack is the guest build. The bundled index.html forces guest mode automatically, so no query flag is needed. Play now (the guided first run), offline solo (including Leviathan Raid and Survival) and Expedition work with no account; Expedition stages can include Core Heist. Ship ultimates, weapon evolutions, mine events and props work offline. Sign-in, online rooms (Core Heist in room settings, drop-in and 3D spectate), the live watch link, the World Eater community raid, Practice range, Flight School and community links are hidden or disabled in this build; play them on the main site.
 
 ## Controls
 
@@ -214,6 +220,7 @@ Play solo against bot pilots with no account. Sign-in is not needed to start: pr
 | Left / right mouse | Fire primary / secondary |
 | 1 2 3 4 / X | Select primary / cycle secondary |
 | F | Flare |
+| B | Fire your ship's ultimate when the meter is full |
 | Tab or M | Tactical map |
 | Enter | Chat |
 | Esc | Pause and settings |
