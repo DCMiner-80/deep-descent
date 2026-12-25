@@ -219,7 +219,7 @@ test('docs and package scripts describe the new tooling', async () => {
   assert.match(kit, /Mine Night/);
 
   const readme = await read('README.md');
-  assert.match(readme, /Community growth features \(December 2026\)/);
+  assert.match(readme, /\?portal=1/);
   assert.match(readme, /pack:portal/);
   assert.match(readme, /discord:digest/);
   assert.match(readme, /\/watch/);
