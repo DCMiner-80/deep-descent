@@ -643,6 +643,14 @@
         <span class="brand-tag">CREW LOBBY</span>
       </div>
       <div class="topbar-right">
+        <div id="voice-lobby" class="voice-panel hidden" aria-label="Voice chat">
+          <button id="voice-join-btn" class="btn btn-secondary btn-sm" type="button" data-i18n="voice.join">Join voice</button>
+          <button id="voice-mute-btn" class="icon-btn hidden" type="button" aria-pressed="false" data-i18n="voice.micOn">MIC ON (N)</button>
+          <button id="voice-deafen-btn" class="icon-btn hidden" type="button" aria-pressed="false" data-i18n="voice.soundOn">SOUND ON</button>
+          <button id="voice-leave-btn" class="icon-btn hidden" type="button" data-i18n="voice.leave">Leave voice</button>
+          <div id="voice-roster" class="voice-roster"></div>
+          <span id="voice-status" class="voice-status mono" role="status"></span>
+        </div>
         <span id="room-link-pill" class="net-pill"><span class="net-dot"></span> <span id="room-socket-text">LINKING</span></span>
         <button id="leave-room-btn" class="btn btn-ghost btn-sm" type="button">Leave room</button>
       </div>
@@ -789,6 +797,7 @@
         <div class="room-col">
           <div class="panel comms-panel">
             <div class="panel-head panel-head-row"><div><span class="panel-kicker">COMMS</span><h3>CREW CHANNEL</h3></div><span class="mono dim">LIVE</span></div>
+            <p class="hint voice-hint" data-i18n="voice.hint">Voice chat is live in the lobby and during the match. Click Join voice to use your microphone.</p>
             <div id="lobby-chat-log" class="chat-log" aria-live="polite"></div>
             <form id="lobby-chat-form" class="chat-form" autocomplete="off">
               <input id="lobby-chat-input" type="text" maxlength="140" placeholder="Send a message to the crew…" aria-label="Crew message" />
@@ -808,6 +817,7 @@
               <div><kbd>F</kbd><span>Flare</span></div>
               <div><kbd>Tab</kbd><span>Map</span></div>
               <div><kbd>Enter</kbd><span>Chat</span></div>
+              <div><kbd>N</kbd><span>Mute voice mic (online rooms)</span></div>
             </div>
           </div>
         </div>
@@ -861,6 +871,12 @@
 
     <!-- top right: scoreboard, feed -->
     <div class="hud-tr">
+      <div id="voice-hud" class="voice-panel voice-hud-panel hidden" aria-label="Voice chat">
+        <button id="hud-voice-join-btn" class="icon-btn" type="button" data-i18n="voice.joinShort">JOIN VOICE</button>
+        <button id="hud-voice-mute-btn" class="icon-btn hidden" type="button" aria-pressed="false" data-i18n="voice.micOn">MIC ON (N)</button>
+        <button id="hud-voice-deafen-btn" class="icon-btn hidden" type="button" aria-pressed="false" data-i18n="voice.soundOn">SOUND ON</button>
+        <div id="hud-voice-roster" class="voice-roster"></div>
+      </div>
       <button id="clip-btn" class="icon-btn hud-clip-btn" type="button" data-i18n="hud.clip">CLIP (K)</button>
       <div class="hud-panel board-panel">
         <div class="hud-kicker" id="hud-board-title">CREW SCORE</div>

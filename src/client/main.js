@@ -9,6 +9,7 @@ import '@fontsource/rajdhani/700.css';
 import './styles.css';
 import { Game } from '../game/game.js';
 import { api, RoomSocket } from '../game/net.js';
+import { VoiceChat, VOICE_SIGNAL_EVENT } from './voice.js';
 import { MODES, DIFFICULTIES, PLAYER_COLORS, KILL_LIMIT, MODIFIERS, MAX_WINGMEN, cleanCallsign, cleanRoomName, TEAM_COLORS, TEAM_NAMES, TEAM_SHORT } from '../shared/config.js';
 import { getMapDef } from '../game/level.js';
 import {
@@ -33,7 +34,7 @@ const fmtTime = (sec) => { const s = Math.max(0, Math.floor(sec || 0)); return `
 const state = {
   user: null, pid: '', callsign: 'Pilot', joinOrder: 0, color: PLAYER_COLORS[0],
   room: null, rooms: [], stats: null, socket: null, socketCode: '', socketStatus: 'idle',
-  connectionId: null, presenceMembers: [], screen: 'loading', results: null, resultsOpen: false,
+  connectionId: null, presenceMembers: [], voice: null, voiceState: null, screen: 'loading', results: null, resultsOpen: false,
   pauseOpen: false, inGameChat: false, finishSent: new Set(), homeTimer: null, pingTimer: null,
   busy: false, returnRoom: '', homeLoading: false, lastRoomRefresh: 0, ignoreLockFailureUntil: 0,
   practice: false, offline: false, offlineShell: false, team: 0, records: null, onlineCount: null,
@@ -166,6 +167,7 @@ function toggleMuteName(name) {
   const key = String(name || '').toLowerCase(); if (!key) return;
   if (state.muted.has(key)) state.muted.delete(key); else state.muted.add(key);
   saveMuted();
+  state.voice?.enforceBlocks?.();
   if (state.screen === 'room') renderRoom();
   else if (state.screen === 'home') renderSocial();
   appToast(state.muted.has(key) ? `${name} muted locally.` : `${name} unmuted.`, 'info');
@@ -184,6 +186,7 @@ async function blockPilot(payload, name) {
   try {
     const res = await api.blockPilot(payload);
     applyBlockedResponse(res);
+    state.voice?.enforceBlocks?.();
     appToast(t('toast.blocked', { name: name || 'pilot' }), 'warn');
     return true;
   } catch (err) {
@@ -282,6 +285,7 @@ function showScreen(name) {
   if (name === 'home' && state.user) { startHomeRefresh(); startDailyTimer(); startPartyPolling(); refreshParty(); } else { stopHomeRefresh(); stopDailyTimer(); stopPartyPolling(); }
   if (name !== 'home') stopQueuePolling(true);
   state.touch?.setVisible(name === 'game' && game.screenMode === 'match');
+  renderVoice();
 }
 
 // ---------------------------------------------------------------------------
@@ -337,6 +341,126 @@ function updateSocketUI() {
   if (pill) pill.classList.toggle('bad', state.socketStatus !== 'connected' && state.socketStatus !== 'idle');
 }
 
+// ---------------------------------------------------------------------------
+// Voice chat: peer-to-peer WebRTC mesh, signaling over the room socket.
+// ---------------------------------------------------------------------------
+function ensureVoice() {
+  if (state.voice) return state.voice;
+  const v = new VoiceChat({
+    selfId: state.pid,
+    signal: (data) => (state.socket && state.socket.connected ? state.socket.broadcast(VOICE_SIGNAL_EVENT, data) : false),
+    fetchIceConfig: () => api.voiceIce().catch(() => null),
+    isPeerBlocked: (name) => isNameMuted(name) || isNameBlocked(name),
+    onState: (snap) => { if (state.voice !== v) return; state.voiceState = snap; renderVoice(); },
+  });
+  state.voice = v;
+  return v;
+}
+
+function stopVoice() {
+  const voice = state.voice;
+  if (voice) { try { voice.leave(); } catch { /* ignore */ } }
+  state.voice = null;
+  state.voiceState = null;
+  renderVoice();
+}
+
+async function joinVoice() {
+  if (state.voice?.joined || state.voice?.getSnapshot?.().connecting) return;
+  if (!state.room || state.offline || state.practice || state.socketStatus !== 'connected' || !state.socket?.connected) {
+    appToast(t('voice.err.failed'), 'error');
+    return;
+  }
+  const voice = ensureVoice();
+  const ok = await voice.join({ name: currentCallsign() || 'Pilot', color: state.color || '#7fe6ff' });
+  if (!ok) appToast(t(state.voiceState?.error || 'voice.err.failed'), 'error');
+  renderVoice();
+}
+
+function voiceRosterChips(snap) {
+  const chips = [];
+  for (const p of snap?.peers || []) {
+    if (!p || typeof p !== 'object') continue;
+    const color = /^#[0-9a-fA-F]{6}$/.test(p.color || '') ? p.color : '#7fe6ff';
+    const cls = ['voice-chip'];
+    if (p.self) cls.push('is-self');
+    if (p.speaking && !p.muted) cls.push('is-speaking');
+    if (p.muted) cls.push('is-muted');
+    const chip = el('span', cls.join(' '));
+    chip.dataset.voiceId = String(p.id || '');
+    chip.style.setProperty('--c', color);
+    const dot = el('i', 'voice-dot'); dot.setAttribute('aria-hidden', 'true');
+    const name = String(p.name || 'Pilot').slice(0, 16);
+    const nm = el('span', 'voice-name', p.self ? `${name} (${t('voice.you')})` : name);
+    chip.append(dot, nm);
+    if (p.muted) chip.append(el('span', 'voice-mute-tag', t('voice.mutedTag')));
+    chip.title = p.connected === false ? t('voice.peerConnecting') : '';
+    chips.push(chip);
+  }
+  return chips;
+}
+
+// Last roster signature per box. Speaking changes only toggle classes in place;
+// the chips rebuild only when names, mute state, connection state or language change.
+const voiceRosterSig = { 'voice-roster': '', 'hud-voice-roster': '' };
+
+function renderVoice() {
+  const snap = state.voiceState;
+  const joined = !!snap?.joined;
+  const connecting = !!snap?.connecting;
+  const count = Number(snap?.count) || 0;
+  const err = String(snap?.error || '');
+  const online = !!(state.room && !state.offline && !state.practice && !state.portal && !state.offlineShell && (state.screen === 'room' || state.screen === 'game'));
+  const linkReady = state.socketStatus === 'connected';
+  $('voice-lobby')?.classList.toggle('hidden', !(online && state.screen === 'room'));
+  $('voice-hud')?.classList.toggle('hidden', !(online && state.screen === 'game'));
+  const peers = joined ? (snap?.peers || []).filter((p) => p && typeof p === 'object') : [];
+  const sig = joined
+    ? `${getLang()}|` + peers.map((p) => [p.id, p.name, p.color, p.muted ? 1 : 0, p.self ? 1 : 0, p.connected === false ? 0 : 1].join('|')).join(';')
+    : '';
+  for (const id of ['voice-roster', 'hud-voice-roster']) {
+    const box = $(id);
+    if (!box) continue;
+    if (voiceRosterSig[id] !== sig) {
+      voiceRosterSig[id] = sig;
+      box.replaceChildren(...voiceRosterChips(snap).map((c) => c.cloneNode(true)));
+    }
+    for (const chip of box.querySelectorAll('.voice-chip[data-voice-id]')) {
+      const p = peers.find((q) => String(q.id || '') === chip.dataset.voiceId);
+      if (!p) continue;
+      chip.classList.toggle('is-speaking', !!p.speaking && !p.muted);
+      chip.classList.toggle('is-muted', !!p.muted);
+    }
+  }
+  for (const id of ['voice-join-btn', 'hud-voice-join-btn']) {
+    const btn = $(id);
+    if (!btn) continue;
+    btn.classList.toggle('hidden', joined || connecting);
+    btn.disabled = !linkReady || connecting;
+  }
+  for (const id of ['voice-mute-btn', 'hud-voice-mute-btn']) {
+    const btn = $(id);
+    if (!btn) continue;
+    btn.classList.toggle('hidden', !joined);
+    btn.textContent = snap?.muted ? t('voice.micMuted') : t('voice.micOn');
+    btn.setAttribute('aria-pressed', String(!!snap?.muted));
+  }
+  for (const id of ['voice-deafen-btn', 'hud-voice-deafen-btn']) {
+    const btn = $(id);
+    if (!btn) continue;
+    btn.classList.toggle('hidden', !joined);
+    btn.textContent = snap?.deafened ? t('voice.deafened') : t('voice.soundOn');
+    btn.setAttribute('aria-pressed', String(!!snap?.deafened));
+  }
+  const leaveBtn = $('voice-leave-btn');
+  if (leaveBtn) leaveBtn.classList.toggle('hidden', !joined);
+  const status = $('voice-status');
+  if (status) {
+    status.textContent = err ? t(err) : joined ? t('voice.connected', { n: count }) : connecting ? t('voice.connecting') : '';
+    status.classList.toggle('is-error', !!err);
+  }
+}
+
 function handleSocketStatus(status) {
   state.socketStatus = status;
   updateSocketUI();
@@ -349,6 +473,7 @@ function handleSocketStatus(status) {
     appToast('Your session expired. Sign in again.', 'error');
     leaveRoom();
   }
+  renderVoice();
 }
 
 function handleSocketMessage(msg) {
@@ -356,6 +481,7 @@ function handleSocketMessage(msg) {
   if (msg.type === 'ready') {
     state.connectionId = msg.connectionId;
     sendPresence();
+    state.voice?.handleSocketReady();
     if (state.screen === 'game' && state.room && game.screenMode === 'match') game.onSocketReady(msg.connectionId);
     return;
   }
@@ -367,6 +493,8 @@ function handlePresence(members) {
   state.presenceMembers = members;
   if (state.screen === 'game' && game.screenMode === 'match') game.onPresence(members);
   if (state.room) updateCrewOnline(members);
+  state.voice?.handlePresence(members);
+  state.voice?.enforceBlocks?.();
 }
 
 function updateCrewOnline(members) {
@@ -383,6 +511,7 @@ function updateCrewOnline(members) {
 }
 
 function connectSocket(code) {
+  if (state.voice) stopVoice();
   if (state.socket) { try { state.socket.close(); } catch { /* ignore */ } state.socket = null; }
   state.connectionId = null; state.presenceMembers = []; state.socketStatus = 'connecting'; updateSocketUI();
   const sock = new RoomSocket({ code, onStatus: handleSocketStatus, onMessage: handleSocketMessage });
@@ -394,6 +523,21 @@ function handleBroadcast(msg) {
   const { event, data } = msg;
   const own = !!(msg.connectionId && state.connectionId && msg.connectionId === state.connectionId);
   if (event === 'room') { handleServerRoomEvent(data); return; }
+  if (event === VOICE_SIGNAL_EVENT) {
+    if (own || !data || typeof data !== 'object') return;
+    // Bind the voice signal to the authenticated realtime sender, never to the payload's claims.
+    const members = Array.isArray(state.presenceMembers) ? state.presenceMembers : [];
+    const sender = msg.connectionId ? members.find((m) => m && m.connectionId === msg.connectionId) : null;
+    const pid = sender?.data?.i;
+    if (!sender || typeof pid !== 'string' || !pid || pid !== data.from) return;
+    if (typeof msg.userId === 'string' && typeof sender.userId === 'string' && sender.userId !== msg.userId) return;
+    // A pid claimed by a different signed-in user is spoofed. The same user's reconnect overlap is fine.
+    if (typeof msg.userId === 'string' && members.some((m) => m && m.connectionId !== sender.connectionId && m.data?.i === pid && typeof m.userId === 'string' && m.userId !== msg.userId)) return;
+    const name = (typeof sender.data?.n === 'string' && sender.data.n.trim()) ? sender.data.n : data.n;
+    const color = (typeof sender.data?.c === 'string' && /^#[0-9a-fA-F]{6}$/.test(sender.data.c)) ? sender.data.c : data.c;
+    state.voice?.handleSignal({ ...data, n: name, c: color });
+    return;
+  }
   if (event === 'chat') {
     if (!data || data.i === state.pid || own) return;
     if (isNameMuted(data.n) || isNameBlocked(data.n)) return;
@@ -836,6 +980,7 @@ async function startDailyRun() {
     const callsign = currentCallsign(); setCallsign(callsign);
     closeResultsOverlay(); hidePause(); closeGameChat(false); state.inGameChat = false; state.results = null;
     stopPing(); stopQueuePolling(true);
+    stopVoice();
     if (state.socket) { try { state.socket.close(); } catch { /* ignore */ } state.socket = null; }
     state.socketStatus = 'idle'; state.presenceMembers = [];
     state.room = null; state.practice = false; state.offline = false; state.team = 0; state.joinOrder = 0;
@@ -917,6 +1062,7 @@ function updateCoopTutorialButton() {
 function startCoopTutorial() {
   closeResultsOverlay(); hidePause(); closeGameChat(false); state.inGameChat = false; state.results = null;
   stopPing(); stopQueuePolling(true);
+  stopVoice();
   if (state.socket) { try { state.socket.close(); } catch { /* ignore */ } state.socket = null; }
   state.socketStatus = 'idle'; state.presenceMembers = [];
   state.room = null; state.practice = false; state.offline = true; state.daily = null; state.challengeRun = null; closeReplay();
@@ -996,6 +1142,7 @@ function launchOfflineQuick(cfg = {}) {
   const callsign = currentCallsign(); setCallsign(callsign);
   closeResultsOverlay(); hidePause(); closeGameChat(false); state.inGameChat = false; state.results = null;
   stopPing(); stopQueuePolling(true);
+  stopVoice();
   if (state.socket) { try { state.socket.close(); } catch { /* ignore */ } state.socket = null; }
   state.socketStatus = 'idle'; state.presenceMembers = [];
   state.room = null; state.practice = false; state.offline = true; state.daily = null; state.challengeRun = null; state.expedition = null; closeReplay();
@@ -1341,6 +1488,7 @@ async function launchChallengeRun(kind, code = '') {
     const callsign = currentCallsign(); setCallsign(callsign);
     closeResultsOverlay(); hidePause(); closeGameChat(false); state.inGameChat = false; state.results = null; closeReplay();
     stopPing(); stopQueuePolling(true);
+    stopVoice();
     if (state.socket) { try { state.socket.close(); } catch { /* ignore */ } state.socket = null; }
     state.socketStatus = 'idle'; state.presenceMembers = [];
     state.room = null; state.practice = false; state.offline = false; state.daily = null; state.team = 0; state.joinOrder = 0;
@@ -1541,6 +1689,7 @@ onLanguageChange(() => {
   renderChaos();
   renderSeasonTrack();
   renderHeroMineNight();
+  renderVoice();
 });
 
 // ---------------------------------------------------------------------------
@@ -1778,6 +1927,7 @@ function startOfflineGame(over = {}) {
   const prof = offlineProfile(); prof.callsign = callsign;
   closeResultsOverlay(); hidePause(); closeGameChat(false); state.inGameChat = false; state.results = null;
   stopPing();
+  stopVoice();
   if (state.socket) { try { state.socket.close(); } catch { /* ignore */ } state.socket = null; }
   state.socketStatus = 'idle'; state.presenceMembers = [];
   state.room = null; state.practice = false; state.offline = true; state.daily = null; state.challengeRun = null; closeReplay(); state.team = 0; state.joinOrder = 0;
@@ -1827,6 +1977,7 @@ function launchExpeditionStage(index, carry) {
   const stage = exp.plan.stages[index]; if (!stage) return;
   closeResultsOverlay(); hidePause(); closeGameChat(false); state.inGameChat = false; state.results = null;
   stopPing();
+  stopVoice();
   if (state.socket) { try { state.socket.close(); } catch { /* ignore */ } state.socket = null; }
   state.socketStatus = 'idle'; state.presenceMembers = [];
   state.room = null; state.practice = false; state.offline = true; state.daily = null; state.challengeRun = null; closeReplay();
@@ -2172,6 +2323,7 @@ async function enterRoom(autoStart) {
   showScreen('room');
   renderRoom();
   connectSocket(room.code);
+  renderVoice();
   startPing();
   if (autoStart && room.status === 'playing') setTimeout(() => { if (state.room?.code === room.code && state.screen === 'room') startInProgress(state.room); }, 60);
 }
@@ -3188,6 +3340,7 @@ function renderRoom() {
   $('room-brief-crew').textContent = `${room.members.length} / ${room.maxPlayers} pilots`;
   populateRoomSettings(room);
   renderRoomResults();
+  renderVoice();
 }
 
 // ---------------------------------------------------------------------------
@@ -3215,6 +3368,7 @@ function closeResultsToRoom() {
 
 function cleanupLocal() {
   stopPing();
+  stopVoice();
   if (state.socket) { try { state.socket.close(); } catch { /* ignore */ } state.socket = null; }
   state.connectionId = null; state.socketStatus = 'idle'; state.presenceMembers = [];
   closeResultsOverlay(); hidePause(); closeGameChat(false); closeReplay();
@@ -3236,6 +3390,7 @@ function startPractice(withTutorial = false) {
   if (!state.user) { openSoloMenu(); return; }
   closeResultsOverlay(); hidePause(); closeGameChat(false); state.inGameChat = false; state.results = null;
   stopPing();
+  stopVoice();
   if (state.socket) { try { state.socket.close(); } catch { /* ignore */ } state.socket = null; }
   state.socketStatus = 'idle'; state.presenceMembers = [];
   state.room = null; state.practice = true; state.offline = false; state.daily = null; state.challengeRun = null; closeReplay(); state.team = 0; state.joinOrder = 0; state.expedition = null;
@@ -3264,6 +3419,11 @@ $('join-code')?.addEventListener('input', (e) => { e.target.value = e.target.val
 $('refresh-rooms')?.addEventListener('click', () => { refreshHome(); });
 $('find-game-btn')?.addEventListener('click', () => { findGame(); });
 $('leave-room-btn')?.addEventListener('click', () => leaveRoom());
+$('voice-join-btn')?.addEventListener('click', () => { joinVoice(); });
+$('hud-voice-join-btn')?.addEventListener('click', () => { joinVoice(); });
+for (const id of ['voice-mute-btn', 'hud-voice-mute-btn']) $(id)?.addEventListener('click', () => { state.voice?.toggleMute(); });
+for (const id of ['voice-deafen-btn', 'hud-voice-deafen-btn']) $(id)?.addEventListener('click', () => { state.voice?.toggleDeafen(); });
+$('voice-leave-btn')?.addEventListener('click', () => { state.voice?.leave(); renderVoice(); });
 $('copy-code-btn')?.addEventListener('click', async () => {
   if (!state.room) return;
   const url = `${location.origin}/?room=${state.room.code}`;
@@ -3506,6 +3666,11 @@ window.addEventListener('keydown', (e) => {
   if (state.rebindAction) return;
   const t = e.target; const tag = (t?.tagName || '').toLowerCase();
   if (tag === 'input' || tag === 'textarea' || tag === 'select' || t?.isContentEditable) return;
+  if (e.code === 'KeyN' && state.voice?.joined && (state.screen === 'room' || state.screen === 'game') && state.room && !state.offline && !state.practice && !state.inGameChat && !e.ctrlKey && !e.metaKey && !e.altKey && game.upgradeOpen !== true) {
+    e.preventDefault();
+    state.voice.toggleMute();
+    return;
+  }
   if (e.code === 'KeyK' && state.screen === 'game' && !e.ctrlKey && !e.metaKey && !e.altKey && !state.inGameChat && game.upgradeOpen !== true) {
     e.preventDefault();
     triggerClip();

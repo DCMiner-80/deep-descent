@@ -114,6 +114,7 @@ export const api = {
   dailyFinish: (payload) => request('/api/daily/finish', { method: 'POST', body: payload }),
   publicStats: () => request('/api/public/stats'),
   watch: () => request('/api/watch'),
+  voiceIce: () => request('/api/voice/ice'),
   blocks: () => request('/api/blocks'),
   blockPilot: (payload) => request('/api/blocks', { method: 'POST', body: payload }),
   unblockPilot: (sub) => request('/api/blocks/remove', { method: 'POST', body: { sub } }),

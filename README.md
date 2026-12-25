@@ -200,6 +200,15 @@ Every layout works with every mode, and the host can pick Cinder Spire in rooms 
 - Location pings on `V` with a custom label and color (Attack, Defend, Exit route, and more).
 - Downed pilots call for help, and revives show in the feed.
 
+### Voice chat
+
+- Opt-in full-duplex voice chat works in online room lobbies and during online matches, with up to 8 pilots in a room.
+- Audio travels directly between browsers over WebRTC (peer-to-peer). The room socket carries only connection setup messages. The server does not store or relay voice audio.
+- Click **Join voice** in the lobby top bar or in the game HUD. The browser asks for microphone permission. **Leave voice** stops the microphone. Press `N` during online play to mute or unmute your mic. Mute and deafen buttons sit next to Join voice.
+- The voice panel lists every pilot in the channel and highlights who is speaking. Pilots you mute or block locally are left out of your voice session: they are skipped when they try to join, and they are dropped if you mute or block them while connected.
+- Voice chat needs HTTPS (or localhost) and a browser with WebRTC and microphone support (for example a current version of Chrome, Edge, Firefox or Safari). Offline sorties, the offline desktop shell and the portal build show no voice controls.
+- By default the client uses public STUN servers. On strict networks, set optional Worker variables or secrets: `VOICE_TURN_URL` (one or more `turn:` or `turns:` URLs separated by commas or spaces, up to 3), `VOICE_TURN_USERNAME` and `VOICE_TURN_CREDENTIAL`. The client reads them from `GET /api/voice/ice`, which needs sign-in and answers with `Cache-Control: private, no-store`. Without TURN configured, the route returns STUN only. Every signed-in member can read this ICE config, so keep the TURN username and credential secret and prefer short-lived TURN credentials.
+
 ### Community growth features (December 2026)
 
 - **Daily rival ghost:** Mine of the Day stores the day's best run path (`daily_ghosts` table) and plays it as a ghost ship on the next run. `POST /api/daily/start` returns the ghost; `POST /api/daily/finish` accepts `ghost` samples `[t, x, y, z]` (validated by shared helpers, max 400 points).
@@ -229,6 +238,7 @@ Every layout works with every mode, and the host can pick Cinder Spire in rooms 
 | `V` | Ping the location ahead of you |
 | `Z` / `G` / `H` / `J` | Quick radio: attack, defend, help, nice |
 | `Enter` | Open crew chat |
+| `N` | Mute or unmute your voice mic (online rooms) |
 | `Esc` | Release the mouse / pause menu and settings |
 
 The pause menu has mouse sensitivity, field of view (60–110), master volume, music volume, invert Y, flight assist, mute, HUD scale, colour palette, render scale, effects quality, touch controls, visual alert cues, glow/bloom, auto performance, Performance/Quality presets, text size, screen shake, browser notifications, language, gamepad status and key rebinding. A connected gamepad works too: left stick aims, right stick thrusts, bumpers roll, triggers fire, `A` boosts, `B` fires a flare, and `X` / `Y` cycle weapons.
@@ -344,6 +354,7 @@ The game is deployed on **Freebuff Sites** at https://deep-descent-x0e4wn.freebu
 - Build output: `dist/worker.js` (Worker module) and `dist/public/` (static assets, including `sw.js`, `manifest.webmanifest` and `icons/`), described by `freebuff-site.json` with `realtime: true`.
 - Freebuff Sites injects the `DB` (D1), `REALTIME` and `ASSETS` bindings and the auth settings on deploy.
 - Optional: set `ADMIN_SUBS` in the site environment to the comma-separated Freebuff user IDs (`sub` values) that may review reports at `/admin/reports`. If it is not set, nobody can open the reports page.
+- Optional voice relay: set Worker variables or secrets `VOICE_TURN_URL`, `VOICE_TURN_USERNAME` and `VOICE_TURN_CREDENTIAL` to add a TURN server for strict networks. Without them, voice chat uses public STUN only. Every signed-in member can read these values from `GET /api/voice/ice`, so treat the username and credential as secrets and prefer short-lived TURN credentials.
 - Discord link: set `COMMUNITY_DISCORD_URL` in `src/client/main.js` to a permanent invite URL and rebuild. The Discord button stays hidden while it is empty.
 - Desktop releases: run `node desktop/prepare-offline.mjs` before packaging so `desktop/web/` has the current build; the release workflow does this automatically.
 - After each deploy, run `npm run smoke` (defaults to the production URL) or `npm run smoke -- --url <origin>`. It bypasses caches, prints one line per check and exits non-zero on failure. A 502 "Site unavailable" answer means the origin needs a redeploy. The Uptime workflow runs the same check against production every 15 minutes once the repository is pushed to GitHub; check the Actions tab for failures.

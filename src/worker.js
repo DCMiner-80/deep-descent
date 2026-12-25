@@ -914,6 +914,30 @@ function json(data, status = 200, extraHeaders = {}) {
 
 const fail = (code, status = 400) => json({ error: code }, status);
 
+// Voice chat ICE servers: public STUN by default, optional TURN relay from the environment.
+const VOICE_STUN_URLS = ['stun:stun.cloudflare.com:3478', 'stun:stun.l.google.com:19302'];
+// Hostname labels (letters, digits, inner hyphens) or a bracketed IPv6 literal, optional port, optional transport.
+const VOICE_TURN_URL_RE = /^turns?:(?:[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?(?:\.[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?)*|\[[0-9a-fA-F:.]{2,45}\])(?::(\d{1,5}))?(?:\?transport=(?:udp|tcp))?$/i;
+export function voiceIceServers(env = {}) {
+  const iceServers = [{ urls: [...VOICE_STUN_URLS] }];
+  const urls = [];
+  for (const part of String(env.VOICE_TURN_URL || '').split(/[,\s]+/)) {
+    const u = part.trim();
+    if (!u || u.length < 8 || u.length > 300 || urls.includes(u)) continue;
+    const match = u.match(VOICE_TURN_URL_RE);
+    if (!match) continue;
+    if (match[1] && (Number(match[1]) < 1 || Number(match[1]) > 65535)) continue;
+    urls.push(u);
+    if (urls.length >= 3) break;
+  }
+  const username = String(env.VOICE_TURN_USERNAME || '').replace(/[\u0000-\u001f\u007f]/g, '').trim();
+  const credential = String(env.VOICE_TURN_CREDENTIAL || '').replace(/[\u0000-\u001f\u007f]/g, '').trim();
+  if (urls.length && username && username.length <= 256 && credential && credential.length <= 256) {
+    iceServers.push({ urls, username, credential });
+  }
+  return { iceServers };
+}
+
 function devGuestEnabled(env) {
   if (env.DEV_GUEST_AUTH !== 'true') return false;
   if (/^http:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/.test(env.APP_ORIGIN || '')) return true;
@@ -3140,6 +3164,11 @@ async function handleApi(request, env, user, ctx = null) {
       .bind(code, kind, JSON.stringify(payload), user.sub, now).run();
     await bumpMetric(env, 'share_created', now);
     return json({ code, url: `/s/${code}` }, 201);
+  }
+
+  // ----- Voice chat ICE config (signed-in pilots) ---------------------------
+  if (path === '/api/voice/ice' && method === 'GET') {
+    return json(voiceIceServers(env));
   }
 
   // ----- Web Push -----------------------------------------------------------
