@@ -238,7 +238,7 @@ Built with Three.js, esbuild and Web Audio. Deep Descent is a fan-style project 
 
 ## Screenshots and trailer
 
-Use six 1600x900 screenshots and the 44-second trailer from the main site Media section. Gallery order: guided run, mine flight, solo Anarchy, Survival, Expedition, tactical map.${sizeNote}
+Use six 1600x900 screenshots and the 29-second trailer from the main site Media section. Gallery order: Leviathan Raid, ship ultimates, mine events, Core Heist, World Eater, solo Anarchy.${sizeNote}
 `;
 }
 

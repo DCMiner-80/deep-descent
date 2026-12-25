@@ -57,7 +57,7 @@ Status: December 2026. Sources are linked at the bottom. Rules and rates change;
 3. **Portal SDK build** (only after a portal accepts): add the portal SDK, event calls and portal-specific account/link handling on top of the guest build. Do not include our own ad code in any portal build.
 4. **Desktop build:** Electron app with bundled offline game; no Google ads inside the app.
 
-**Media kit:** `public/assets/media/` has the 44-second trailer (`deep-descent-trailer.mp4`) and six 1600x900 screenshots for portal pages and the itch.io page.
+**Media kit:** `public/assets/media/` has the 29-second v1.3.0 trailer (`deep-descent-trailer.mp4`) and six 1600x900 screenshots (Leviathan Raid, ship ultimates, mine events, Core Heist, World Eater, solo Anarchy) for portal pages and the itch.io page.
 
 **Keep in mind:** the three portals all forbid outside ad systems inside their builds, require their own SDK/ads, and restrict external accounts and outgoing links. None of this blocks itch.io or the main site.
 

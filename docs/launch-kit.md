@@ -112,7 +112,7 @@ Rules below come from the 2026 research listed in section 8. Always re-read a su
 - Link directly to the game: https://deep-descent-x0e4wn.freebuff.site
 - Say "free in the browser, no download, no account needed to start".
 - Attach gameplay footage (video or GIF) or a real screenshot. Posting text only performs badly and breaks some subreddit rules.
-- Ready media files are in `public/assets/media/`: `deep-descent-trailer.mp4` (44 s, 1920x1080) and six 1600x900 screenshots (`screenshot-guided-run.jpg`, `screenshot-mine-flight.jpg`, `screenshot-solo-anarchy.jpg`, `screenshot-survival.jpg`, `screenshot-expedition.jpg`, `screenshot-tactical-map.jpg`). `screenshot-home.jpg` shows the new Play now landing page. These captures predate v1.3.0 and do not show the Leviathan Raid, ultimates, mine events or World Eater; add a fresh clip or screenshots when available.
+- Ready media files are in `public/assets/media/`: `deep-descent-trailer.mp4` (29 s, 1920x1080, real gameplay and game audio) and six 1600x900 screenshots: `screenshot-leviathan-raid.jpg`, `screenshot-ultimate.jpg`, `screenshot-mine-event.jpg`, `screenshot-core-heist.jpg`, `screenshot-world-eater.jpg`, `screenshot-anarchy.jpg`. The trailer shows the Leviathan Raid, ship ultimates, mine events, Core Heist, solo Anarchy and the World Eater. `screenshot-world-eater.jpg` shows the real Community Raid panel with sample week data from a local test build (62% damage, seven pilots).
 - Do not use generated/AI art as gameplay footage for subreddits that ban AI content.
 - Post one place at a time and answer comments for a few hours.
 
@@ -121,7 +121,7 @@ Rules below come from the 2026 research listed in section 8. Always re-read a su
 - **Rules:** no explicit self-promotion rule found. Join the community, comment for a few days, or ask the mods before posting. Do not drop a bare link.
 - **Title:** "I made a free browser 6DOF mine shooter inspired by Descent — play in your tab, no download"
 - **Body:** "Hi pilots — I grew up on Descent and built Deep Descent: 6DOF flight, mine layouts with reactor runs, shield relays, meltdown escapes, a three-phase boss, 8 weapons and 9 robot types. The v1.3.0 update adds a Leviathan Raid (wake it, kill it through three phases, escape), the Core Heist objective, ship ultimates on B, weapon evolutions at level 5, mine events and exploding fuel tanks. Co-op Mine Run takes up to 8 pilots with wingmen for empty slots; there is also Survival and free-for-all/team Anarchy, plus a weekly online World Eater boss that all pilots damage together. It runs in the browser (WebGL), Play now needs no account, and the weekly community mine gives everyone the same seed every week. I would love feedback from Descent veterans: flight feel, mine layouts, difficulty. Play: https://deep-descent-x0e4wn.freebuff.site — source: https://github.com/DCMiner-80/deep-descent"
-- **Attach:** 30–60 s gameplay clip or GIF (relay run and meltdown escape), plus 2–3 screenshots.
+- **Attach:** the 29-second v1.3.0 trailer, plus 2–3 screenshots such as `screenshot-leviathan-raid.jpg`, `screenshot-ultimate.jpg` and `screenshot-mine-event.jpg`.
 
 ### r/WebGames — direct browser game
 - **Audience:** ~19K weekly visitors.
@@ -257,7 +257,7 @@ Do this after itch.io and the community posts, and only with a guest build (Play
 
 - [ ] Create the community Discord server; create a permanent invite; copy the URL; set it in the client `COMMUNITY_DISCORD_URL` constant (empty = link hidden); rebuild and deploy.
 - [x] Record the final gameplay clip (30–60 s) and capture 4–6 screenshots after the graphics pass; put them in the landing page media section. — Done: `public/assets/media/deep-descent-trailer.mp4` (44 s) and six screenshots, shown in the landing page Media section.
-- [ ] Refresh the landing media for v1.3.0: record a 30–60 s clip and new screenshots that show the Leviathan Raid, an ultimate, mine events and the World Eater panel; replace the files in `public/assets/media/` and update the gallery captions.
+- [x] Refresh the landing media for v1.3.0: record a 30–60 s clip and new screenshots that show the Leviathan Raid, an ultimate, mine events and the World Eater panel; replace the files in `public/assets/media/` and update the gallery captions. — Done: `deep-descent-trailer.mp4` is now 29 s and shows the Leviathan Raid, ship ultimates, mine events, Core Heist, solo Anarchy and the World Eater; six new 1600x900 screenshots replace the old set, and the landing Media section, captions and media note match.
 - [ ] Create an itch.io creator account and publish the HTML5 page (ZIP of the built game with `index.html` at root); add cover, screenshots, controls and the fact sheet.
 - [ ] Post the itch.io release announcement.
 - [ ] Post in r/descent first (join or ask mods first), then r/WebGames and r/playmygame (respect each sub's frequency caps).
