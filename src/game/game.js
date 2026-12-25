@@ -32,8 +32,14 @@ import {
   DEFAULT_KEYBINDS, KEY_ACTION_IDS, OBJECTIVE_IDS, BLACKBOX_RADIUS, PALETTES, MAX_LEVEL,
   normalizeModifier, REPLAY_MAX_EVENTS, REPLAY_MAX_SAMPLES,
   UPGRADES, UPGRADE_IDS, rollUpgrades, MAX_WEAPON_LEVEL, WEAPON_LEVEL_THRESHOLDS,
-  weaponLevelForXp, weaponLevelMult, weaponRateMult, INTEL,
+  weaponLevelForXp, weaponLevelMult, weaponRateMult, INTEL, BOT_PILOT_ROSTER, BOT_PILOT_SKILLS,
 } from '../shared/features.js';
+import { ghostSampleAt } from './ghost.js';
+import {
+  RAIL_WEAPON, RAIL_DAMAGE_MULT, RAIL_RATE_MULT,
+  modifierPrimaryWeapons, lowGravityTuning, botFireTuning,
+} from './modifiers.js';
+import { ClipRecorder, clipSupported } from '../client/clip.js';
 
 const TAU = Math.PI * 2;
 const NET_TICK = 0.1;
@@ -240,6 +246,12 @@ export class Game {
     this.offline = false;
     this.offlineBots = [];
     this.botNames = ['Rook', 'Vega', 'Nyx', 'Talon', 'Kestrel', 'Mako'];
+    // Daily rival ghost (offline daily runs only) and the rolling clip recorder.
+    this.ghost = null;
+    this.clipRecorder = null;
+    this.clipMatchStarted = false;
+    this.clipSupported = clipSupported();
+    this._snapshotCells = null;
 
     // HUD helpers
     this.dom = {};
@@ -684,6 +696,8 @@ export class Game {
   }
 
   setupWorldVisuals(world, { hero = false } = {}) {
+    this.clearGhost();
+    this._snapshotCells = null;
     this.clearWorld();
     this.world = world;
     this.cells = world.cells;
@@ -799,6 +813,8 @@ export class Game {
   }
 
   enterHero() {
+    this.stopClipRecorder();
+    this.clearGhost();
     this.screenMode = 'hero';
     this.matchActive = false; this.ended = false; this.pendingJoin = false; this.joinedActive = false;
     this.isHost = false; this.hostPid = null; this.summary = null;
@@ -1014,6 +1030,10 @@ export class Game {
   }
 
   initializeRuntime() {
+    this.stopClipRecorder();
+    this.clearGhost();
+    this.clipMatchStarted = false;
+    this._snapshotCells = null;
     this.hostSim = new HostSim(this.world);
     this.scores.clear();
     this.ensureScore(this.pid);
@@ -2252,6 +2272,7 @@ export class Game {
     const killer = killerPid && killerPid !== this.pid ? String(killerPid) : '';
     if (killer) {
       const ks = this.ensureScore(killer); ks.kills++; ks.score += 100;
+      if (killer !== this.pid) this.noteBotKill(killer);
       if (this.replayOnRoster(killer)) this.recordReplayEvent('kill', { by: this.replayNameOf(killer), target: this.replayNameOf(this.pid) });
       this.addFeed(`${this.nameOf(killer)} ▸ ${this.name} +100`, 'danger');
       this.addToast(t('game.toast.destroyedBy', { killer: this.nameOf(killer).toUpperCase() }), 'danger');
@@ -2345,6 +2366,20 @@ export class Game {
     const selfScore = this.ensureScore(this.pid);
     const winnerStr = outcome === 'anarchy' ? String(detail || '') : '';
     const wm = this.matchMode === 'team' ? winnerStr.match(/^team:([01])$/) : null;
+    // Offline pilot bots leave a named rival for the results screen.
+    let rival = null;
+    if (this.offline && this.offlineBots.length) {
+      for (const pid of this.offlineBots) {
+        const pl = this.players.get(pid);
+        if (!pl) continue;
+        const sc = this.scores.get(pid) || {};
+        const cand = {
+          name: String(pl.name || 'Pilot').slice(0, 16), taunt: pl.botAi?.taunt || '', skill: pl.botAi?.skill || 'pilot',
+          kills: Math.max(0, Math.round(sc.kills || 0)), score: Math.max(0, Math.round(sc.score || 0)),
+        };
+        if (!rival || cand.score > rival.score || (cand.score === rival.score && cand.kills > rival.kills)) rival = cand;
+      }
+    }
     return {
       matchId: this.matchId, mode: this.matchMode, mapId: this.world?.mapId || 'abyss', mapName: this.world?.mapName || 'Abyss Mine',
       seed: this.worldSeed, outcome, detail: detail || '',
@@ -2356,6 +2391,7 @@ export class Game {
       objective: this.world?.objective || 'core', boss: !!this.world?.bossEnabled, hazards: !!this.world?.hazardsEnabled,
       modifier: this.world?.modifier || 'none',
       players,
+      rival,
     };
   }
 
@@ -2640,7 +2676,10 @@ export class Game {
   // -------------------------------------------------------------------------
   resetMe(spawn, now, keepWeapons = false) {
     const lo = this.loadoutDef();
-    const primaryAllowed = lo.primaries.includes(0) ? lo.primaries : [0, ...lo.primaries];
+    const railOnly = this.world?.modifier === 'rail';
+    const allowedWeapons = modifierPrimaryWeapons(this.world?.modifier || 'none', lo.primaries);
+    let primaryAllowed = allowedWeapons.includes(0) ? allowedWeapons : [0, ...allowedWeapons];
+    if (railOnly) primaryAllowed = [RAIL_WEAPON];
     const prevWeapon = keepWeapons && this.me ? this.me.weapon : primaryAllowed[0];
     const startPrimary = primaryAllowed.includes(prevWeapon) ? prevWeapon : primaryAllowed[0];
     const secAllowed = this.allowedSecondarySlots();
@@ -2653,7 +2692,7 @@ export class Game {
       v: new THREE.Vector3(),
       shield: this.maxShield(), energy: SHIP_MAX_ENERGY, boost: SHIP_MAX_BOOST,
       alive: true, flags: 0, invulnUntil: now + 2600, lastDamageAt: -99999,
-      weapon: primaryAllowed.includes(startPrimary) ? startPrimary : 0, secondary: clamp(startSec, 0, SECONDARY_WEAPONS.length - 1),
+      weapon: railOnly ? RAIL_WEAPON : (primaryAllowed.includes(startPrimary) ? startPrimary : 0), secondary: clamp(startSec, 0, SECONDARY_WEAPONS.length - 1),
       ammo: SECONDARY_WEAPONS.map((w) => this.ammoCap(w)), flares: FLARE.max, flareCharge: 0,
       fireCd: 0, secondaryCd: 0, flareCd: 0, energyDelay: 0, respawnAt: 0,
     };
@@ -2697,9 +2736,26 @@ export class Game {
     return list.map((w) => secondarySlot(w)).filter((s) => s >= 0);
   }
 
+  // Primary weapon indexes this pilot may fire under the active modifier.
+  allowedPrimaryWeapons() {
+    const list = modifierPrimaryWeapons(this.world?.modifier || 'none', this.loadoutDef().primaries);
+    return list.length ? list : [0];
+  }
+
+  railOnlyDenied() {
+    this.me.weapon = RAIL_WEAPON;
+    const now = performance.now();
+    if (now > (this.nextDenyAt || 0)) {
+      this.nextDenyAt = now + 1100;
+      this.addToast('RAILGUNS ONLY — MODIFIER ACTIVE', 'warn');
+      this.audio.denied();
+    }
+  }
+
   cyclePrimary(dir) {
     if (!this.me) return;
-    const allowed = this.loadoutDef().primaries;
+    if (this.world?.modifier === 'rail') { this.railOnlyDenied(); return; }
+    const allowed = this.allowedPrimaryWeapons();
     if (!allowed.length) return;
     const cur = Math.max(0, allowed.indexOf(this.me.weapon));
     const next = allowed[(cur + (dir > 0 ? 1 : allowed.length - 1)) % allowed.length];
@@ -2712,7 +2768,8 @@ export class Game {
   selectPrimary(slot) {
     if (!this.me || slot < 0 || slot >= PRIMARY_WEAPONS.length) return;
     const w = PRIMARY_WEAPONS[slot];
-    if (!this.loadoutDef().primaries.includes(w)) {
+    if (!this.allowedPrimaryWeapons().includes(w)) {
+      if (this.world?.modifier === 'rail') { this.railOnlyDenied(); return; }
       if (performance.now() > (this.nextDenyAt || 0)) {
         this.nextDenyAt = performance.now() + 1100;
         this.addToast(t('game.toast.weaponNotInLoadout', { name: WEAPONS[w].name.toUpperCase(), loadout: this.loadoutDef().name.toUpperCase() }), 'warn');
@@ -2780,7 +2837,8 @@ export class Game {
   firePrimary() {
     if (!this.matchActive || this.ended || !this.me || !this.me.alive) return;
     if (this.me.fireCd > 0) return;
-    const w = this.me.weapon;
+    let w = this.me.weapon;
+    if (this.world?.modifier === 'rail') { w = RAIL_WEAPON; this.me.weapon = RAIL_WEAPON; }
     const spec = WEAPONS[w] || WEAPONS[0];
     const cost = spec.cost * this.weaponEnergyMult();
     if (this.me.energy < cost) {
@@ -3812,6 +3870,7 @@ export class Game {
     f = clamp(f, -1, 1); s = clamp(s, -1, 1); u = clamp(u, -1, 1);
 
     const haste = now < this.buffs.hasteUntil;
+    const tune = lowGravityTuning(this.world?.modifier || 'none');
     const speedK = (haste ? 1.32 : 1) * cls.speed * this.flightSpeedMult();
     const boosting = boostHeld && (f !== 0 || s !== 0 || u !== 0) && me.boost > 0.5;
     me.flags = boosting ? 1 : 0;
@@ -3819,7 +3878,7 @@ export class Game {
     else me.boost = Math.min(SHIP_MAX_BOOST, me.boost + 19 * dt);
 
     const { fwd, right, up } = this.shipBasis();
-    const acc = cls.accel;
+    const acc = cls.accel * tune.accelMult;
     if (f) me.v.addScaledVector(fwd, (f > 0 ? (boosting ? 168 : 94) : 64) * f * speedK * acc * dt);
     if (s) me.v.addScaledVector(right, 76 * s * speedK * acc * dt);
     if (u) me.v.addScaledVector(up, 76 * u * speedK * acc * dt);
@@ -3833,8 +3892,8 @@ export class Game {
       }
     }
     const drifting = !f && !s && !u;
-    me.v.multiplyScalar(Math.exp(-(assist && drifting ? 2.35 : 1.38) * dt));
-    const cap = (boosting ? 56 : 40) * (haste ? 1.2 : 1) * cls.speed * this.flightSpeedMult();
+    me.v.multiplyScalar(Math.exp(-(assist && drifting ? 2.35 : 1.38) * tune.dampingMult * dt));
+    const cap = (boosting ? 56 : 40) * (haste ? 1.2 : 1) * cls.speed * this.flightSpeedMult() * tune.speedMult;
     const sp = me.v.length();
     if (sp > cap) me.v.multiplyScalar(cap / sp);
 
@@ -3932,8 +3991,10 @@ export class Game {
     if (!this.hostSim || !this.me) return;
     const me = this.me;
     if (this.matchActive && !this.ended && !this.replayRecorder) this.createReplayRecorder();
+    if (this.matchActive && !this.ended && !this.clipMatchStarted) { this.clipMatchStarted = true; this.startClipRecorder(); }
     this.elapsed += dt;
     this.recordReplayFrame(dt);
+    this.updateGhost();
     me.fireCd = Math.max(0, me.fireCd - dt);
     me.secondaryCd = Math.max(0, me.secondaryCd - dt);
     me.flareCd = Math.max(0, me.flareCd - dt);
@@ -4170,6 +4231,7 @@ export class Game {
     this.opts.onEnterGame?.();
     this.audio.startEngine(); this.audio.init(); this.audio.setAlarm(false);
     if (pilotBots) this.spawnOfflineBots(pilotBots, mode, this.team);
+    this.setupGhost(opts.ghost);
     const modeLabel = mode === 'coop' ? 'MINE RUN' : mode === 'survival' ? 'SURVIVAL' : mode === 'team' ? 'TEAM ANARCHY' : 'ANARCHY';
     const sub = mode === 'coop' ? `${String(world.mapName || '').toUpperCase()} // OFFLINE SOLO`
       : mode === 'survival' ? `${String(world.mapName || '').toUpperCase()} // DEFEND THE REACTOR FOR ${SURVIVAL.waves} WAVES`
@@ -4182,6 +4244,7 @@ export class Game {
     if (expedition) this.addFeed(`EXPEDITION — ${expTag} — ${String(world.mapName || '').toUpperCase()}`, 'warn');
     if (carryShown) this.addFeed('EXPEDITION CARRY — UPGRADES AND SHIELD DAMAGE CARRIED OVER', 'good');
     if (world.modifier !== 'none') this.addFeed(`MODIFIER — ${MODIFIERS[world.modifier]?.short || world.modifier.toUpperCase()}`, 'warn');
+    if (this.ghost) this.addFeed(`GHOST TO BEAT — ${this.ghost.callsign.toUpperCase()} (${this.ghost.score} PTS)`, 'warn');
     if (wingmen > 0) this.addFeed(`${wingmen} WINGMAN DRONE${wingmen === 1 ? '' : 'S'} LAUNCHED — THEY HUNT ROBOTS FOR YOU`, 'good');
     if (mode === 'survival') this.addFeed(`SURVIVAL — KEEP ROBOTS AWAY FROM THE REACTOR FOR ${SURVIVAL.waves} WAVES · UPGRADE CARDS EVERY THIRD WAVE`, 'warn');
     if (pve && world.intel) this.addFeed('OPTIONAL: RECOVER THE HIDDEN INTEL CORE FOR +500 SCORE', 'info');
@@ -4210,24 +4273,51 @@ export class Game {
       const pid = `bot${i}`;
       const team = mode === 'team' ? (i % 2 === 0 ? 1 - playerTeam : playerTeam) : 0;
       const spawn = spawnPointForMatch(this.world, mode, i + 1, team);
+      // Named rival pilots with a skill tier and a ship class (ace bots are tougher).
+      const role = BOT_PILOT_ROSTER[i % BOT_PILOT_ROSTER.length] || { name: this.botNames[i % this.botNames.length], skill: 'pilot', shipClass: classIds[i % classIds.length], taunt: '' };
+      const skillId = Object.hasOwn(BOT_PILOT_SKILLS, role.skill) ? role.skill : 'pilot';
+      const skill = BOT_PILOT_SKILLS[skillId];
+      const shipClass = SHIP_CLASSES[role.shipClass] ? role.shipClass : classIds[i % classIds.length];
       const identity = resolveSelection({
-        shipClass: classIds[i % classIds.length],
+        shipClass,
         loadout: loadoutIds[i % loadoutIds.length],
         skin: COSMETICS.skins[(i + 1) % Math.min(3, COSMETICS.skins.length)].id,
         trail: COSMETICS.trails[i % 2].id,
         badge: COSMETICS.badges[Math.min(1, COSMETICS.badges.length - 1)].id,
         decal: COSMETICS.decals[Math.min(1, COSMETICS.decals.length - 1)].id,
       }, MAX_LEVEL);
-      const pl = this.ensurePlayer(pid, { joinOrder: 99, name: this.botNames[i % this.botNames.length], color: PLAYER_COLORS[(i + 1) % PLAYER_COLORS.length], team, identity, bot: true });
+      const pl = this.ensurePlayer(pid, { joinOrder: 99, name: role.name, color: PLAYER_COLORS[(i + 1) % PLAYER_COLORS.length], team, identity, bot: true });
       if (!pl) continue;
+      const clsShield = (SHIP_CLASSES[shipClass] || SHIP_CLASSES.vanguard).shield || 1;
+      pl.botMaxShield = Math.max(1, Math.round(this.maxShield() * clsShield * (skillId === 'ace' ? 1.1 : 1)));
       pl.joined = true; pl.online = true; pl.lastRecv = now; pl.metaAt = now;
-      pl.alive = 1; pl.shield = this.maxShield(); pl.energy = 100; pl.boost = 100; pl.flags = 0; pl.hasRender = false;
+      pl.alive = 1; pl.shield = pl.botMaxShield; pl.energy = 100; pl.boost = 100; pl.flags = 0; pl.hasRender = false;
       pl.pos.set(spawn.p[0], spawn.p[1], spawn.p[2]); pl.targetPos.copy(pl.pos);
       pl.vel.set(0, 0, 0);
       pl.quat.identity(); pl.targetQuat.identity();
-      pl.botAi = { think: 0, fireCd: 1.0 + i * 0.35, path: [], pathIdx: 0, strafe: i % 2 ? 1 : -1, strafeTimer: 1.2 + i * 0.4, respawnAt: 0, targetPid: null };
+      pl.botAi = {
+        think: 0, fireCd: 1.0 + i * 0.35, path: [], pathIdx: 0, strafe: i % 2 ? 1 : -1,
+        strafeTimer: 1.2 + i * 0.4, respawnAt: 0, targetPid: null,
+        skill: skillId, taunt: role.taunt || '',
+        dmgSkill: skill.dmg, rateSkill: skill.rate, speedSkill: skill.speed,
+        dmgMult: 1, rateMult: 1, upgradeStacks: 0, kills: 0,
+      };
       this.offlineBots.push(pid);
       this.refreshPlayerVisuals(pl);
+    }
+  }
+
+  // Bots grow stronger every 4 kills, like a pilot picking upgrade cards.
+  noteBotKill(botPid) {
+    const rec = this.players.get(botPid);
+    const ai = rec?.botAi;
+    if (!ai || !rec.bot) return;
+    ai.kills = (ai.kills || 0) + 1;
+    if (ai.kills > 0 && ai.kills % 4 === 0 && (ai.upgradeStacks || 0) < 4) {
+      ai.upgradeStacks = (ai.upgradeStacks || 0) + 1;
+      ai.dmgMult = Math.round((1 + 0.08 * ai.upgradeStacks) * 100) / 100;
+      ai.rateMult = Math.round((1 + 0.06 * ai.upgradeStacks) * 100) / 100;
+      this.addFeed(`${String(rec.name || 'PILOT').toUpperCase()} UPGRADED WEAPONS`, 'warn');
     }
   }
 
@@ -4261,7 +4351,7 @@ export class Game {
               spawn = spawnPointForMatch(this.world, this.matchMode, idx + 1 + k * 3, rec.team);
             }
           }
-          rec.alive = 1; rec.shield = this.maxShield(); rec.energy = 100; rec.boost = 100; rec.flags = 0;
+          rec.alive = 1; rec.shield = rec.botMaxShield || this.maxShield(); rec.energy = 100; rec.boost = 100; rec.flags = 0;
           rec.pos.set(spawn.p[0], spawn.p[1], spawn.p[2]); rec.targetPos.copy(rec.pos); rec.vel.set(0, 0, 0);
           rec.quat.identity(); rec.targetQuat.identity(); rec.hasRender = false;
           ai.respawnAt = 0; ai.fireCd = 1.3; ai.path = []; ai.pathIdx = 0; ai.think = 0;
@@ -4312,7 +4402,7 @@ export class Game {
       }
       const ml = Math.hypot(mx, my, mz);
       if (ml > 0.001) {
-        const step = 23 * dt;
+        const step = 23 * dt * (ai.speedSkill || 1) * lowGravityTuning(this.world?.modifier || 'none').botSpeedMult;
         this.moveBotShip(rec, (mx / ml) * step, (my / ml) * step, (mz / ml) * step);
         if (bestD < 9) {
           const push = (9 - bestD) * 0.5;
@@ -4324,9 +4414,10 @@ export class Game {
       rec.quat.setFromRotationMatrix(_mat4);
       rec.targetQuat.copy(rec.quat); rec.targetPos.copy(rec.pos); rec.flags = 0;
       if (los && bestD < 70 && ai.fireCd <= 0) {
-        ai.fireCd = 0.85 + Math.random() * 0.75;
+        const fireTune = botFireTuning(this.world?.modifier || 'none');
+        ai.fireCd = (0.85 + Math.random() * 0.75) / Math.max(0.1, (ai.rateSkill || 1) * (ai.rateMult || 1) * fireTune.rateMult);
         const hitChance = clamp(0.74 - bestD / 190, 0.28, 0.7);
-        const dmg = Math.round(6 + Math.random() * 6);
+        const dmg = Math.max(1, Math.round((6 + Math.random() * 6) * (ai.dmgSkill || 1) * (ai.dmgMult || 1) * fireTune.damageMult));
         const col = rec.color || '#ff8a8f';
         if (Math.random() < hitChance) {
           if (target.self) {
@@ -4364,6 +4455,7 @@ export class Game {
     const ks = attackerPid ? this.ensureScore(attackerPid) : null;
     if (ks) {
       ks.kills++; ks.score += 100;
+      if (attackerPid !== this.pid) this.noteBotKill(attackerPid);
       if (this.replayOnRoster(attackerPid)) this.recordReplayEvent('kill', { by: this.replayNameOf(attackerPid), target: this.replayNameOf(target.pid) });
     }
     this.effects.explosion(pos, 2.0, new THREE.Color(target.color || '#ff8a8f').getHex(), this.camera);
@@ -4413,16 +4505,165 @@ export class Game {
     this._radioCueTimer = setTimeout(() => { el.classList.add('hidden'); }, 2200);
   }
 
+  // -------------------------------------------------------------------------
+  // Daily rival ghost and rolling clip recorder
+  // -------------------------------------------------------------------------
+  setupGhost(ghost) {
+    this.clearGhost();
+    if (!ghost || typeof ghost !== 'object') return;
+    const samples = ghost.samples;
+    if (!Array.isArray(samples) || samples.length < 2 || !ghostSampleAt(samples, 0)) return;
+    const callsign = String(ghost.callsign || 'Pilot').replace(/[<>]/g, '').slice(0, 16).trim() || 'Pilot';
+    const score = Math.max(0, Math.round(Number(ghost.score) || 0));
+    let ship = null;
+    try {
+      ship = createShip('#7fe6ff', { hull: '#1d3b4a', dark: '#0a161f', trail: '#7fe6ff', scale: 1 });
+      ship.traverse((o) => {
+        if (!o.isMesh || !o.material) return;
+        o.castShadow = false;
+        const mats = Array.isArray(o.material) ? o.material : [o.material];
+        for (const m of mats) {
+          if (!m) continue;
+          m.transparent = true;
+          m.opacity = Math.min(typeof m.opacity === 'number' ? m.opacity : 1, 0.45);
+          m.depthWrite = false;
+        }
+      });
+      ship.visible = false;
+      (this.worldRoot || this.scene)?.add(ship);
+    } catch {
+      if (ship) { try { disposeObject(ship); } catch { /* ignore */ } }
+      ship = null;
+    }
+    if (!ship) return;
+    this.ghost = { samples, ship, callsign, score };
+  }
+
+  updateGhost() {
+    const g = this.ghost;
+    if (!g || !g.ship) return;
+    const active = this.matchActive && !this.ended && !this.pendingJoin && this.screenMode === 'match';
+    const pos = active ? ghostSampleAt(g.samples, this.elapsed) : null;
+    if (!pos) { g.ship.visible = false; return; }
+    g.ship.visible = true;
+    g.ship.position.set(pos[0], pos[1], pos[2]);
+    const next = ghostSampleAt(g.samples, this.elapsed + 0.5);
+    if (next) {
+      _v1.set(pos[0], pos[1], pos[2]); _v2.set(next[0], next[1], next[2]);
+      if (_v1.distanceToSquared(_v2) > 0.04) {
+        _mat4.lookAt(_v1, _v2, _axY);
+        g.ship.quaternion.setFromRotationMatrix(_mat4);
+      }
+    }
+  }
+
+  clearGhost() {
+    const g = this.ghost;
+    this.ghost = null;
+    if (!g) return;
+    if (g.ship) {
+      if (g.ship.parent) g.ship.parent.remove(g.ship);
+      try { disposeObject(g.ship); } catch { /* ignore */ }
+    }
+  }
+
+  startClipRecorder() {
+    if (!this.clipSupported && !clipSupported()) return false;
+    if (this.clipRecorder) {
+      this.clipRecorder.name = this.name || 'Pilot';
+      try { this.clipRecorder.start(); } catch { /* ignore */ }
+      return true;
+    }
+    try {
+      this.clipRecorder = new ClipRecorder(this.canvas, {
+        download: true, name: this.name || 'Pilot', segmentMs: 15000,
+        overlay: () => this.clipOverlayInfo(),
+      });
+      this.clipRecorder.start();
+      return true;
+    } catch {
+      this.clipRecorder = null;
+      return false;
+    }
+  }
+
+  // Caption text burned into saved clips: callsign, mode/map, score and elapsed time.
+  clipOverlayInfo() {
+    const title = String(this.name || 'Pilot').slice(0, 16);
+    try {
+      const modeLabel = String(MODES[this.matchMode]?.name || this.matchMode || 'Mine Run').toUpperCase().slice(0, 24);
+      const mapLabel = String(this.world?.mapName || this.world?.mapId || 'Abyss Mine').toUpperCase().slice(0, 24);
+      const sc = this.pid && typeof this.ensureScore === 'function' ? this.ensureScore(this.pid) : null;
+      const score = Math.max(0, Math.round(Number(sc?.score) || 0));
+      const kills = Math.max(0, Math.round(Number(sc?.kills) || 0));
+      const deaths = Math.max(0, Math.round(Number(sc?.deaths) || 0));
+      const secs = Math.max(0, Math.floor(Number(this.elapsed) || 0));
+      const mm = String(Math.floor(secs / 60)).padStart(2, '0');
+      const ss = String(secs % 60).padStart(2, '0');
+      return { title, lines: [`${modeLabel} // ${mapLabel}`, `${score} PTS · ${kills} KILLS · ${deaths} DEATHS`, `TIME ${mm}:${ss}`] };
+    } catch {
+      return { title, lines: [] };
+    }
+  }
+
+  stopClipRecorder() {
+    try { this.clipRecorder?.stop(); } catch { /* ignore */ }
+  }
+
+  clipIsSupported() {
+    if (this.clipRecorder && this.clipRecorder.active) return true;
+    return !!(this.clipSupported || clipSupported());
+  }
+
+  async saveClip() {
+    if (!this.clipIsSupported() && !this.startClipRecorder()) return { ok: false, reason: 'unsupported' };
+    if (!this.clipRecorder) this.startClipRecorder();
+    if (!this.clipRecorder) return { ok: false, reason: 'unsupported' };
+    this.clipRecorder.name = this.name || 'Pilot';
+    try { return await this.clipRecorder.saveClip(); } catch { return { ok: false, reason: 'error' }; }
+  }
+
   snapshotState() {
     if (!this.hostSim) return null;
     const scores = {};
     for (const [pid, s] of this.scores) scores[pid] = [Math.max(0, Math.round(s.score || 0)), Math.max(0, Math.round(s.kills || 0)), Math.max(0, Math.round(s.deaths || 0))];
+    // Compact live-watch snapshot: pilot rows [name, team, score, kills, deaths, x, z] and map cells.
+    const pl = [];
+    const pushPl = (pid, name, team, pos) => {
+      if (pl.length >= 8 || !pos) return;
+      const sc = this.scores.get(pid) || {};
+      pl.push([
+        String(name || 'Pilot').slice(0, 16), team === 1 ? 1 : 0,
+        Math.max(0, Math.round(sc.score || 0)), Math.max(0, Math.round(sc.kills || 0)), Math.max(0, Math.round(sc.deaths || 0)),
+        r1(pos.x), r1(pos.z),
+      ]);
+    };
+    if (this.me?.p) pushPl(this.pid, this.name, this.team, this.me.p);
+    if (this.players && typeof this.players.values === 'function') {
+      for (const p of this.players.values()) {
+        if (!p || !p.pos || !(p.joined || p.online)) continue;
+        pushPl(p.pid, p.name, p.team, p.pos);
+      }
+    }
+    let cells = this._snapshotCells;
+    if (!Array.isArray(cells)) {
+      cells = [];
+      for (const c of (this.world?.cells || []).slice(0, 40)) {
+        if (!c || !Array.isArray(c.c) || !Array.isArray(c.h)) continue;
+        cells.push([r1(c.c[0] - c.h[0]), r1(c.c[2] - c.h[2]), r1(c.h[0] * 2), r1(c.h[2] * 2)]);
+      }
+      this._snapshotCells = cells;
+    }
     return {
       matchId: this.matchId, reactorHp: Math.round(this.hostSim.reactorHp),
-      relays: this.hostSim.relays.map((r) => Math.round(r.hp)),
+      relays: (this.hostSim.relays || []).map((r) => Math.round(r.hp)),
       escapeRemaining: Math.round(this.hostSim.escapeRemaining || -1),
       blackbox: !!this.hostSim.blackboxCollected, drill: Math.round(this.hostSim.drillProgress || 0),
       elapsed: Math.round(this.elapsed), scores,
+      mode: this.matchMode, mapId: this.world?.mapId || 'abyss', difficulty: this.matchDifficulty || 'pilot',
+      killLimit: this.world?.killLimit || 0, roundMinutes: this.world?.roundMinutes || 0,
+      roundRemaining: Math.max(0, Math.round(this.hostSim.roundRemaining || 0)),
+      pl, cells,
     };
   }
 
@@ -4630,6 +4871,7 @@ export class Game {
     if (dom.boostValue) dom.boostValue.textContent = String(Math.round(me.boost));
     if (dom.shieldFill) dom.shieldFill.classList.toggle('low', me.shield < shieldCap * 0.3);
 
+    if (this.world?.modifier === 'rail') me.weapon = RAIL_WEAPON;
     const pSpec = WEAPONS[me.weapon] || WEAPONS[0];
     const secSlot = clamp(me.secondary | 0, 0, SECONDARY_WEAPONS.length - 1);
     const sSpec = WEAPONS[secondaryWeaponAt(secSlot)] || WEAPONS[3];
@@ -4642,10 +4884,11 @@ export class Game {
     if (dom.ammoLabel) dom.ammoLabel.textContent = sSpec.short;
     if (dom.flareValue) dom.flareValue.textContent = String(me.flares);
     const lo = this.loadoutDef();
+    const allowedPrim = this.allowedPrimaryWeapons();
     dom.primarySlots?.querySelectorAll('[data-w]').forEach((el) => {
       const w = PRIMARY_WEAPONS[+el.dataset.w];
       el.classList.toggle('active', w === me.weapon);
-      el.classList.toggle('locked', w === undefined || !lo.primaries.includes(w));
+      el.classList.toggle('locked', w === undefined || !allowedPrim.includes(w));
     });
     dom.secondarySlots?.querySelectorAll('[data-w]').forEach((el) => {
       const slot = +el.dataset.w;

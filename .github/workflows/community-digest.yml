@@ -1,0 +1,56 @@
+name: Discord community digest
+
+# Posts public community updates to the Discord webhook saved as the
+# DISCORD_WEBHOOK_URL repository secret. Without that secret the script
+# exits with a clear message and nothing is posted.
+on:
+  schedule:
+    - cron: '15 0 * * *'
+    - cron: '20 0 * * 1'
+    - cron: '30 18 * * 6'
+  workflow_dispatch:
+    inputs:
+      kind:
+        description: 'Digest kind to post'
+        required: true
+        default: daily
+        type: choice
+        options:
+          - daily
+          - weekly
+          - minenight
+
+jobs:
+  post:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Pick the digest kind
+        id: kind
+        env:
+          INPUT_KIND: ${{ github.event.inputs.kind }}
+          SCHEDULE: ${{ github.event.schedule }}
+        run: |
+          set -euo pipefail
+          KIND="${INPUT_KIND}"
+          if [ -z "${KIND}" ]; then
+            case "${SCHEDULE}" in
+              '30 18 * * 6') KIND=minenight ;;
+              '20 0 * * 1') KIND=weekly ;;
+              *) KIND=daily ;;
+            esac
+          fi
+          echo "kind=${KIND}" >> "$GITHUB_OUTPUT"
+          echo "Digest kind: ${KIND}"
+      - name: Post to Discord
+        env:
+          DISCORD_WEBHOOK_URL: ${{ secrets.DISCORD_WEBHOOK_URL }}
+          DD_SITE_URL: ${{ vars.DD_SITE_URL }}
+        run: |
+          set -euo pipefail
+          SITE="${DD_SITE_URL:-https://deep-descent-x0e4wn.freebuff.site}"
+          node scripts/discord-digest.mjs --kind "${{ steps.kind.outputs.kind }}" --site "${SITE}"

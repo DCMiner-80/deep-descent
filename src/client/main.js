@@ -16,6 +16,7 @@ import {
   keyLabel, normalizeFriendCode, getChallenges, challengeProgress, OBJECTIVES, PALETTES, runXp, newUnlocks,
   levelFromXp, xpProgress, isKeyCode, offlineImportRuns,
   buildExpedition, expeditionXpMultiplier, sanitizeExpeditionCarry, mineNightRange,
+  normalizeModifier, chaosConfig, seasonTrack, mineNightActive, mineNightXp, MINE_NIGHT_SKIN, ghostFromReplay,
 } from '../shared/features.js';
 import { Tutorial, tutorialDone, advancedTutorialDone, coopTutorialDone } from './tutorial.js';
 import { TouchControls, isTouchDevice } from './touch.js';
@@ -43,6 +44,7 @@ const state = {
   party: null, partyTimer: null, partyEntering: '', partyEnteredRoom: '', partyEnterFailed: '',
   weeklyInfo: null, seedActive: null, pendingSeed: '', challengeRun: null, replaySent: new Set(),
   myReports: null, expedition: null,
+  portal: false, publicStats: null, publicStatsAt: 0, publicStatsLoading: false, heroTimer: null, clipBusy: false,
 };
 
 const modeName = (mode) => (MODES[mode] || MODES.coop).name;
@@ -51,13 +53,21 @@ const mapName = (id, fallback = 'Abyss Mine') => getMapDef(id)?.name || fallback
 const clampPct = (n) => Math.max(0, Math.min(100, Number(n) || 0));
 // The desktop app's bundled shell loads this page from disk (file:) or with ?offline=1: solo modes only.
 const OFFLINE_SHELL = location.protocol === 'file:' || new URLSearchParams(location.search).get('offline') === '1';
+// Portal guest build (?portal=1, ?guest=1, or the packed portal index.html flag): offline play only, no sign-in and no community links.
+const PORTAL_MODE = new URLSearchParams(location.search).get('portal') === '1' || new URLSearchParams(location.search).get('guest') === '1' || globalThis.__DD_PORTAL__ === true;
 // Community Discord invite. Leave empty until the server exists; set an https invite URL to show the link.
 const COMMUNITY_DISCORD_URL = '';
+// Portal and offline-shell builds stay fully local: usage metrics are skipped (no network calls).
+function trackEvent(event) {
+  if (PORTAL_MODE || OFFLINE_SHELL) return Promise.resolve();
+  return api.metric(event).catch(() => {});
+}
 function applyCommunityLink() {
   const link = $('discord-link');
   if (!link) return;
   let url = null;
   try { url = COMMUNITY_DISCORD_URL ? new URL(COMMUNITY_DISCORD_URL) : null; } catch { url = null; }
+  if (state.portal) { link.classList.add('hidden'); link.removeAttribute('href'); return; }
   if (url && url.protocol === 'https:') { link.href = url.href; link.classList.remove('hidden'); }
   else { link.classList.add('hidden'); link.removeAttribute('href'); }
 }
@@ -71,14 +81,27 @@ function offlineProfile() {
   try {
     const raw = JSON.parse(localStorage.getItem('dd_offline_profile') || '{}');
     const xp = Math.max(0, Math.floor(Number(raw.xp) || 0));
+    const bonusCosmetics = Array.isArray(raw.bonusCosmetics) ? [...new Set(raw.bonusCosmetics.filter((id) => typeof id === 'string'))].slice(0, 20) : [];
     return {
       callsign: cleanCallsign(raw.callsign) || '', xp, importedBy: typeof raw.importedBy === 'string' ? raw.importedBy : '',
-      identity: resolveSelection(raw.identity || {}, levelFromXp(xp)),
+      identity: resolveSelection(raw.identity || {}, levelFromXp(xp), bonusCosmetics),
+      bonusCosmetics,
       runs: Array.isArray(raw.runs) ? raw.runs.slice(0, 30) : [],
     };
   } catch {
-    return { callsign: '', xp: 0, importedBy: '', identity: resolveSelection({}, 1), runs: [] };
+    return { callsign: '', xp: 0, importedBy: '', identity: resolveSelection({}, 1), bonusCosmetics: [], runs: [] };
   }
+}
+
+// Cosmetic ids unlocked outside the level path (for example the Mine Night skin).
+// Signed-in profiles carry them inside profile.unlocked; offline profiles store bonusCosmetics.
+function profileBonus(p) {
+  const set = new Set();
+  if (p?.unlocked && typeof p.unlocked === 'object') {
+    for (const list of Object.values(p.unlocked)) if (Array.isArray(list)) for (const id of list) if (typeof id === 'string') set.add(id);
+  }
+  if (Array.isArray(p?.bonusCosmetics)) for (const id of p.bonusCosmetics) if (typeof id === 'string') set.add(id);
+  return [...set];
 }
 
 function saveOffline(p) {
@@ -110,7 +133,7 @@ async function importOfflineProgress() {
   state.busy = true;
   const btn = $('offline-import-btn'); if (btn) { btn.disabled = true; btn.classList.add('loading'); }
   try {
-    const res = await api.importOffline(runs);
+    const res = await api.importOffline(runs, prof.bonusCosmetics?.includes(MINE_NIGHT_SKIN) ? { mineNightSkin: true } : {});
     prof.importedBy = state.user.sub; saveOffline(prof);
     if (res?.profile) { state.profile = res.profile; syncIdentityToGame(); renderProfile(); }
     $('offline-import-panel')?.classList.add('hidden');
@@ -170,8 +193,8 @@ async function blockPilot(payload, name) {
 }
 
 function syncIdentityToGame() {
-  if (state.offline && state.offlineProfile) game.setIdentity(resolveSelection(state.offlineProfile.identity, levelFromXp(state.offlineProfile.xp)));
-  else if (state.profile) game.setIdentity(resolveSelection(profileSelection(state.profile)));
+  if (state.offline && state.offlineProfile) game.setIdentity(resolveSelection(state.offlineProfile.identity, levelFromXp(state.offlineProfile.xp), state.offlineProfile.bonusCosmetics || []));
+  else if (state.profile) game.setIdentity(resolveSelection(profileSelection(state.profile), state.profile.level || 1, profileBonus(state.profile)));
   else game.setIdentity(resolveSelection(state.identity || {}));
   state.identity = game.identity;
 }
@@ -280,7 +303,7 @@ const game = new Game($('gl'), {
   onRequestPresence: () => sendPresence(),
   onTutorialAction: (action) => state.tutorial?.notify(action),
   isMuted: (name) => isNameMuted(name),
-  onMatchState: (payload) => { if (state.room && !state.offline && payload) api.syncState(state.room.code, payload).catch(() => {}); },
+  onMatchState: (payload) => { if (state.room && !state.offline && payload?.matchId) api.syncState(state.room.code, { matchId: payload.matchId, state: payload }).catch(() => {}); },
 });
 window.__deepDescent = game;
 window.__ddApp = state;
@@ -289,10 +312,10 @@ state.tutorial = new Tutorial(game, {
     if (state.tutorial?.includeCoop) {
       updateCoopTutorialButton();
       appToast(t('coop.doneToast'), 'good');
-      api.metric('coop_tutorial_done').catch(() => {});
+      trackEvent('coop_tutorial_done').catch(() => {});
       return;
     }
-    appToast('Flight School complete. Controls unlocked.', 'good'); api.metric('tutorial_done').catch(() => {});
+    appToast('Flight School complete. Controls unlocked.', 'good'); trackEvent('tutorial_done').catch(() => {});
   },
 });
 state.touch = new TouchControls(game, {
@@ -407,7 +430,36 @@ function addLobbyChat(data) {
 // ---------------------------------------------------------------------------
 // Session start / auth screens
 // ---------------------------------------------------------------------------
+// Where the sign-in link should return the pilot after auth (?daily, ?weekly, ?play, ?seed, ?room).
+function signinBackUrl(params) {
+  const p = params || new URLSearchParams(location.search);
+  const b = new URLSearchParams();
+  if (state.returnRoom) b.set('room', state.returnRoom);
+  else if (state.pendingSeed) b.set('seed', state.pendingSeed);
+  else if (p.get('daily') === '1') b.set('daily', '1');
+  else if (p.get('weekly') === '1') b.set('weekly', '1');
+  else if (p.get('play') === '1') {
+    b.set('play', '1');
+    for (const k of ['mode', 'map', 'diff', 'mod', 'objective', 'seed']) { const v = p.get(k); if (v) b.set(k, v); }
+  }
+  const qs = b.toString();
+  return qs ? `/?${qs}` : '/';
+}
+
+// Guest hero for portal builds and the offline desktop shell: no sign-in, offline play only.
+function showGuestHero(noteKey) {
+  $('signin-btn')?.classList.add('hidden');
+  const note = document.querySelector('#hero-overlay [data-i18n="hero.note"]');
+  if (note && noteKey) { note.setAttribute('data-i18n', noteKey); note.textContent = t(noteKey); }
+  loadMuted(); applyTouchSetting();
+  showScreen('hero');
+  renderChaos();
+  renderHeroMineNight();
+  refreshPublicStats();
+}
+
 async function boot() {
+  state.portal = PORTAL_MODE;
   applyCommunityLink();
   state.pid = getPid();
   const params = new URLSearchParams(location.search);
@@ -416,15 +468,36 @@ async function boot() {
   const sp = (params.get('seed') || '').toUpperCase().replace(/[^A-Z0-9]/g, '').slice(0, 6);
   if (sp.length === 6) state.pendingSeed = sp;
   if (params.get('dev')) sessionStorage.setItem('dd_dev_user', params.get('dev'));
+  const wantPlay = params.get('play') === '1';
+  const wantDaily = params.get('daily') === '1';
+  const wantWeekly = params.get('weekly') === '1';
+  startHeroClock();
+
+  if (PORTAL_MODE) {
+    document.body.classList.add('portal-mode');
+    document.querySelectorAll('[data-portal-hide]').forEach((n) => { n.classList.add('hidden'); n.setAttribute('aria-hidden', 'true'); });
+    $('hero-watch-link')?.classList.add('hidden');
+    $('loading-overlay')?.classList.add('hidden');
+    showGuestHero('hero.portalNote');
+    if (wantPlay) setTimeout(() => { if (state.screen === 'hero' && !state.busy) startOfflineFromParams(params); }, 0);
+    return;
+  }
 
   if (OFFLINE_SHELL) {
     state.offlineShell = true;
+    document.body.classList.add('portal-mode');
+    document.querySelectorAll('[data-portal-hide]').forEach((n) => { n.classList.add('hidden'); n.setAttribute('aria-hidden', 'true'); });
+    $('hero-watch-link')?.classList.add('hidden');
     $('loading-overlay')?.classList.add('hidden');
     $('signin-btn')?.classList.add('hidden');
     const note = document.querySelector('#hero-overlay [data-i18n="hero.note"]');
     if (note) { note.setAttribute('data-i18n', 'hero.offlineShellNote'); note.textContent = t('hero.offlineShellNote'); }
     loadMuted(); applyTouchSetting();
     showScreen('hero');
+    renderChaos();
+    renderHeroMineNight();
+    refreshPublicStats();
+    if (wantPlay) setTimeout(() => { if (state.screen === 'hero' && !state.busy) startOfflineFromParams(params); }, 0);
     return;
   }
 
@@ -434,11 +507,15 @@ async function boot() {
   $('loading-overlay')?.classList.add('hidden');
 
   if (!state.user) {
-    const back = state.returnRoom ? `/?room=${state.returnRoom}` : state.pendingSeed ? `/?seed=${state.pendingSeed}` : '/';
+    state.heroReturn = signinBackUrl(params);
     const link = $('signin-btn');
-    if (link) link.href = `/auth/freebuff/signin?returnTo=${encodeURIComponent(back)}`;
+    if (link) link.href = `/auth/freebuff/signin?returnTo=${encodeURIComponent(state.heroReturn)}`;
     loadMuted(); applyTouchSetting();
     showScreen('hero');
+    renderChaos();
+    renderHeroMineNight();
+    refreshPublicStats();
+    if (wantPlay) setTimeout(() => { if (state.screen === 'hero' && !state.user && !state.busy) startOfflineFromParams(params); }, 0);
     return;
   }
 
@@ -455,6 +532,12 @@ async function boot() {
   } else if (state.pendingSeed) {
     const seedCode = state.pendingSeed; state.pendingSeed = '';
     openSeed(seedCode);
+  } else if (wantDaily) {
+    startDailyRun();
+  } else if (wantWeekly) {
+    launchChallengeRun('weekly');
+  } else if (wantPlay) {
+    startOfflineFromParams(params);
   }
 }
 
@@ -471,7 +554,22 @@ function stopHomeRefresh() {
 
 function startDailyTimer() {
   if (state.dailyTimer) return;
-  state.dailyTimer = setInterval(() => { if (state.screen === 'home') { renderDailyTimer(); renderWeeklyTimer(); renderMineNight(); } }, 1000);
+  state.dailyTimer = setInterval(() => {
+    if (state.screen === 'home') { renderDailyTimer(); renderWeeklyTimer(); renderMineNight(); renderChaos(); renderSeasonTrack(); }
+    else if (state.screen === 'hero') { renderHeroMineNight(); renderChaos(); }
+  }, 1000);
+}
+
+// Hero-screen clock: Mine Night countdown, Chaos rule and a periodic public stats refresh.
+function startHeroClock() {
+  if (state.heroTimer) return;
+  state.heroTimer = setInterval(() => {
+    if (state.screen === 'hero' && !document.hidden) {
+      renderHeroMineNight();
+      renderChaos();
+      if (Date.now() - (state.publicStatsAt || 0) > 15000) refreshPublicStats();
+    }
+  }, 1000);
 }
 
 function stopDailyTimer() {
@@ -486,8 +584,8 @@ async function refreshHome() {
   if (filter.map) lbParams.map = filter.map;
   if (filter.mode) lbParams.mode = filter.mode;
   if (filter.season) lbParams.season = filter.season;
-  const [roomsRes, meRes, lbRes, socialRes, chRes, dailyRes, weeklyRes, partyRes] = await Promise.allSettled([
-    api.listRooms(), api.me(), api.leaderboard(Object.keys(lbParams).length ? lbParams : undefined), api.social(), api.challenges(), api.daily(), api.weekly(), api.party(),
+  const [roomsRes, meRes, lbRes, socialRes, chRes, dailyRes, weeklyRes, partyRes, statsRes] = await Promise.allSettled([
+    api.listRooms(), api.me(), api.leaderboard(Object.keys(lbParams).length ? lbParams : undefined), api.social(), api.challenges(), api.daily(), api.weekly(), api.party(), api.publicStats(),
   ]);
   state.homeLoading = false;
   if (roomsRes.status === 'fulfilled') {
@@ -524,8 +622,11 @@ async function refreshHome() {
   if (weeklyRes.status === 'fulfilled') { state.weeklyInfo = weeklyRes.value || null; renderWeekly(); }
   else if (!state.weeklyInfo) renderWeekly();
   if (partyRes.status === 'fulfilled') applyParty(partyRes.value?.party || null);
+  if (statsRes.status === 'fulfilled' && statsRes.value && typeof statsRes.value === 'object') { state.publicStats = statsRes.value; state.publicStatsAt = Date.now(); }
   refreshOfflineImport();
   renderMineNight();
+  renderChaos();
+  renderSeasonTrack();
 }
 
 function renderProfile() {
@@ -538,6 +639,7 @@ function renderProfile() {
   const tutBtn = $('tutorial-btn');
   if (tutBtn) tutBtn.textContent = tutorialDone() ? (advancedTutorialDone() ? 'Flight school' : 'Advanced flight school') : 'Flight school';
   refreshOfflineImport();
+  renderSeasonTrack();
 }
 
 function renderSocial() {
@@ -680,10 +782,11 @@ function renderDailyTimer() {
 
 function renderDaily() {
   const data = state.dailyInfo;
-  const rules = $('daily-rules'), me = $('daily-me'), top = $('daily-top'), past = $('daily-past'), btn = $('daily-play-btn');
+  const rules = $('daily-rules'), me = $('daily-me'), top = $('daily-top'), past = $('daily-past'), btn = $('daily-play-btn'), ghostEl = $('daily-ghost');
   if (!data?.config) {
     if (rules) rules.textContent = "Today's mine is not available right now.";
     if (me) me.textContent = '';
+    if (ghostEl) ghostEl.textContent = '';
     if (top) top.replaceChildren(el('div', 'record-empty', 'Come back in a moment.'));
     if (past) past.textContent = '';
     if (btn) btn.disabled = true;
@@ -702,6 +805,12 @@ function renderDaily() {
     me.textContent = mine.played
       ? `Your best today: ${mine.bestScore ?? 0} pts${mine.bestDuration ? ` · ${fmtTime(mine.bestDuration)}` : ''} · ${mine.runs} run${Number(mine.runs) === 1 ? '' : 's'}`
       : "You have not played today's mine yet.";
+  }
+  if (ghostEl) {
+    const g = data.ghost;
+    ghostEl.textContent = g
+      ? `Ghost to beat: ${g.callsign || 'Pilot'} — ${Number(g.score) || 0} pts (${fmtTime(Number(g.duration) || 0)})${g.you ? ' · YOUR RUN' : ''}`
+      : 'No ghost yet today. Set the pace.';
   }
   if (top) {
     top.replaceChildren();
@@ -741,6 +850,7 @@ async function startDailyRun() {
       pid: state.pid, name: callsign, color: state.color, mode: 'coop', mapId: c.mapId, difficulty: c.difficulty,
       seed: c.seed, bots: 0, wingmen: 0, objective: c.objective, boss: c.boss !== false, hazards: c.hazards !== false,
       relays: c.relays !== false, modifier: c.modifier || 'none', killLimit: 0, roundMinutes: 0,
+      ghost: res.ghost || null,
       bannerTitle: 'MINE OF THE DAY',
       bannerSub: `${mapName(c.mapId).toUpperCase()} // ${c.modifier && c.modifier !== 'none' ? mod.short : 'SAME SEED FOR EVERY PILOT'}`,
     });
@@ -765,14 +875,18 @@ function handleDailyEnd(summary) {
   const pending = { ...summary, dailyResult: true, xpGained: undefined, unlocks: [] };
   state.results = pending; state.resultsOpen = true;
   showResultsOverlay(pending);
-  api.dailyFinish({
+  let ghost = null;
+  try { ghost = typeof game.getReplayPayload === 'function' ? ghostFromReplay(game.getReplayPayload()) : null; } catch { ghost = null; }
+  const finishPayload = {
     token: daily.token, outcome: summary.outcome, callsign: state.callsign || currentCallsign(),
     score: Math.max(0, Math.round(Number(meRow.score) || 0)),
     kills: Math.max(0, Math.round(Number(meRow.kills) || 0)),
     deaths: Math.max(0, Math.round(Number(meRow.deaths) || 0)),
     duration: Math.max(0, Math.round(Number(summary.duration) || 0)),
     escaped: !!meRow.escaped,
-  }).then((res) => {
+  };
+  if (ghost) finishPayload.ghost = ghost;
+  api.dailyFinish(finishPayload).then((res) => {
     if (res?.profile) { state.profile = res.profile; syncIdentityToGame(); renderProfile(); }
     if (Array.isArray(res?.unlocks) && res.unlocks.length) appToast(t('toast.levelUpUnlocked', { list: res.unlocks.map((u) => u.name).join(', ') }), 'good');
     if (res?.daily) { state.dailyInfo = res.daily; renderDaily(); }
@@ -816,7 +930,7 @@ function startCoopTutorial() {
     bots: 0, wingmen: 2, objective: 'core', boss: false, hazards: true, relays: true, modifier: 'none', killLimit: 0, roundMinutes: 0,
     bannerTitle: 'GUIDED FIRST RUN', bannerSub: 'ABYSS MINE // CADET // 2 WINGMEN',
   });
-  api.metric('offline_launch').catch(() => {});
+  trackEvent('offline_launch').catch(() => {});
   applyTouchSetting();
   try { history.replaceState(null, '', location.pathname); } catch { /* ignore */ }
   setTimeout(() => { if (state.screen === 'game') { state.tutorial?.start('coop'); tryAutoLock(); } }, 300);
@@ -835,6 +949,74 @@ function playNow() {
   const cs = $('solo-callsign'); if (cs) cs.value = currentCallsign() || offlineProfile().callsign || savedCallsign() || '';
   syncSoloFields();
   startOfflineGame();
+}
+
+// Beat-my-run links: /?play=1&mode=...&map=...&diff=...&mod=...&objective=...&seed=... starts that exact offline mine.
+function startOfflineFromParams(params) {
+  if (state.busy) return;
+  const modeRaw = params?.get('mode') || '';
+  const mapRaw = params?.get('map') || '';
+  const diffRaw = params?.get('diff') || '';
+  const modRaw = params?.get('mod') || '';
+  const objRaw = params?.get('objective') || '';
+  const seedRaw = Math.floor(Number(params?.get('seed')));
+  const seed = Number.isFinite(seedRaw) && seedRaw > 0 && seedRaw <= 4294967295 ? seedRaw : undefined;
+  if (!modeRaw && !mapRaw && !diffRaw && !modRaw && !objRaw && !seed) { playNow(); return; }
+  const mode = ['coop', 'anarchy', 'team', 'survival'].includes(modeRaw) ? modeRaw : 'coop';
+  const pve = isPveMode(mode);
+  const set = (id, v) => { const n = $(id); if (n) n.value = String(v); };
+  set('solo-mode', mode);
+  set('solo-map', getMapDef(mapRaw) ? mapRaw : (pve ? 'abyss' : 'arena'));
+  set('solo-diff', DIFFICULTIES[diffRaw] ? diffRaw : 'pilot');
+  set('solo-modifier', normalizeModifier(modRaw || 'none', mode));
+  set('solo-objective', mode === 'coop' && OBJECTIVES[objRaw] ? objRaw : 'core');
+  set('solo-wingmen', pve ? '2' : '0'); set('solo-bots', pve ? '3' : '5');
+  const boss = $('solo-boss'); if (boss) boss.checked = true;
+  const hazards = $('solo-hazards'); if (hazards) hazards.checked = true;
+  const cs = $('solo-callsign'); if (cs) cs.value = currentCallsign() || offlineProfile().callsign || savedCallsign() || '';
+  syncSoloFields();
+  startOfflineGame({ seed });
+}
+
+// One-click offline run: the Chaos rule of the week or Anarchy against five named bot pilots.
+function launchOfflineQuick(cfg = {}) {
+  if (state.busy) return;
+  const mode = MODES[cfg.mode] ? cfg.mode : 'anarchy';
+  const pve = isPveMode(mode);
+  const mapId = getMapDef(cfg.mapId) ? cfg.mapId : (pve ? 'abyss' : 'arena');
+  const difficulty = DIFFICULTIES[cfg.difficulty] ? cfg.difficulty : 'pilot';
+  const bots = pve ? 0 : Math.max(0, Math.min(6, Math.floor(Number(cfg.bots ?? 5) || 0)));
+  const wingmen = pve ? Math.max(0, Math.min(MAX_WINGMEN, Math.floor(Number(cfg.wingmen ?? 0) || 0))) : 0;
+  const modifier = normalizeModifier(cfg.modifier || 'none', mode);
+  const killLimit = pve ? 0 : Math.max(3, Math.min(30, Math.floor(Number(cfg.killLimit) || KILL_LIMIT)));
+  const roundRaw = Number(cfg.roundMinutes);
+  const roundMinutes = pve ? 0 : (cfg.roundMinutes !== undefined && Number.isFinite(roundRaw) ? Math.max(0, Math.min(30, Math.floor(roundRaw))) : 6);
+  const seedRaw = Math.floor(Number(cfg.seed));
+  const seed = Number.isFinite(seedRaw) && seedRaw > 0 && seedRaw <= 4294967295 ? seedRaw : undefined;
+  const callsign = currentCallsign(); setCallsign(callsign);
+  closeResultsOverlay(); hidePause(); closeGameChat(false); state.inGameChat = false; state.results = null;
+  stopPing(); stopQueuePolling(true);
+  if (state.socket) { try { state.socket.close(); } catch { /* ignore */ } state.socket = null; }
+  state.socketStatus = 'idle'; state.presenceMembers = [];
+  state.room = null; state.practice = false; state.offline = true; state.daily = null; state.challengeRun = null; state.expedition = null; closeReplay();
+  state.team = 0; state.joinOrder = 0; state.color = PLAYER_COLORS[0];
+  state.tutorial?.stop();
+  const prof = offlineProfile(); prof.callsign = callsign; saveOffline(prof);
+  syncIdentityToGame();
+  showScreen('game');
+  game.configureSession({ code: '', pid: state.pid, name: callsign, color: state.color, joinOrder: 0, team: 0, transport: null });
+  const mod = MODIFIERS[modifier] || MODIFIERS.none;
+  game.startOffline({
+    pid: state.pid, name: callsign, color: state.color, mode, mapId, difficulty,
+    ...(seed ? { seed } : {}), bots, wingmen, objective: 'core', boss: false, hazards: true, relays: mode === 'coop',
+    modifier, killLimit, roundMinutes,
+    bannerTitle: String(cfg.bannerTitle || 'ANARCHY').slice(0, 48),
+    bannerSub: String(cfg.bannerSub || `${mapName(mapId).toUpperCase()} // ${mod.short || modifier.toUpperCase()}`).slice(0, 90),
+  });
+  trackEvent('offline_launch').catch(() => {});
+  applyTouchSetting();
+  try { history.replaceState(null, '', location.pathname); } catch { /* ignore */ }
+  setTimeout(tryAutoLock, 140);
 }
 
 // --- Global client error reporting (best effort, max 5 per page load) ---
@@ -953,13 +1135,90 @@ function mineNightCountdown(ms) {
   if (hours > 0) return `${hours}h ${rest}m`;
   return `${rest}m`;
 }
-function renderMineNight() {
-  const node = $('mine-night-status'); if (!node) return;
+async function refreshPublicStats() {
+  if (state.publicStatsLoading) return;
+  if (!PORTAL_MODE && !OFFLINE_SHELL) {
+    state.publicStatsLoading = true;
+    try {
+      const res = await api.publicStats();
+      if (res && typeof res === 'object') state.publicStats = res;
+    } catch { /* keep the last known stats */ }
+    finally { state.publicStatsLoading = false; state.publicStatsAt = Date.now(); }
+  }
+  renderHeroMineNight();
+  renderMineNight();
+  renderChaos();
+}
+
+function renderHeroMineNight() {
   const now = Date.now();
   const range = mineNightRange(now);
+  const box = $('hero-mine-night');
+  if (box) box.classList.toggle('is-live', !!range.active);
+  const badge = $('hero-mine-night-badge');
+  if (badge) badge.textContent = range.active ? 'LIVE NOW' : t('hero.mineNightBadge');
+  const status = $('hero-mine-night-status');
+  if (status) status.textContent = range.active ? t('hero.mineNightLive') : t('hero.mineNightNext', { in: mineNightCountdown(range.start - now) });
+  const count = $('hero-live-count');
+  if (count) {
+    const st = state.publicStats;
+    count.textContent = st && Number.isFinite(Number(st.online)) ? `${Number(st.online) || 0} pilots online · ${Number(st.playing) || 0} matches live` : '';
+  }
+}
+
+function renderMineNight() {
+  const now = Date.now();
+  const range = mineNightRange(now);
+  const node = $('mine-night-status');
   const box = $('mine-night');
   if (box) box.classList.toggle('is-live', !!range.active);
-  node.textContent = range.active ? t('mineNight.live') : t('mineNight.next', { in: mineNightCountdown(range.start - now) });
+  const liveText = t('mineNight.liveReward');
+  const liveFallback = liveText === 'mineNight.liveReward' ? t('mineNight.live') : liveText;
+  if (node) node.textContent = range.active ? liveFallback : t('mineNight.next', { in: mineNightCountdown(range.start - now) });
+  const count = $('mine-night-count');
+  if (count) {
+    const st = state.publicStats;
+    count.textContent = st && Number.isFinite(Number(st.online)) ? `${Number(st.online) || 0} pilots online` : '';
+  }
+}
+
+// One rotating rule per ISO week: the rule name, map and play button on the home screen.
+function renderChaos() {
+  const now = Date.now();
+  const c = chaosConfig(now);
+  const mod = MODIFIERS[c.modifier] || MODIFIERS.none;
+  const title = $('chaos-title'); if (title) title.textContent = String(c.name || '').toUpperCase();
+  const rules = $('chaos-rules');
+  if (rules) rules.textContent = `${mapName(c.mapId)} · Anarchy vs ${c.bots} bot pilots · ${c.desc}`;
+  const timer = $('chaos-timer'); if (timer) timer.textContent = `ENDS IN ${mineNightCountdown(c.endsAt - now)}`;
+  const hero = $('hero-chaos-text'); if (hero) hero.textContent = `${c.name} — ${mapName(c.mapId)} (${mod.short || String(c.modifier).toUpperCase()})`;
+}
+
+const SEASON_KIND_LABEL = { skin: 'SKIN', trail: 'TRAIL', badge: 'BADGE', decal: 'DECAL' };
+// Monthly season reward track: every cosmetic unlock by level, with the next reward highlighted.
+function renderSeasonTrack() {
+  const now = Date.now();
+  const track = seasonTrack(now, state.profile?.level || 1);
+  const next = $('season-next');
+  if (next) next.textContent = track.next ? `Next reward — level ${track.next.level}: ${track.next.name}` : 'All season rewards unlocked.';
+  const timer = $('season-timer'); if (timer) timer.textContent = `${track.label.toUpperCase()} // ENDS IN ${mineNightCountdown(track.endsAt - now)}`;
+  const root = $('season-track');
+  if (!root) return;
+  root.replaceChildren();
+  let nextMarked = false;
+  for (const item of track.items) {
+    let cls = 'season-tier';
+    if (item.unlocked) cls += ' unlocked';
+    else if (!nextMarked) { cls += ' next'; nextMarked = true; }
+    else cls += ' locked';
+    const row = el('div', cls);
+    row.append(
+      el('span', 'season-tier-lvl', `LVL ${item.level}`),
+      el('b', 'season-tier-name', `${item.glyph ? `${item.glyph} ` : ''}${item.name}`),
+      el('span', 'season-tier-kind', SEASON_KIND_LABEL[item.field] || String(item.kind || '').toUpperCase()),
+    );
+    root.append(row);
+  }
 }
 async function refreshWeekly() {
   if (!state.user) return;
@@ -1132,7 +1391,9 @@ function handleChallengeEnd(summary) {
     escaped: !!meRow.escaped,
   };
   const req = run.kind === 'weekly' ? api.weeklyFinish(payload) : api.seedFinish(run.code, payload);
-  req.then(() => {
+  req.then((res) => {
+    if (res?.profile) { state.profile = res.profile; syncIdentityToGame(); renderProfile(); }
+    if (Array.isArray(res?.unlocks) && res.unlocks.length) appToast(t('toast.levelUpUnlocked', { list: res.unlocks.map((u) => u.name).join(', ') }), 'good');
     appToast(run.kind === 'weekly' ? t('toast.weeklySaved') : t('toast.seedSaved'), 'good');
     if (run.kind === 'weekly') refreshWeekly();
     else refreshSeedInfo(run.code);
@@ -1161,6 +1422,7 @@ function buildSharePayload(summary) {
     score: Math.min(10000000, top),
     duration: Math.max(0, Math.min(7200, Math.round(Number(summary?.duration) || 0))),
     callsigns: rows.slice(0, 8).map((p) => String(p.callsign || 'Pilot').slice(0, 24)),
+    objective: OBJECTIVES[summary?.objective] ? summary.objective : 'core',
     seed: Math.max(0, Math.floor(Number(summary?.seed) || 0)),
     detail: '',
     code: kind === 'seed' ? String(summary?.seedCode || '').slice(0, 6) : '',
@@ -1276,6 +1538,9 @@ onLanguageChange(() => {
   renderReports();
   renderDailyTimer();
   renderMineNight();
+  renderChaos();
+  renderSeasonTrack();
+  renderHeroMineNight();
 });
 
 // ---------------------------------------------------------------------------
@@ -1379,11 +1644,14 @@ function renderPilotBay() {
       const field = kind === 'skins' ? 'skin' : kind === 'trails' ? 'trail' : kind === 'badges' ? 'badge' : 'decal';
       const label = el('label', 'field'); label.append(el('span', '', kind.toUpperCase()));
       const select = document.createElement('select'); select.id = `pilot-${field}`;
+      const unlockedIds = Array.isArray(p.unlocked?.[field]) ? p.unlocked[field] : null;
       for (const item of COSMETICS[kind]) {
         const opt = document.createElement('option'); opt.value = item.id;
-        const locked = item.unlockLevel > (p.level || 1);
+        const unlocked = unlockedIds ? unlockedIds.includes(item.id) : (!item.special && item.unlockLevel <= (p.level || 1));
+        const locked = !unlocked;
         opt.disabled = locked && sel[field] !== item.id;
-        opt.textContent = `${item.name}${locked ? ` — unlocks at level ${item.unlockLevel}` : ''}`;
+        const lockNote = item.special === 'mineNight' ? ' — finish a Mine Night run to unlock' : ` — unlocks at level ${item.unlockLevel}`;
+        opt.textContent = `${item.name}${locked ? lockNote : ''}`;
         select.append(opt);
       }
       select.value = sel[field] || COSMETICS[kind][0].id;
@@ -1395,7 +1663,7 @@ function renderPilotBay() {
 
 function applyIdentityChange(patch) {
   if (!state.profile) return;
-  const next = resolveSelection({ ...profileSelection(state.profile), ...patch }, state.profile.level || 1);
+  const next = resolveSelection({ ...profileSelection(state.profile), ...patch }, state.profile.level || 1, profileBonus(state.profile));
   state.identity = next;
   game.setIdentity(next);
   state.profile = { ...state.profile, shipClass: next.shipClass, loadout: next.loadout, cosmetics: { skin: next.skin, trail: next.trail, badge: next.badge, decal: next.decal } };
@@ -1490,7 +1758,7 @@ function openSoloMenu() {
   showScreen('solo');
 }
 
-function startOfflineGame() {
+function startOfflineGame(over = {}) {
   const picked = $('solo-mode')?.value || 'coop';
   if (picked === 'expedition') { startExpeditionRun(); return; }
   const mode = MODES[picked] ? picked : 'coop';
@@ -1503,6 +1771,8 @@ function startOfflineGame() {
   const modifier = MODIFIERS[$('solo-modifier')?.value] ? $('solo-modifier').value : 'none';
   const objective = mode === 'coop' && ['core', 'blackbox', 'drill'].includes($('solo-objective')?.value) ? $('solo-objective').value : 'core';
   const boss = mode === 'coop' && !!$('solo-boss')?.checked; const hazards = !!$('solo-hazards')?.checked;
+  const seedRaw = Math.floor(Number(over?.seed));
+  const seed = Number.isFinite(seedRaw) && seedRaw > 0 && seedRaw <= 4294967295 ? seedRaw : undefined;
   const callsign = cleanCallsign($('solo-callsign')?.value || savedCallsign() || 'Pilot') || 'Pilot';
   setCallsign(callsign);
   const prof = offlineProfile(); prof.callsign = callsign;
@@ -1518,10 +1788,11 @@ function startOfflineGame() {
   game.configureSession({ code: '', pid: state.pid, name: callsign, color: state.color, joinOrder: 0, team: 0, transport: null });
   game.startOffline({
     pid: state.pid, name: callsign, color: state.color, mode, mapId, difficulty, bots, wingmen, objective, boss, hazards, modifier,
+    ...(seed ? { seed } : {}),
     relays: mode === 'coop', killLimit: survival ? 0 : KILL_LIMIT, roundMinutes: survival ? 0 : 6,
     ...(survival ? { bannerTitle: 'SURVIVAL', bannerSub: `${mapName(mapId).toUpperCase()} // DEFEND THE REACTOR // 10 WAVES` } : {}),
   });
-  api.metric('offline_launch').catch(() => {});
+  trackEvent('offline_launch').catch(() => {});
   applyTouchSetting();
   try { history.replaceState(null, '', location.pathname); } catch { /* ignore */ }
   setTimeout(tryAutoLock, 140);
@@ -1576,7 +1847,7 @@ function launchExpeditionStage(index, carry) {
   };
   if (exp.carry) opts.carry = exp.carry;
   game.startOffline(opts);
-  if (index === 0) api.metric('offline_launch').catch(() => {});
+  if (index === 0) trackEvent('offline_launch').catch(() => {});
   applyTouchSetting();
   try { history.replaceState(null, '', location.pathname); } catch { /* ignore */ }
   setTimeout(tryAutoLock, 140);
@@ -1728,11 +1999,13 @@ function renderRecords() {
 }
 
 function showHero() {
-  const back = '/' + (state.returnRoom ? `?room=${state.returnRoom}` : '');
+  const back = state.heroReturn || signinBackUrl();
   const link = $('signin-btn'); if (link) link.href = `/auth/freebuff/signin?returnTo=${encodeURIComponent(back)}`;
-  if (state.offlineShell) $('signin-btn')?.classList.add('hidden');
+  if (state.offlineShell || state.portal) $('signin-btn')?.classList.add('hidden');
   applyCommunityLink();
   showScreen('hero');
+  renderChaos();
+  renderHeroMineNight();
 }
 
 // ---------------------------------------------------------------------------
@@ -2249,6 +2522,19 @@ function fillStandings(root, summary) {
   });
 }
 
+let clipBusy = false;
+async function triggerClip() {
+  if (clipBusy) return;
+  if (typeof game.saveClip !== 'function') { appToast('Clip saving is not supported in this browser.', 'warn'); return; }
+  clipBusy = true;
+  try {
+    const res = await game.saveClip();
+    if (res?.ok) appToast(`Clip saved: ${res.filename || 'deep-descent-clip.webm'}${res.seconds ? ` (${Math.round(Number(res.seconds) || 0)}s)` : ''}`, 'good');
+    else appToast(res?.reason === 'unsupported' ? 'Clip saving is not supported in this browser.' : 'Could not save the clip.', 'warn');
+  } catch { appToast('Could not save the clip.', 'warn'); }
+  finally { clipBusy = false; }
+}
+
 function showResultsOverlay(summary) {
   if (!summary) return;
   state.results = summary; state.resultsOpen = true;
@@ -2286,6 +2572,8 @@ function showResultsOverlay(summary) {
     } else {
       note.textContent = `${modeName(summary.mode)} · ${mapName(summary.mapId, summary.mapName || 'Abyss Mine')} · ${fmtTime(summary.duration)} mission time · ${summary.players?.length || 0} pilots logged.${suffix}`;
     }
+    const rival = summary.rival && typeof summary.rival === 'object' ? summary.rival : null;
+    if (rival && rival.name) note.textContent += ` · ${String(rival.name).slice(0, 16)} (${String(rival.skill || 'pilot').toUpperCase()}) wants a rematch${rival.taunt ? ` — "${String(rival.taunt).slice(0, 80)}"` : '.'}`;
   }
   const xpEl = $('results-xp');
   if (xpEl) {
@@ -2313,6 +2601,8 @@ function showResultsOverlay(summary) {
   const replayBtn = $('results-replay-btn');
   const canReplay = !!(state.room && (summary.matchId || state.room.matchId) && !state.offline && !summary.dailyResult && !summary.challengeKind && !state.practice && !expPending);
   if (replayBtn) replayBtn.classList.toggle('hidden', !canReplay);
+  const clipBtn = $('results-clip-btn');
+  if (clipBtn) clipBtn.classList.toggle('hidden', typeof game.saveClip !== 'function' || game.clipSupported === false);
   $('results-overlay').classList.remove('hidden');
 }
 
@@ -2349,6 +2639,15 @@ function handleExpeditionEnd(summary) {
   finishExpedition(success, summary, stage);
 }
 
+// Mine Night reward for offline runs: store the granted skin in the device profile and announce it once.
+function grantOfflineMineNightSkin(prof, unlocks) {
+  if (!mineNightActive(Date.now())) return;
+  if (!Array.isArray(prof.bonusCosmetics)) prof.bonusCosmetics = [];
+  if (prof.bonusCosmetics.includes(MINE_NIGHT_SKIN)) return;
+  prof.bonusCosmetics.push(MINE_NIGHT_SKIN);
+  if (Array.isArray(unlocks)) unlocks.push({ kind: 'skin', id: MINE_NIGHT_SKIN, name: 'Mine Night', glyph: '' });
+}
+
 function finishExpedition(won, summary, stage) {
   const exp = state.expedition; if (!exp) return;
   if (won) exp.cleared = Math.max(exp.cleared, exp.stageIndex + 1);
@@ -2362,9 +2661,10 @@ function finishExpedition(won, summary, stage) {
     score: totals.score, kills: totals.kills, escaped: won, won, duration: totals.duration,
   });
   const multiplier = cleared <= 0 ? 1 : expeditionXpMultiplier(Math.min(exp.length - 1, cleared - 1), exp.length);
-  const xpGained = Math.max(0, Math.round(base * multiplier));
+  const xpGained = mineNightXp(Math.max(0, Math.round(base * multiplier)), Date.now());
   prof.xp += xpGained;
   const unlocks = newUnlocks(levelBefore, levelFromXp(prof.xp));
+  grantOfflineMineNightSkin(prof, unlocks);
   const importRun = {
     mode: 'coop', mapId: stage.mapId, difficulty: stage.difficulty, outcome,
     score: totals.score, kills: totals.kills, duration: totals.duration, escaped: !!won, won: !!won,
@@ -2392,7 +2692,7 @@ function finishExpedition(won, summary, stage) {
   showResultsOverlay(enriched);
   if (unlocks.length) appToast(t('toast.levelUpUnlocked', { list: unlocks.map((u) => u.name).join(', ') }), 'good');
   appToast(won ? t('toast.expeditionComplete', { label, cleared: clearedText }) : t('toast.expeditionFailed', { cleared: clearedText }), won ? 'good' : 'warn');
-  api.metric('offline_finish').catch(() => {});
+  trackEvent('offline_finish').catch(() => {});
 }
 
 function handleOfflineEnd(summary) {
@@ -2404,12 +2704,13 @@ function handleOfflineEnd(summary) {
     ? summary.outcome === 'complete' && !!meRow.escaped
     : summary.mode === 'survival' ? summary.outcome === 'complete'
       : summary.mode === 'team' ? summary.winnerTeam === (state.team === 1 ? 1 : 0) : summary.winner === state.pid;
-  const xpGained = runXp({
+  const xpGained = mineNightXp(runXp({
     mode: summary.mode, difficulty: game.matchDifficulty || 'pilot', outcome: summary.outcome,
     score: meRow.score, kills: meRow.kills, escaped: meRow.escaped, won, duration: summary.duration,
-  });
+  }), Date.now());
   prof.xp += xpGained;
   const unlocks = newUnlocks(levelBefore, levelFromXp(prof.xp));
+  grantOfflineMineNightSkin(prof, unlocks);
   const importRun = {
     mode: summary.mode, mapId: summary.mapId || game.world?.mapId || '', difficulty: game.matchDifficulty || 'pilot', outcome: summary.outcome,
     score: meRow.score || 0, kills: meRow.kills || 0, duration: summary.duration || 0, escaped: !!meRow.escaped, won: !!won,
@@ -2421,7 +2722,7 @@ function handleOfflineEnd(summary) {
   state.results = enriched; state.resultsOpen = true;
   showResultsOverlay(enriched);
   if (unlocks.length) appToast(t('toast.levelUpUnlocked', { list: unlocks.map((u) => u.name).join(', ') }), 'good');
-  api.metric('offline_finish').catch(() => {});
+  trackEvent('offline_finish').catch(() => {});
 }
 
 function handleMissionEnd(summary) {
@@ -3161,6 +3462,19 @@ $('seed-code-input')?.addEventListener('input', (e) => { e.target.value = e.targ
 $('seed-code-input')?.addEventListener('keydown', (e) => { if (e.code === 'Enter') { e.preventDefault(); openSeed(e.target.value); } });
 $('seed-close-btn')?.addEventListener('click', () => { state.seedActive = null; setSeedStatus(''); renderSeed(); });
 $('seed-play-btn')?.addEventListener('click', () => { if (state.seedActive?.code) launchChallengeRun('seed', state.seedActive.code); });
+$('chaos-play-btn')?.addEventListener('click', () => {
+  const c = chaosConfig(Date.now());
+  launchOfflineQuick({
+    mode: 'anarchy', mapId: c.mapId, difficulty: c.difficulty, bots: c.bots, killLimit: c.killLimit, roundMinutes: c.roundMinutes,
+    modifier: c.modifier, seed: c.seed, bannerTitle: 'CHAOS RULE OF THE WEEK',
+    bannerSub: `${String(c.name || '').toUpperCase()} // ${mapName(c.mapId).toUpperCase()} // ${String(MODIFIERS[c.modifier]?.short || c.modifier).toUpperCase()}`,
+  });
+});
+const launchQuickAnarchy = () => launchOfflineQuick({ mode: 'anarchy', mapId: 'arena', difficulty: 'pilot', bots: 5, killLimit: 15, roundMinutes: 6, modifier: 'none', bannerTitle: 'ANARCHY — 5 BOT PILOTS', bannerSub: 'FOUNDRY RING // FIRST TO 15 KILLS' });
+$('quick-anarchy-btn')?.addEventListener('click', launchQuickAnarchy);
+$('hero-anarchy-btn')?.addEventListener('click', launchQuickAnarchy);
+$('clip-btn')?.addEventListener('click', () => { triggerClip(); });
+$('results-clip-btn')?.addEventListener('click', () => { triggerClip(); });
 $('results-share-btn')?.addEventListener('click', () => { shareCurrentResult(); });
 $('results-share-copy')?.addEventListener('click', () => { copyShareLink(); });
 $('results-replay-btn')?.addEventListener('click', () => { const sum = state.results; watchReplay(state.room?.code, sum?.matchId || state.room?.matchId); });
@@ -3192,6 +3506,11 @@ window.addEventListener('keydown', (e) => {
   if (state.rebindAction) return;
   const t = e.target; const tag = (t?.tagName || '').toLowerCase();
   if (tag === 'input' || tag === 'textarea' || tag === 'select' || t?.isContentEditable) return;
+  if (e.code === 'KeyK' && state.screen === 'game' && !e.ctrlKey && !e.metaKey && !e.altKey && !state.inGameChat && game.upgradeOpen !== true) {
+    e.preventDefault();
+    triggerClip();
+    return;
+  }
   if (e.code === 'Escape' && state.screen === 'game' && !game.ended && !state.resultsOpen) {
     if (state.pauseOpen) resumeFromPause(); else if (!state.inGameChat) showPause();
   }
@@ -3217,21 +3536,24 @@ window.addEventListener('focus', () => { if (state.screen === 'room' && state.ro
 // ---------------------------------------------------------------------------
 let installPrompt = null;
 function syncInstallButtons() {
-  document.querySelectorAll('.install-app-btn').forEach((b) => b.classList.toggle('hidden', !installPrompt));
+  document.querySelectorAll('.install-app-btn').forEach((b) => b.classList.toggle('hidden', !installPrompt || state.portal));
 }
 window.addEventListener('beforeinstallprompt', (e) => { e.preventDefault(); installPrompt = e; syncInstallButtons(); });
 window.addEventListener('appinstalled', () => { installPrompt = null; syncInstallButtons(); appToast('Deep Descent installed as an app.', 'good'); });
 for (const btn of document.querySelectorAll('.install-app-btn')) {
   btn.addEventListener('click', async () => {
     if (!installPrompt) return;
-    api.metric('install_click').catch(() => {});
+    trackEvent('install_click').catch(() => {});
     const prompt = installPrompt; installPrompt = null;
     try { await prompt.prompt(); await prompt.userChoice.catch(() => null); } catch { /* ignore */ }
     syncInstallButtons();
   });
 }
 if ('serviceWorker' in navigator && location.protocol !== 'file:' && !OFFLINE_SHELL) {
-  const register = () => { navigator.serviceWorker.register('./sw.js', { scope: './' }).catch((err) => console.warn('service worker failed', err)); };
+  const register = () => {
+    if (PORTAL_MODE) return;
+    navigator.serviceWorker.register('./sw.js', { scope: './' }).catch((err) => console.warn('service worker failed', err));
+  };
   if (document.readyState === 'complete') register(); else window.addEventListener('load', register, { once: true });
 }
 

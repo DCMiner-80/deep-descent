@@ -13,6 +13,8 @@ import {
   weeklyConfig, weeklyLabel, cleanSeedTitle, cleanSeed, normalizeSeedRules, seedConfig,
   validateReplayShape, checkReplayAgainstResult, PARTY_CODE_RE, SHARE_CODE_RE,
   UNVERIFIED_RUN_XP_CAP, plausibilityCaps, expeditionXpMultiplier,
+  mineNightRange, mineNightActive, mineNightXp, MINE_NIGHT_SKIN, MINE_NIGHT_XP_MULT,
+  normalizeGhostSamples, chaosConfig, utcWeekKey,
 } from './shared/features.js';
 
 const CODE_ALPHABET = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
@@ -256,13 +258,34 @@ function clampAwardStats(room, player, outcome, winnerRaw, winnerTeam, confirm, 
   else won = row.pid && row.pid === winnerRaw ? 1 : 0;
   return { ...row, won };
 }
+const MINE_NIGHT_UNLOCK = { kind: 'skin', id: MINE_NIGHT_SKIN, name: 'Mine Night', glyph: '' };
+function mineNightUnlock() { return { ...MINE_NIGHT_UNLOCK }; }
+// Cosmetics granted outside the level path (for example the Mine Night skin).
+async function cosmeticGrants(env, sub) {
+  try {
+    const rows = (await env.DB.prepare('SELECT item_id FROM cosmetic_grants WHERE user_sub = ?').bind(sub).all()).results || [];
+    return rows.map((r) => String(r.item_id || '')).filter(Boolean);
+  } catch { return []; }
+}
+// True when a scheduled check should send the 30-minute Mine Night reminder.
+// The one-minute lower bound keeps a late cron run inside the window; the per-week
+// push_reminders row stops repeat sends.
+export function mineNightReminderDue(now = Date.now()) {
+  const range = mineNightRange(now);
+  if (range.active) return false;
+  const until = range.nextStart - now;
+  return until >= 60 * 1000 && until <= 35 * 60 * 1000;
+}
 async function awardStatements(env, { room, runId, mapId, outcome, duration, member, row, now, verified = true }) {
   const full = runXp({
     mode: room.mode, difficulty: room.difficulty, outcome, score: row.score,
     kills: row.kills, escaped: row.escaped, won: row.won, duration,
   });
   // Runs logged without a verified replay earn only the small baseline XP.
-  const gained = verified ? full : Math.min(full, UNVERIFIED_RUN_XP_CAP);
+  const base = verified ? full : Math.min(full, UNVERIFIED_RUN_XP_CAP);
+  // Mine Night doubles XP while the Saturday window is live and grants the Mine Night skin.
+  const active = mineNightActive(now);
+  const gained = active ? mineNightXp(base, now) : base;
   const code6 = await friendCodeFor(member.user_sub);
   const stmts = [
     env.DB.prepare(
@@ -275,7 +298,10 @@ async function awardStatements(env, { room, runId, mapId, outcome, duration, mem
       'INSERT INTO run_participants (run_id, user_sub, callsign, mode, map_id, outcome, score, kills, deaths, escaped, won, duration, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
     ).bind(runId, member.user_sub, member.callsign || 'Pilot', room.mode, mapId, outcome, row.score, row.kills, row.deaths, row.escaped ? 1 : 0, row.won ? 1 : 0, duration, now),
   ];
-  return { stmts, gained };
+  if (active) {
+    stmts.push(env.DB.prepare('INSERT OR IGNORE INTO cosmetic_grants (user_sub, item_id, created_at) VALUES (?, ?, ?)').bind(member.user_sub, MINE_NIGHT_SKIN, now));
+  }
+  return { stmts, gained, mineNight: active };
 }
 // Pilots who did not confirm their own result get the reported row after a short grace period.
 async function finalizePendingAwards(env, room, run, now, force) {
@@ -765,6 +791,28 @@ const SCHEMA = [
     user_sub TEXT NOT NULL DEFAULT '',
     created_at INTEGER NOT NULL
   )`,
+  `CREATE TABLE IF NOT EXISTS daily_ghosts (
+    day_key TEXT PRIMARY KEY,
+    user_sub TEXT NOT NULL,
+    callsign TEXT NOT NULL,
+    score INTEGER NOT NULL,
+    duration INTEGER NOT NULL,
+    samples TEXT NOT NULL,
+    updated_at INTEGER NOT NULL
+  )`,
+  `CREATE TABLE IF NOT EXISTS cosmetic_grants (
+    user_sub TEXT NOT NULL,
+    item_id TEXT NOT NULL,
+    created_at INTEGER NOT NULL,
+    PRIMARY KEY (user_sub, item_id)
+  )`,
+  `CREATE TABLE IF NOT EXISTS push_reminders (
+    kind TEXT NOT NULL,
+    week_key TEXT NOT NULL,
+    user_sub TEXT NOT NULL,
+    created_at INTEGER NOT NULL,
+    PRIMARY KEY (kind, week_key, user_sub)
+  )`,
   'CREATE INDEX IF NOT EXISTS idx_party_members_user ON party_members(user_sub)',
   'CREATE INDEX IF NOT EXISTS idx_weekly_runs_week ON weekly_runs(week_key, score)',
   'CREATE INDEX IF NOT EXISTS idx_seed_runs_code ON seed_runs(code, score)',
@@ -980,7 +1028,8 @@ async function upsertUser(env, user, now) {
 
 async function userProfile(env, sub) {
   const row = await env.DB.prepare('SELECT * FROM users WHERE sub = ?').bind(sub).first();
-  return row ? profileFromRow(row) : null;
+  if (!row) return null;
+  return profileFromRow(row, await cosmeticGrants(env, sub));
 }
 
 async function usersBySubs(env, subs) {
@@ -1575,10 +1624,15 @@ async function dailyView(env, user, now) {
       if (best) past.push({ dayKey: d.day_key, name: best.callsign || 'Pilot', score: Number(best.score) || 0, duration: Number(best.duration) || 0, outcome: best.outcome });
     }
   } catch { /* history is optional */ }
+  let ghost = null;
+  try {
+    const ghostRow = await env.DB.prepare('SELECT user_sub, callsign, score, duration FROM daily_ghosts WHERE day_key = ?').bind(conf.dayKey).first();
+    if (ghostRow) ghost = { callsign: ghostRow.callsign || 'Pilot', score: Number(ghostRow.score) || 0, duration: Number(ghostRow.duration) || 0, you: ghostRow.user_sub === user.sub };
+  } catch { ghost = null; }
   return {
     dayKey: conf.dayKey, config: conf, endsAt: conf.endsAt, top,
     me: { played: runs > 0, runs, bestScore: mine?.score || 0, bestDuration: mine ? mine.duration : null, bestOutcome: mine?.outcome || '' },
-    past,
+    past, ghost,
   };
 }
 
@@ -1588,6 +1642,21 @@ async function dailyView(env, user, now) {
 // ---------------------------------------------------------------------------
 const SHARE_KINDS = ['match', 'daily', 'weekly', 'seed', 'offline'];
 const MAP_NAMES = { abyss: 'Abyss Mine', arena: 'Arena', circuit: 'Circuit', trench: 'Trench', spire: 'Spire' };
+// Full map names for the public watch page (share cards keep the shorter names above).
+const WATCH_MAP_NAMES = { abyss: 'Abyss Mine', arena: 'Foundry Ring', circuit: 'Crossfire', trench: 'Glass Trench', spire: 'Cinder Spire' };
+// Public watch rooms use an opaque id instead of the joinable room code.
+async function watchRoomId(code, matchId) {
+  const input = `${String(code || '')}:${Math.floor(Number(matchId) || 0)}`;
+  try {
+    const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(input));
+    return [...new Uint8Array(digest)].slice(0, 6).map((b) => b.toString(16).padStart(2, '0')).join('');
+  } catch {
+    let a = 0x811c9dc5, b = 0x9e3779b9;
+    for (let i = 0; i < input.length; i++) { a ^= input.charCodeAt(i); a = Math.imul(a, 0x01000193) >>> 0; }
+    for (let i = input.length - 1; i >= 0; i--) { b ^= input.charCodeAt(i); b = Math.imul(b, 0x85ebca6b) >>> 0; }
+    return `${a.toString(16).padStart(8, '0')}${b.toString(16).padStart(8, '0')}`.slice(0, 12);
+  }
+}
 function randomToken(bytes = 16) {
   const b = crypto.getRandomValues(new Uint8Array(bytes));
   return [...b].map((x) => x.toString(16).padStart(2, '0')).join('');
@@ -1938,8 +2007,9 @@ function shareDurationText(sec) {
   const s = Math.max(0, Math.floor(Number(sec) || 0));
   return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`;
 }
-function sharePageHtml({ title, heading, desc, rows, seedCode, code, origin, notFound = false }) {
+function sharePageHtml({ title, heading, desc, rows, seedCode, code, origin, notFound = false, beat = null }) {
   const url = `${origin}/s/${escapeHtml(code || '')}`;
+  const beatHtml = beat && beat.href ? `<p><a class="play" href="${escapeHtml(beat.href)}">${escapeHtml(beat.label || 'Play now')}</a></p>` : '';
   const meta = notFound ? '<meta name="robots" content="noindex">' : `
 <meta name="description" content="${escapeHtml(desc)}">
 <meta property="og:title" content="${escapeHtml(heading)}">
@@ -1954,7 +2024,7 @@ function sharePageHtml({ title, heading, desc, rows, seedCode, code, origin, not
     : '';
   return `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>${escapeHtml(title)}</title>${meta}`
     + '<style>body{margin:0;background:#050a12;color:#d7e6f2;font:16px/1.5 system-ui,sans-serif}main{max-width:560px;margin:0 auto;padding:32px 20px}.kicker{color:#42f5e6;font-size:12px;letter-spacing:.15em}h1{font-size:26px;margin:8px 0 12px}.desc{color:#9fc3da}table{width:100%;border-collapse:collapse;margin:18px 0}th,td{text-align:left;padding:8px;border-bottom:1px solid #16283a}th{color:#7fa3bd;font-weight:600;width:38%}.code{font-size:20px;letter-spacing:.12em;color:#42f5e6}.play{display:inline-block;margin-top:12px;padding:12px 20px;background:#42f5e6;color:#050a12;text-decoration:none;border-radius:6px;font-weight:700}.fine{color:#7fa3bd;font-size:12px}</style></head>'
-    + `<body><main><p class="kicker">DEEP DESCENT // SHARED</p><h1>${escapeHtml(heading)}</h1><p class="desc">${escapeHtml(desc)}</p>${rowsHtml}`
+    + `<body><main><p class="kicker">DEEP DESCENT // SHARED</p><h1>${escapeHtml(heading)}</h1><p class="desc">${escapeHtml(desc)}</p>${beatHtml}${rowsHtml}`
     + (seedCode ? `<p class="code">SEED CODE: ${escapeHtml(seedCode)}</p><p>Open Deep Descent, open Share a seed, and enter this code.</p>` : '')
     + '<p><a class="play" href="/">Play Deep Descent</a></p><p class="fine">Free browser co-op mine run. No download.</p></main></body></html>';
 }
@@ -1999,8 +2069,32 @@ async function handleSharePage(request, env, url) {
     if (Array.isArray(p.callsigns) && p.callsigns.length) rows.push(['Crew', p.callsigns.join(', ')]);
     if (p.detail) rows.push(['Detail', p.detail]);
   }
+  // One-click path from a shared result into the same (or today's) mine.
+  let beat = null;
+  if (kind === 'seed' && /^[A-Z0-9]{6}$/.test(String(p.code || ''))) {
+    beat = { href: `/?seed=${String(p.code)}`, label: 'Play this exact mine' };
+  } else if (kind === 'daily') {
+    beat = { href: '/?daily=1', label: "Play today's mine" };
+  } else if (kind === 'weekly') {
+    beat = { href: '/?weekly=1', label: "Play this week's mine" };
+  } else if (kind === 'offline') {
+    const q = new URLSearchParams();
+    const mode = ['coop', 'anarchy', 'team', 'survival'].includes(p.mode) ? p.mode : 'coop';
+    q.set('play', '1');
+    q.set('mode', mode);
+    if (MAP_IDS.has(p.mapId)) q.set('map', p.mapId);
+    if (['cadet', 'pilot', 'ace'].includes(p.difficulty)) q.set('diff', p.difficulty);
+    const mod = normalizeModifier(p.modifier, mode);
+    if (mod !== 'none') q.set('mod', mod);
+    if (mode === 'coop' && OBJECTIVE_IDS.includes(p.objective)) q.set('objective', p.objective);
+    const seedN = cleanSeed(p.seed);
+    if (seedN > 0) q.set('seed', String(seedN));
+    beat = { href: `/?${q.toString()}`, label: 'Play this mine' };
+  } else if (kind === 'match') {
+    beat = { href: '/?play=1', label: 'Play a run now' };
+  }
   const title = `${heading} — Deep Descent`;
-  return htmlResponse(sharePageHtml({ title, heading, desc, rows, seedCode, code, origin }), 200, { 'Cache-Control': 'public, max-age=300' });
+  return htmlResponse(sharePageHtml({ title, heading, desc, rows, seedCode, code, origin, beat }), 200, { 'Cache-Control': 'public, max-age=300' });
 }
 
 async function handleApi(request, env, user, ctx = null) {
@@ -2027,6 +2121,140 @@ async function handleApi(request, env, user, ctx = null) {
   if (path === '/api/metrics' && method === 'POST') return handleClientMetric(request, env, now);
   if (path === '/api/client-errors' && method === 'POST') return handleClientError(request, env, user, now);
 
+  // ----- Public reads (no sign-in): live stats, live watch feed, community digest -----
+  if (path === '/api/public/stats' && method === 'GET') {
+    let online = 0;
+    try {
+      const row = await env.DB.prepare(
+        `SELECT COUNT(*) AS c FROM (
+           SELECT user_sub FROM room_members WHERE last_seen > ?
+           UNION
+           SELECT user_sub FROM match_queue WHERE seen_at > ?
+           UNION
+           SELECT sub AS user_sub FROM users WHERE last_seen > ?
+         )`,
+      ).bind(now - ONLINE_PILOT_MS, now - 60000, now - ONLINE_PILOT_MS).first();
+      online = Math.max(0, Math.floor(Number(row?.c) || 0));
+    } catch { online = 0; }
+    let openRooms = 0, playing = 0;
+    try {
+      const row = await env.DB.prepare("SELECT SUM(CASE WHEN status = 'lobby' THEN 1 ELSE 0 END) AS lobby, SUM(CASE WHEN status = 'playing' THEN 1 ELSE 0 END) AS playing FROM rooms WHERE is_private = 0").first();
+      openRooms = Math.max(0, Math.floor(Number(row?.lobby) || 0));
+      playing = Math.max(0, Math.floor(Number(row?.playing) || 0));
+    } catch { openRooms = 0; playing = 0; }
+    const mn = mineNightRange(now);
+    const ch = chaosConfig(now);
+    return json({
+      online, openRooms, playing,
+      mineNight: { ...mn, xpMult: MINE_NIGHT_XP_MULT, skin: MINE_NIGHT_SKIN },
+      chaos: { id: ch.id, weekKey: ch.weekKey, modifier: ch.modifier, name: ch.name, desc: ch.desc, mapId: ch.mapId, startsAt: ch.startsAt, endsAt: ch.endsAt },
+    });
+  }
+
+  if (path === '/api/watch' && method === 'GET') {
+    let rooms = [];
+    try {
+      const rows = (await env.DB.prepare("SELECT code, name, mode, map, difficulty, match_id, kill_limit, round_minutes, match_state, updated_at FROM rooms WHERE status = 'playing' AND is_private = 0 ORDER BY updated_at DESC LIMIT 6").all()).results || [];
+      const clampNumWatch = (v, max = 5000) => { const n = Number(v); return Number.isFinite(n) ? Math.max(-max, Math.min(max, n)) : 0; };
+      for (const row of rows) {
+        let packed = null;
+        try { packed = JSON.parse(row.match_state || ''); } catch { packed = null; }
+        const state = packed && packed.state && typeof packed.state === 'object' && !Array.isArray(packed.state) ? packed.state : null;
+        const savedAt = Number(packed?.savedAt) || 0;
+        if (!state || !savedAt || now - savedAt > 300000) continue;
+        const players = (Array.isArray(state.pl) ? state.pl : []).slice(0, 8).map((p) => {
+          const a = Array.isArray(p) ? p : [];
+          return {
+            name: String(a[0] ?? 'Pilot').slice(0, 16),
+            team: Number(a[1]) === 1 ? 1 : 0,
+            score: Math.max(0, Math.floor(clampNumWatch(a[2], 10000000))),
+            kills: Math.max(0, Math.floor(clampNumWatch(a[3], 999))),
+            deaths: Math.max(0, Math.floor(clampNumWatch(a[4], 999))),
+            x: clampNumWatch(a[5], 1000), z: clampNumWatch(a[6], 1000),
+          };
+        });
+        const cells = (Array.isArray(state.cells) ? state.cells : []).slice(0, 48).map((c) => {
+          if (!Array.isArray(c)) return null;
+          return [clampNumWatch(c[0], 1000), clampNumWatch(c[1], 1000), Math.max(0, clampNumWatch(c[2], 2000)), Math.max(0, clampNumWatch(c[3], 2000))];
+        }).filter(Boolean);
+        const mapId = MAP_IDS.has(row.map) ? row.map : 'abyss';
+        const matchId = Math.floor(Number(packed.matchId ?? row.match_id) || 0);
+        rooms.push({
+          id: await watchRoomId(row.code, matchId), name: String(row.name || 'Mine').slice(0, 28), mode: String(row.mode || 'coop'),
+          mapId, mapName: WATCH_MAP_NAMES[mapId] || WATCH_MAP_NAMES.abyss, difficulty: String(row.difficulty || 'pilot'),
+          matchId, savedAt, ageMs: Math.max(0, now - savedAt),
+          elapsed: Math.max(0, Math.round(clampNumWatch(state.elapsed, 7200))),
+          killLimit: Math.max(0, Math.floor(clampNumWatch(state.killLimit ?? row.kill_limit, 999))),
+          roundMinutes: Math.max(0, Math.floor(clampNumWatch(state.roundMinutes ?? row.round_minutes, 999))),
+          roundRemaining: Math.max(0, Math.round(clampNumWatch(state.roundRemaining, 7200))),
+          teams: row.mode === 'team', reactorHp: state.reactorHp === undefined ? null : Math.round(clampNumWatch(state.reactorHp, 1000000)),
+          players, cells,
+        });
+      }
+    } catch { rooms = []; }
+    return json({ rooms, updatedAt: now });
+  }
+
+  if (path === '/api/community/digest' && method === 'GET') {
+    const dc = dailyConfig(now), wc = weeklyConfig(now), mn = mineNightRange(now), ch = chaosConfig(now);
+    const topByPilot = (rows, nameKey) => {
+      const seen = new Set();
+      const top = [];
+      for (const r of rows || []) {
+        const key = String(r.user_sub ?? r[nameKey] ?? '');
+        if (seen.has(key)) continue;
+        seen.add(key);
+        top.push({
+          name: String(r[nameKey] || 'Pilot').slice(0, 16), score: Math.max(0, Math.floor(Number(r.score) || 0)),
+          duration: Math.max(0, Math.floor(Number(r.duration) || 0)), outcome: String(r.outcome || '').slice(0, 16),
+        });
+        if (top.length >= 5) break;
+      }
+      return top;
+    };
+    let dailyTop = [], weeklyTop = [];
+    try {
+      const rows = (await env.DB.prepare('SELECT user_sub, callsign, score, duration, outcome FROM daily_runs WHERE day_key = ? ORDER BY score DESC, duration ASC LIMIT 50').bind(dc.dayKey).all()).results || [];
+      dailyTop = topByPilot(rows, 'callsign');
+    } catch { dailyTop = []; }
+    try {
+      const rows = (await env.DB.prepare('SELECT user_sub, name, score, duration, outcome FROM weekly_runs WHERE week_key = ? ORDER BY score DESC, duration ASC LIMIT 50').bind(wc.weekKey).all()).results || [];
+      weeklyTop = topByPilot(rows, 'name');
+    } catch { weeklyTop = []; }
+    return json({
+      site: env.APP_ORIGIN || '', now, mineNight: mn,
+      chaos: { id: ch.id, weekKey: ch.weekKey, modifier: ch.modifier, name: ch.name, desc: ch.desc, mapId: ch.mapId },
+      daily: { dayKey: dc.dayKey, mapId: dc.mapId, difficulty: dc.difficulty, objective: dc.objective, modifier: dc.modifier, seed: dc.seed, top: dailyTop },
+      weekly: { weekKey: wc.weekKey, label: wc.label, mapId: wc.mapId, difficulty: wc.difficulty, objective: wc.objective, modifier: wc.modifier, seed: wc.seed, top: weeklyTop },
+    });
+  }
+
+  if (path === '/api/cron/mine-night' && method === 'POST') {
+    const secret = String(env.CRON_SECRET || '');
+    if (!secret) return fail('cron_disabled', 503);
+    if (String(request.headers.get('Authorization') || '') !== `Bearer ${secret}`) return fail('forbidden', 403);
+    if (!mineNightReminderDue(now)) return json({ ok: true, sent: 0, skipped: 'not_window' });
+    const weekKey = utcWeekKey(mineNightRange(now).nextStart);
+    let subs = [];
+    try { subs = ((await env.DB.prepare('SELECT DISTINCT user_sub FROM push_subscriptions').all()).results || []).map((r) => String(r.user_sub || '')).filter(Boolean); } catch { subs = []; }
+    let sent = 0, notifications = 0;
+    for (const sub of subs) {
+      try {
+        const done = await env.DB.prepare('SELECT 1 AS ok FROM push_reminders WHERE kind = ? AND week_key = ? AND user_sub = ?').bind('mine_night', weekKey, sub).first();
+        if (done) continue;
+        const n = Number(await sendPushToUser(env, sub, { title: 'Mine Night starts soon', body: 'Mine Night begins in about 30 minutes. Play the weekly mine for double XP and the Mine Night skin.', url: '/', tag: 'mine_night' }, null)) || 0;
+        // Only mark the pilot as reminded when a push really went out, so a failed send is retried.
+        if (n > 0) {
+          await env.DB.prepare('INSERT OR IGNORE INTO push_reminders (kind, week_key, user_sub, created_at) VALUES (?, ?, ?, ?)').bind('mine_night', weekKey, sub, now).run();
+          sent++;
+          notifications += n;
+        }
+      } catch { /* keep going for other pilots */ }
+    }
+    if (sent) await bumpMetric(env, 'mine_night_reminders', now, sent);
+    return json({ ok: true, sent, notifications, weekKey });
+  }
+
   if (path === '/admin/reports' || path.startsWith('/admin/reports/') || path.startsWith('/admin/users/')) {
     return handleAdminReports(request, env, user, url, path, method, now, ctx);
   }
@@ -2041,7 +2269,8 @@ async function handleApi(request, env, user, ctx = null) {
     await upsertUser(env, user, now);
     const row = await env.DB.prepare('SELECT * FROM users WHERE sub = ?').bind(user.sub).first();
     const stats = row || { name: cleanCallsign(user.name) || 'Pilot', missions: 0, escapes: 0, best_score: 0, kills: 0, deaths: 0 };
-    const profile = row ? profileFromRow(row) : profileFromRow({});
+    const grants = await cosmeticGrants(env, user.sub);
+    const profile = row ? profileFromRow(row, grants) : profileFromRow({}, grants);
     return json({ user: { sub: user.sub, name: user.name || null, picture: user.picture || null }, stats, profile });
   }
 
@@ -2053,7 +2282,8 @@ async function handleApi(request, env, user, ctx = null) {
     if (parsed.error) return fail(parsed.error, 400);
     const row = await env.DB.prepare('SELECT xp FROM users WHERE sub = ?').bind(user.sub).first();
     const level = levelFromXp(row?.xp || 0);
-    const pick = resolveSelection(parsed.value, level);
+    const grants = await cosmeticGrants(env, user.sub);
+    const pick = resolveSelection(parsed.value, level, grants);
     await env.DB.prepare('UPDATE users SET skin = ?, trail = ?, badge = ?, decal = ?, ship_class = ?, loadout = ?, last_seen = ? WHERE sub = ?')
       .bind(pick.skin, pick.trail, pick.badge, pick.decal, pick.shipClass, pick.loadout, now, user.sub).run();
     return json({ profile: await userProfile(env, user.sub) });
@@ -2072,6 +2302,11 @@ async function handleApi(request, env, user, ctx = null) {
     const upd = await env.DB.prepare('UPDATE users SET xp = xp + ?, offline_imported = 1, last_seen = ? WHERE sub = ? AND offline_imported = 0')
       .bind(xp, now, user.sub).run();
     if (upd.meta && upd.meta.changes === 0) return fail('already_imported', 409);
+    if (importFlag(parsed.value.mineNightSkin)) {
+      try {
+        await env.DB.prepare('INSERT OR IGNORE INTO cosmetic_grants (user_sub, item_id, created_at) VALUES (?, ?, ?)').bind(user.sub, MINE_NIGHT_SKIN, now).run();
+      } catch { /* skin grant is best effort */ }
+    }
     await bumpMetric(env, 'offline_imported', now);
     return json({ ok: true, xpGained: xp, imported: count, profile: await userProfile(env, user.sub) });
   }
@@ -2079,7 +2314,8 @@ async function handleApi(request, env, user, ctx = null) {
   if (path === '/api/me/profile' && method === 'GET') {
     await upsertUser(env, user, now);
     const row = await env.DB.prepare('SELECT * FROM users WHERE sub = ?').bind(user.sub).first();
-    const prof = row ? profileFromRow(row) : profileFromRow({});
+    const grants = await cosmeticGrants(env, user.sub);
+    const prof = row ? profileFromRow(row, grants) : profileFromRow({}, grants);
     const totalsRow = (await env.DB.prepare(
       `SELECT COUNT(*) AS missions, COALESCE(SUM(escaped),0) AS escapes, COALESCE(SUM(won),0) AS wins,
          COALESCE(SUM(kills),0) AS kills, COALESCE(SUM(deaths),0) AS deaths,
@@ -2209,7 +2445,16 @@ async function handleApi(request, env, user, ctx = null) {
       'INSERT INTO daily_starts (user_sub, day_key, started_at, token) VALUES (?, ?, ?, ?) ON CONFLICT(user_sub) DO UPDATE SET day_key = excluded.day_key, started_at = excluded.started_at, token = excluded.token',
     ).bind(user.sub, conf.dayKey, now, token).run();
     await bumpMetric(env, 'daily_started', now);
-    return json({ dayKey: conf.dayKey, config: conf, token, startedAt: now, serverNow: now, endsAt: conf.endsAt });
+    let ghost = null;
+    try {
+      const ghostRow = await env.DB.prepare('SELECT callsign, score, duration, samples FROM daily_ghosts WHERE day_key = ?').bind(conf.dayKey).first();
+      if (ghostRow) {
+        let samples = null;
+        try { samples = normalizeGhostSamples(JSON.parse(ghostRow.samples || 'null')); } catch { samples = null; }
+        if (samples) ghost = { callsign: ghostRow.callsign || 'Pilot', score: Number(ghostRow.score) || 0, duration: Number(ghostRow.duration) || 0, samples };
+      }
+    } catch { ghost = null; }
+    return json({ dayKey: conf.dayKey, config: conf, token, startedAt: now, serverNow: now, endsAt: conf.endsAt, ghost });
   }
 
   if (path === '/api/daily/finish' && method === 'POST') {
@@ -2219,6 +2464,12 @@ async function handleApi(request, env, user, ctx = null) {
     const parsed = await readJson(request);
     if (parsed.error) return fail(parsed.error, 400);
     const b = parsed.value;
+    // Validate the optional ghost path before the start-token claim so a bad ghost cannot burn the run.
+    let ghostSamples = null;
+    if (b.ghost !== undefined) {
+      ghostSamples = normalizeGhostSamples(b.ghost);
+      if (!ghostSamples) return fail('bad_request', 400);
+    }
     const conf = dailyConfig(now);
     const startRow = await env.DB.prepare('SELECT * FROM daily_starts WHERE user_sub = ?').bind(user.sub).first();
     if (!startRow || startRow.day_key !== conf.dayKey || String(startRow.token || '') !== String(b.token || '')) return fail('daily_expired', 409);
@@ -2250,9 +2501,23 @@ async function handleApi(request, env, user, ctx = null) {
     };
     await env.DB.prepare('INSERT INTO daily_runs (day_key, user_sub, callsign, score, kills, deaths, duration, outcome, escaped, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)')
       .bind(conf.dayKey, user.sub, callsign, score, kills, deaths, duration, outcome, escaped ? 1 : 0, now).run();
+    if (ghostSamples) {
+      // Keep only the best run of the day as the ghost to beat.
+      try {
+        await env.DB.prepare(
+          `INSERT INTO daily_ghosts (day_key, user_sub, callsign, score, duration, samples, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?)
+           ON CONFLICT(day_key) DO UPDATE SET user_sub = excluded.user_sub, callsign = excluded.callsign, score = excluded.score,
+             duration = excluded.duration, samples = excluded.samples, updated_at = excluded.updated_at
+           WHERE excluded.score > daily_ghosts.score OR (excluded.score = daily_ghosts.score AND excluded.duration < daily_ghosts.duration)`,
+        ).bind(conf.dayKey, user.sub, callsign, score, duration, JSON.stringify(ghostSamples), now).run();
+      } catch { /* the ghost is optional */ }
+    }
     const beforeRow = await env.DB.prepare('SELECT xp FROM users WHERE sub = ?').bind(user.sub).first();
     const beforeLevel = levelFromXp(beforeRow?.xp || 0);
-    const gained = runXp({ mode: 'coop', difficulty: conf.difficulty, outcome, score, kills, escaped, won: escaped, duration });
+    const beforeGrants = await cosmeticGrants(env, user.sub);
+    const nightActive = mineNightActive(now);
+    const baseGained = runXp({ mode: 'coop', difficulty: conf.difficulty, outcome, score, kills, escaped, won: escaped, duration });
+    const gained = nightActive ? mineNightXp(baseGained, now) : baseGained;
     const inserted = await env.DB.prepare(
       'INSERT INTO runs (room_code, match_id, seed, mode, difficulty, outcome, score, duration, players, summary, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
     ).bind('DAILY', 0, conf.seed, 'coop', conf.difficulty, outcome, score, duration, JSON.stringify([player]), JSON.stringify(summary), now).run();
@@ -2267,10 +2532,14 @@ async function handleApi(request, env, user, ctx = null) {
            best_score = MAX(best_score, excluded.best_score), kills = kills + excluded.kills,
            deaths = deaths + excluded.deaths, xp = xp + excluded.xp, last_seen = excluded.last_seen`,
       ).bind(user.sub, callsign, now, now, escaped ? 1 : 0, score, kills, deaths, gained, code6),
+      ...(nightActive ? [env.DB.prepare('INSERT OR IGNORE INTO cosmetic_grants (user_sub, item_id, created_at) VALUES (?, ?, ?)').bind(user.sub, MINE_NIGHT_SKIN, now)] : []),
     ]);
+    const grantedSkin = nightActive && !beforeGrants.includes(MINE_NIGHT_SKIN);
+    const grantsAfter = grantedSkin ? [...beforeGrants, MINE_NIGHT_SKIN] : beforeGrants;
     const meRow = await env.DB.prepare('SELECT * FROM users WHERE sub = ?').bind(user.sub).first();
-    const profile = meRow ? profileFromRow(meRow) : null;
+    const profile = meRow ? profileFromRow(meRow, grantsAfter) : null;
     const unlocks = profile ? newUnlocks(beforeLevel, profile.level) : [];
+    if (grantedSkin) unlocks.push(mineNightUnlock());
     await bumpMetric(env, 'daily_finished', now);
     return json({ ok: true, xpGained: gained, profile, unlocks, summary, daily: await dailyView(env, user, now) });
   }
@@ -2718,8 +2987,19 @@ async function handleApi(request, env, user, ctx = null) {
     const runId = inserted?.meta?.last_row_id || 0;
     const rank = await boardRank(env, 'weekly_runs', 'week_key', conf.weekKey, user.sub);
     const best = await boardBest(env, 'weekly_runs', 'week_key', conf.weekKey, user.sub);
+    let nightUnlocks = [];
+    if (mineNightActive(now)) {
+      const had = (await cosmeticGrants(env, user.sub)).includes(MINE_NIGHT_SKIN);
+      if (!had) {
+        try {
+          const grant = await env.DB.prepare('INSERT OR IGNORE INTO cosmetic_grants (user_sub, item_id, created_at) VALUES (?, ?, ?)').bind(user.sub, MINE_NIGHT_SKIN, now).run();
+          if (Number(grant?.meta?.changes ?? 1) > 0) nightUnlocks = [mineNightUnlock()];
+        } catch { /* grants are best effort; a failed insert reports no unlock */ }
+      }
+    }
     await bumpMetric(env, 'weekly_finished', now);
-    return json({ ok: true, runId, rank, best });
+    const nightProfile = nightUnlocks.length ? await userProfile(env, user.sub) : null;
+    return json({ ok: true, runId, rank, best, ...(nightUnlocks.length ? { unlocks: nightUnlocks, profile: nightProfile } : {}) });
   }
 
   // ----- Share-a-seed challenges -------------------------------------------
@@ -2806,8 +3086,19 @@ async function handleApi(request, env, user, ctx = null) {
       await env.DB.prepare('UPDATE seed_challenges SET plays = plays + 1 WHERE code = ?').bind(scode).run();
       const rank = await boardRank(env, 'seed_runs', 'code', scode, user.sub);
       const best = await boardBest(env, 'seed_runs', 'code', scode, user.sub);
+      let nightUnlocks = [];
+      if (mineNightActive(now)) {
+        const had = (await cosmeticGrants(env, user.sub)).includes(MINE_NIGHT_SKIN);
+        if (!had) {
+          try {
+            const grant = await env.DB.prepare('INSERT OR IGNORE INTO cosmetic_grants (user_sub, item_id, created_at) VALUES (?, ?, ?)').bind(user.sub, MINE_NIGHT_SKIN, now).run();
+            if (Number(grant?.meta?.changes ?? 1) > 0) nightUnlocks = [mineNightUnlock()];
+          } catch { /* grants are best effort; a failed insert reports no unlock */ }
+        }
+      }
       await bumpMetric(env, 'seed_finished', now);
-      return json({ ok: true, runId, rank, best });
+      const nightProfile = nightUnlocks.length ? await userProfile(env, user.sub) : null;
+      return json({ ok: true, runId, rank, best, ...(nightUnlocks.length ? { unlocks: nightUnlocks, profile: nightProfile } : {}) });
     }
     return fail('not_found', 404);
   }
@@ -2828,6 +3119,7 @@ async function handleApi(request, env, user, ctx = null) {
       mapId: MAP_IDS.has(b.mapId) ? b.mapId : 'abyss',
       difficulty: DIFFICULTIES[b.difficulty] ? b.difficulty : 'pilot',
       modifier: normalizeModifier(b.modifier, mode),
+      objective: cleanObjective(b.objective, mode),
       outcome: ['complete', 'failed', 'anarchy'].includes(b.outcome) ? b.outcome : 'complete',
       score: clampInt(b.score, 10000000),
       duration: clampInt(b.duration, 7200),
@@ -3341,6 +3633,7 @@ async function handleApi(request, env, user, ctx = null) {
         .bind(code, matchId, room.seed, room.mode, room.difficulty, outcome, topScore, duration, JSON.stringify(players), JSON.stringify(summary), now).run();
       const runId = inserted.meta?.last_row_id || (await env.DB.prepare('SELECT id FROM runs WHERE room_code = ? AND match_id = ? ORDER BY id DESC LIMIT 1').bind(code, matchId).first())?.id || 0;
       const stmts = [];
+      const beforeGrants = await cosmeticGrants(env, user.sub);
       const members = await env.DB.prepare('SELECT user_sub, callsign FROM room_members WHERE room_code = ?').bind(code).all();
       const confRows = (await env.DB.prepare('SELECT user_sub, score, kills, deaths, escaped FROM result_confirmations WHERE room_code = ? AND match_id = ?').bind(code, matchId).all()).results || [];
       const confMap = new Map(confRows.map((c) => [c.user_sub, c]));
@@ -3358,9 +3651,12 @@ async function handleApi(request, env, user, ctx = null) {
         stmts.push(...award.stmts);
       }
       if (stmts.length) await env.DB.batch(stmts);
+      const grantedSkin = mineNightActive(now) && !beforeGrants.includes(MINE_NIGHT_SKIN);
+      const grantsAfter = grantedSkin ? [...beforeGrants, MINE_NIGHT_SKIN] : beforeGrants;
       const meRow = await env.DB.prepare('SELECT * FROM users WHERE sub = ?').bind(user.sub).first();
-      const profile = meRow ? profileFromRow(meRow) : null;
+      const profile = meRow ? profileFromRow(meRow, grantsAfter) : null;
       const unlocks = profile ? newUnlocks(beforeLevel, profile.level) : [];
+      if (grantedSkin) unlocks.push(mineNightUnlock());
       await bumpMetric(env, 'rooms_finished', now);
       await safePublish(env, `room:${code}`, 'room', { type: 'finished', matchId, outcome, summary });
       return json({ ok: true, summary, profile, xpGained: selfXpGained, unlocks });
@@ -3401,6 +3697,7 @@ async function handleApi(request, env, user, ctx = null) {
       const row = clampAwardStats(room, base, run.outcome, summary.winner || '', winnerTeam, stored || conf, runDuration);
       const beforeRow = await env.DB.prepare('SELECT xp FROM users WHERE sub = ?').bind(user.sub).first();
       const beforeLevel = levelFromXp(beforeRow?.xp || 0);
+      const beforeGrants = await cosmeticGrants(env, user.sub);
       const award = await awardStatements(env, {
         room, runId: run.id, mapId: summary.mapId || cleanMap(room.map, room.mode),
         outcome: run.outcome, duration: runDuration, member, row, now, verified: summary.replayVerified !== false,
@@ -3414,9 +3711,12 @@ async function handleApi(request, env, user, ctx = null) {
         throw err;
       }
       try { await finalizePendingAwards(env, room, run, now, false); } catch { /* best effort */ }
+      const grantedSkin = award.mineNight && !beforeGrants.includes(MINE_NIGHT_SKIN);
+      const grantsAfter = grantedSkin ? [...beforeGrants, MINE_NIGHT_SKIN] : beforeGrants;
       const meRow = await env.DB.prepare('SELECT * FROM users WHERE sub = ?').bind(user.sub).first();
-      const profile = meRow ? profileFromRow(meRow) : null;
+      const profile = meRow ? profileFromRow(meRow, grantsAfter) : null;
       const unlocks = profile ? newUnlocks(beforeLevel, profile.level) : [];
+      if (grantedSkin) unlocks.push(mineNightUnlock());
       return json({ ok: true, xpGained: award.gained, profile, unlocks });
     }
     return fail('not_found', 404);
@@ -3578,6 +3878,12 @@ export default {
     // Public share pages render before auth so shared links work when signed out.
     if ((request.method === 'GET' || request.method === 'HEAD') && (url.pathname === '/s' || url.pathname.startsWith('/s/'))) {
       return handleSharePage(request, env, url);
+    }
+    // Public watch page: served as a static asset without auth.
+    if ((request.method === 'GET' || request.method === 'HEAD') && (url.pathname === '/watch' || url.pathname === '/watch/')) {
+      const assetUrl = new URL(url);
+      assetUrl.pathname = '/watch.html';
+      return env.ASSETS.fetch(new Request(assetUrl.toString(), { method: request.method, headers: request.headers }));
     }
     const dev = devGuestEnabled(env);
 

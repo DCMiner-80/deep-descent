@@ -76,6 +76,14 @@ export const MODIFIERS = {
     id: 'meltdown', name: 'Fast meltdown', short: 'FAST MELTDOWN',
     desc: 'The meltdown escape timer is 45 seconds instead of 90.', coopOnly: true,
   },
+  rail: {
+    id: 'rail', name: 'Railgun duel', short: 'RAILGUNS ONLY',
+    desc: 'Every pilot fights with railguns only. No other primary weapons.',
+  },
+  lowg: {
+    id: 'lowg', name: 'Low gravity', short: 'LOW GRAVITY',
+    desc: 'Ships drift with less drag and move faster.',
+  },
 };
 export const KILL_LIMIT = 15;
 export const ESCAPE_SECONDS = 90;

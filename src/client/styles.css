@@ -876,3 +876,40 @@ body.text-large .brand-tag, body.text-large .eyebrow { font-size: 12.5px; }
   border-top: 1px solid var(--line);
   box-shadow: 0 -10px 24px rgba(0, 0, 0, 0.35);
 }
+
+/* ---------- growth release: Mine Night banner, chaos rule, season track, clips ---------- */
+.portal-mode [data-portal-hide] { display: none !important; }
+.hero-mine-night-banner { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; margin: 0 0 10px; padding: 9px 12px; border: 1px solid rgba(255, 209, 102, 0.32); background: rgba(255, 209, 102, 0.05); font-family: var(--mono); font-size: 11.5px; font-weight: 600; letter-spacing: 0.1em; text-transform: uppercase; color: var(--gold); max-width: 620px; }
+.hero-mine-night-banner #hero-live-count { margin-left: auto; color: #9fc6d8; text-transform: none; letter-spacing: 0.04em; font-weight: 500; }
+.mine-night-badge { display: inline-flex; align-items: center; font-family: var(--display); font-size: 10.5px; font-weight: 700; letter-spacing: 0.14em; color: #041014; background: var(--gold); padding: 3px 8px; }
+.hero-mine-night-banner.is-live { border-color: rgba(255, 209, 102, 0.7); background: rgba(255, 209, 102, 0.13); box-shadow: 0 0 26px rgba(255, 209, 102, 0.12); }
+.hero-mine-night-banner.is-live .mine-night-badge { background: var(--cyan); color: #031015; animation: blink 1.6s infinite; }
+.hero-chaos { margin: 0 0 10px; font-family: var(--mono); font-size: 12px; font-weight: 600; letter-spacing: 0.08em; color: var(--cyan-soft); }
+.hero-chaos .mono { color: var(--gold); }
+.chaos-panel .chaos-title { margin: 0 0 4px; font-family: var(--display); font-size: 15px; font-weight: 700; letter-spacing: 0.08em; text-transform: uppercase; color: var(--gold); }
+.chaos-panel .hint { margin: 0 0 12px; }
+.season-panel .hint { margin: 0 0 10px; }
+.season-track { display: flex; flex-direction: column; gap: 6px; }
+.season-tier { display: flex; align-items: center; gap: 10px; padding: 7px 10px; border: 1px solid var(--line); background: rgba(5, 16, 26, 0.45); font-size: 12.5px; letter-spacing: 0.04em; color: var(--dim); }
+.season-tier .season-tier-level { display: inline-flex; align-items: center; justify-content: center; min-width: 44px; padding: 2px 6px; font-family: var(--mono); font-size: 11px; font-weight: 700; letter-spacing: 0.08em; border: 1px solid var(--line); color: var(--dim); }
+.season-tier .season-tier-glyph { width: 16px; text-align: center; color: var(--dim); }
+.season-tier .season-tier-name { flex: 1 1 auto; color: #cfe8f2; font-weight: 600; }
+.season-tier .season-tier-kind { font-size: 10.5px; letter-spacing: 0.16em; color: var(--dim); }
+.season-tier.unlocked { border-color: rgba(66, 245, 230, 0.32); color: var(--text); }
+.season-tier.unlocked .season-tier-level { color: #041014; background: var(--cyan); border-color: var(--cyan); }
+.season-tier.unlocked .season-tier-glyph { color: var(--cyan); }
+.season-tier.next { border-color: rgba(255, 209, 102, 0.5); background: rgba(255, 209, 102, 0.06); }
+.season-tier.next .season-tier-level { color: #041014; background: var(--gold); border-color: var(--gold); }
+.season-tier.next .season-tier-glyph, .season-tier.next .season-tier-kind { color: var(--gold); }
+.season-tier.locked .season-tier-name { color: var(--dim); }
+.mine-night-head #mine-night-count { margin-left: auto; font-size: 11px; letter-spacing: 0.04em; text-transform: none; color: #9fc6d8; }
+.hud-clip-btn { pointer-events: auto; }
+@media (max-width: 640px) {
+  .hero-mine-night-banner { font-size: 10.5px; align-items: flex-start; }
+  .hero-mine-night-banner #hero-live-count { margin-left: 0; flex-basis: 100%; }
+  .rooms-panel .panel-head-row { flex-wrap: wrap; gap: 8px; }
+  .rooms-panel .panel-head-row > div:last-child { display: flex; flex-wrap: wrap; gap: 6px; }
+  .season-tier { font-size: 12px; padding: 6px 8px; gap: 8px; }
+  .season-tier .season-tier-kind { display: none; }
+  .chaos-panel .btn, .season-panel .btn { width: 100%; }
+}

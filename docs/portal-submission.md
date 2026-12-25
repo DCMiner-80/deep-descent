@@ -74,3 +74,12 @@ Status: December 2026. Sources are linked at the bottom. Rules and rates change;
 **GameDistribution:** https://gamedistribution.com/developers · https://static.gamedistribution.com/developer/developers-guidelines.html · https://static.gamedistribution.com/terms/developer.html · https://gamedistribution.com/developers/faq/general-questions/can-my-game-contain-outgoing-links · https://gamedistribution.com/developers/faq/general-questions/do-i-need-to-implement-any-sdkapi · https://gamedistribution.com/developers/faq/general-questions/can-i-publish-an-iframe-game-that-is-hosted-externally
 
 **Not verified:** current public subscriber totals (Reddit shows weekly visitors/contributions instead), Poki payout minimum, a CrazyGames fixed revenue percentage or QA SLA, GameDistribution numeric size caps and which payout threshold currently applies.
+
+---
+
+## Portal build pack (new)
+
+- **Guest portal mode:** open the site with `?portal=1` (or `?guest=1`) to hide sign-in, Discord, GitHub, install and watch buttons. Play now, offline solo modes, Survival, Expedition, Flight School and Practice still work with no account. Online rooms and sign-in are disabled in this mode.
+- **Pack the build:** run `npm run pack:portal` (or `npm run pack:portal -- --skip-build` to reuse the current `dist/public`). It builds the app and writes `dist/portal/deep-descent-portal.zip` with `index.html` at the root, plus `dist/portal/ITCH_PAGE.md` with ready page text, controls and credits. The packed `index.html` sets the guest-mode flag automatically, so the host needs no query flag; the watch link is hidden and Play now goes to offline solo. The files in `dist/public` stay unchanged.
+- **Limits checked by the script:** at most 1,000 files, 200 MB per file and 500 MB extracted, matching the itch.io HTML5 rules. The ZIP writer has no extra dependencies.
+- **What still needs the owner:** creating the itch.io, CrazyGames, Poki and GameDistribution accounts, filling in the store pages and uploading the pack. The script does not publish anything. Use the main web build for Reddit, DescentBB and the desktop app; use the pack for itch.io first, then a portal-specific build only where the rules allow it.

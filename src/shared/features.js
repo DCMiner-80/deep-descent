@@ -104,6 +104,8 @@ export const COSMETICS = {
     { id: 'violet', name: 'Void Violet', hull: '#31264a', dark: '#150f24', unlockLevel: 4 },
     { id: 'gilded', name: 'Gilded Mine', hull: '#463a20', dark: '#20190b', unlockLevel: 5 },
     { id: 'obsidian', name: 'Obsidian Ace', hull: '#15171d', dark: '#06070a', unlockLevel: 7 },
+    // Mine Night reward: granted by finishing a run inside the Saturday window, not by level.
+    { id: 'minenight', name: 'Mine Night', hull: '#2b2350', dark: '#110c26', unlockLevel: 9999, special: 'mineNight' },
   ],
   trails: [
     { id: 'ion', name: 'Ion Blue', color: '#7fe6ff', unlockLevel: 1 },
@@ -160,11 +162,12 @@ export function xpProgress(xp) {
   };
 }
 
-export function unlockedCosmetics(level) {
+export function unlockedCosmetics(level, bonus = []) {
   const l = Math.max(1, Math.floor(Number(level) || 1));
+  const extra = new Set(Array.isArray(bonus) ? bonus.map(String) : []);
   const out = {};
   for (const kind of COSMETIC_KINDS) {
-    out[fieldName(kind)] = COSMETICS[kind].filter((c) => c.unlockLevel <= l).map((c) => c.id);
+    out[fieldName(kind)] = COSMETICS[kind].filter((c) => c.unlockLevel <= l || extra.has(c.id)).map((c) => c.id);
   }
   return out;
 }
@@ -177,13 +180,15 @@ export function cosmeticById(kind, id) {
 }
 
 // Resolve any selection to valid ids. Locked items fall back to the default pick.
-export function resolveSelection(selection = {}, level = MAX_LEVEL) {
+// bonus lists cosmetic ids granted outside the level path (for example the Mine Night skin).
+export function resolveSelection(selection = {}, level = MAX_LEVEL, bonus = []) {
   const l = Math.max(1, Math.floor(Number(level) || 1));
+  const extra = new Set(Array.isArray(bonus) ? bonus.map(String) : []);
   const out = {};
   for (const kind of COSMETIC_KINDS) {
     const field = fieldName(kind);
     const def = cosmeticById(kind, DEFAULT_COSMETICS[field]);
-    const pick = (COSMETICS[kind] || []).find((c) => c.id === selection[field] && c.unlockLevel <= l);
+    const pick = (COSMETICS[kind] || []).find((c) => c.id === selection[field] && (c.unlockLevel <= l || extra.has(c.id)));
     out[field] = (pick || def || {}).id || DEFAULT_COSMETICS[field];
   }
   const ship = SHIP_CLASSES[selection.shipClass] || SHIP_CLASSES.vanguard;
@@ -225,17 +230,19 @@ export function newUnlocks(levelBefore, levelAfter) {
 }
 
 // Full profile view from a users row and optional live stats row.
-export function profileFromRow(row = {}) {
+// bonus lists cosmetic ids granted outside the level path (for example the Mine Night skin).
+export function profileFromRow(row = {}, bonus = []) {
+  const extra = Array.isArray(bonus) ? bonus.map(String) : [];
   const valid = resolveSelection({
     shipClass: row.ship_class, loadout: row.loadout, skin: row.skin, trail: row.trail, badge: row.badge, decal: row.decal,
-  }, levelFromXp(row.xp || 0));
+  }, levelFromXp(row.xp || 0), extra);
   const prog = xpProgress(row.xp || 0);
   return {
     ...prog,
     shipClass: valid.shipClass,
     loadout: valid.loadout,
     cosmetics: { skin: valid.skin, trail: valid.trail, badge: valid.badge, decal: valid.decal },
-    unlocked: unlockedCosmetics(prog.level),
+    unlocked: unlockedCosmetics(prog.level, extra),
   };
 }
 
@@ -896,5 +903,131 @@ export function mineNightRange(now = Date.now()) {
   const active = t >= start && t < start + MINE_NIGHT.durationMs;
   const nextStart = active ? start + WEEK_MS : start;
   return { start, end: start + MINE_NIGHT.durationMs, active, nextStart, nextEnd: nextStart + MINE_NIGHT.durationMs };
+}
+
+// Mine Night rewards: double XP while the window is live, and a one-time skin grant
+export const MINE_NIGHT_SKIN = 'minenight';
+export const MINE_NIGHT_XP_MULT = 2;
+export function mineNightActive(now = Date.now()) { return mineNightRange(now).active; }
+export function mineNightXp(xp, now = Date.now()) {
+  const n = Math.max(0, Math.round(Number(xp) || 0));
+  return mineNightActive(now) ? Math.min(5000, n * MINE_NIGHT_XP_MULT) : n;
+}
+
+// ---------------------------------------------------------------------------
+// Chaos rule of the week: one rotating rule and map for every pilot
+// ---------------------------------------------------------------------------
+export const CHAOS_RULES = [
+  { id: 'rail', modifier: 'rail', name: 'Railgun Duel', desc: 'Every pilot fires railguns only. No other primaries.' },
+  { id: 'lowg', modifier: 'lowg', name: 'Low Gravity', desc: 'Light drift and faster thrust for every pilot.' },
+  { id: 'hazard', modifier: 'hazard', name: 'Hazard Storm', desc: 'Twice as many hazards and 1.5x hazard damage.' },
+  { id: 'shield', modifier: 'shield', name: 'Thin Shields', desc: 'Shields cap at 55 for every pilot.' },
+];
+const CHAOS_MAPS = ['arena', 'circuit', 'trench', 'spire', 'abyss'];
+export function chaosConfig(now = Date.now()) {
+  const range = weeklyRange(now);
+  const weekNum = Number(String(range.key || '').split('-W')[1]) || 1;
+  const idx = ((weekNum - 1) % CHAOS_RULES.length + CHAOS_RULES.length) % CHAOS_RULES.length;
+  const rule = CHAOS_RULES[idx];
+  return {
+    weekKey: range.key, id: rule.id, modifier: rule.modifier, name: rule.name, desc: rule.desc,
+    mode: 'anarchy', mapId: CHAOS_MAPS[(weekNum - 1 + CHAOS_MAPS.length) % CHAOS_MAPS.length],
+    difficulty: 'pilot', bots: 5, killLimit: 15, roundMinutes: 6,
+    seed: (hashString(`dd-chaos-v1|${range.key}`) || 1) >>> 0,
+    startsAt: range.start, endsAt: range.end,
+  };
+}
+
+// ---------------------------------------------------------------------------
+// Season reward track: visible cosmetic unlocks by level for the current month
+// ---------------------------------------------------------------------------
+export const SEASON_TRACK = [
+  { level: 2, kind: 'skins', id: 'ember' },
+  { level: 3, kind: 'trails', id: 'solar' },
+  { level: 4, kind: 'decals', id: 'chevron' },
+  { level: 5, kind: 'skins', id: 'gilded' },
+  { level: 6, kind: 'badges', id: 'elite' },
+  { level: 7, kind: 'skins', id: 'obsidian' },
+  { level: 8, kind: 'trails', id: 'nova' },
+  { level: 9, kind: 'decals', id: 'crown' },
+  { level: 10, kind: 'badges', id: 'legend' },
+];
+export function seasonTrack(now = Date.now(), level = 1, bonus = []) {
+  const l = Math.max(1, Math.floor(Number(level) || 1));
+  const key = seasonKey(now);
+  const range = seasonRange(key);
+  const extra = new Set(Array.isArray(bonus) ? bonus.map(String) : []);
+  const items = SEASON_TRACK.map((t, i) => {
+    const c = cosmeticById(t.kind, t.id) || { name: t.id, glyph: '' };
+    return {
+      tier: i + 1, level: t.level, kind: t.kind, field: fieldName(t.kind), id: t.id,
+      name: c.name || t.id, glyph: c.glyph || '', unlocked: l >= t.level || extra.has(t.id),
+    };
+  });
+  const unlockedCount = items.filter((i) => i.unlocked).length;
+  return {
+    season: key, label: seasonLabel(key), startsAt: range.start, endsAt: range.end, level: l,
+    items, unlockedCount, total: items.length, next: items.find((i) => !i.unlocked) || null,
+  };
+}
+
+// ---------------------------------------------------------------------------
+// Named bot pilots: each has a skill tier and a ship class
+// ---------------------------------------------------------------------------
+export const BOT_PILOT_ROSTER = [
+  { name: 'Rook', skill: 'ace', shipClass: 'juggernaut', taunt: 'Heavy hull, heavy hands.' },
+  { name: 'Vega', skill: 'pilot', shipClass: 'vanguard', taunt: 'I learn your moves fast.' },
+  { name: 'Nyx', skill: 'ace', shipClass: 'scout', taunt: 'You will never see me coming.' },
+  { name: 'Talon', skill: 'pilot', shipClass: 'scout', taunt: 'Stay still. This will be quick.' },
+  { name: 'Kestrel', skill: 'pilot', shipClass: 'vanguard', taunt: 'Let us make this interesting.' },
+  { name: 'Mako', skill: 'cadet', shipClass: 'juggernaut', taunt: 'New to the mine. Let us fly.' },
+];
+export const BOT_PILOT_SKILLS = {
+  cadet: { dmg: 0.8, rate: 0.9, speed: 0.92 },
+  pilot: { dmg: 1, rate: 1, speed: 1 },
+  ace: { dmg: 1.2, rate: 1.12, speed: 1.06 },
+};
+
+// ---------------------------------------------------------------------------
+// Daily ghost: the day's best run path, stored as [t, x, y, z] samples
+// ---------------------------------------------------------------------------
+export const GHOST_MAX_POINTS = 400;
+export function normalizeGhostSamples(raw) {
+  if (!Array.isArray(raw) || raw.length < 2 || raw.length > GHOST_MAX_POINTS) return null;
+  const out = [];
+  let lastT = -1;
+  for (const s of raw) {
+    if (!Array.isArray(s) || s.length !== 4) return null;
+    const nums = s.map(Number);
+    if (nums.some((n) => !Number.isFinite(n))) return null;
+    const [t, x, y, z] = nums;
+    if (t < 0 || t > 7300 || t < lastT) return null;
+    if (Math.abs(x) > 5000 || Math.abs(y) > 5000 || Math.abs(z) > 5000) return null;
+    lastT = t;
+    out.push([Math.round(t * 10) / 10, Math.round(x * 10) / 10, Math.round(y * 10) / 10, Math.round(z * 10) / 10]);
+  }
+  return out;
+}
+export function ghostFromReplay(replay, maxPoints = GHOST_MAX_POINTS) {
+  const samples = Array.isArray(replay?.samples) ? replay.samples : [];
+  const pts = [];
+  let lastT = -1;
+  for (const s of samples) {
+    if (!s || !Number.isFinite(Number(s.t)) || !Array.isArray(s.p) || !Array.isArray(s.p[0])) continue;
+    const pt = s.p[0].map(Number);
+    if (pt.length !== 3 || pt.some((n) => !Number.isFinite(n))) continue;
+    const t = Number(s.t);
+    if (t < lastT) continue;
+    lastT = t;
+    pts.push([t, pt[0], pt[1], pt[2]]);
+  }
+  if (pts.length < 2) return null;
+  const cap = Math.max(2, Math.min(GHOST_MAX_POINTS, Math.floor(Number(maxPoints) || GHOST_MAX_POINTS)));
+  let picked = pts;
+  if (pts.length > cap) {
+    picked = [];
+    for (let i = 0; i < cap; i++) picked.push(pts[Math.round((i * (pts.length - 1)) / (cap - 1))]);
+  }
+  return normalizeGhostSamples(picked.map((p) => p.map((n) => Math.round(n * 10) / 10)));
 }
 

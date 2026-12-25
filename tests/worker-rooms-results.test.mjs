@@ -2,7 +2,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import worker from '../src/worker.js';
-import { runXp, crewScale } from '../src/shared/features.js';
+import { runXp, crewScale, mineNightXp } from '../src/shared/features.js';
 import {
   ORIGIN, makeEnv, req, post, postForm, runCalls, allCalls, firstCalls, roomRow, memberRow,
 } from './helpers/fake-d1.mjs';
@@ -357,7 +357,7 @@ test('POST finish awards the finisher now and leaves unconfirmed crew members fo
   const res = await worker.fetch(post('/api/rooms/ABCD/finish', 'alice', FINISH_BODY), env);
   assert.equal(res.status, 200);
   const data = await res.json();
-  const aliceXp = runXp({ mode: 'coop', difficulty: 'pilot', outcome: 'complete', score: 5000, kills: 1, escaped: true, won: true, duration: 180 });
+  const aliceXp = mineNightXp(runXp({ mode: 'coop', difficulty: 'pilot', outcome: 'complete', score: 5000, kills: 1, escaped: true, won: true, duration: 180 }), Date.now());
   assert.equal(data.ok, true);
   assert.equal(data.duplicate, undefined);
   assert.equal(data.xpGained, aliceXp);
@@ -389,7 +389,7 @@ test('POST finish pays confirmed crew members with stats clamped to their own co
   const res = await worker.fetch(post('/api/rooms/ABCD/finish', 'alice', FINISH_BODY), env);
   assert.equal(res.status, 200);
   const data = await res.json();
-  const aliceXp = runXp({ mode: 'coop', difficulty: 'pilot', outcome: 'complete', score: 5000, kills: 1, escaped: true, won: true, duration: 180 });
+  const aliceXp = mineNightXp(runXp({ mode: 'coop', difficulty: 'pilot', outcome: 'complete', score: 5000, kills: 1, escaped: true, won: true, duration: 180 }), Date.now());
   assert.equal(data.xpGained, aliceXp, 'response XP is still the finisher own award');
   const parts = runCalls(calls, /INSERT INTO run_participants/i);
   assert.equal(parts.length, 2);
@@ -397,7 +397,7 @@ test('POST finish pays confirmed crew members with stats clamped to their own co
   assert.ok(bobPart, 'confirmed teammate is logged with the finisher');
   // Reported Bob: score 9000, kills 6, deaths 1, escaped 1. Confirmation: score 3000, kills 9, deaths 0, escaped 1.
   assert.deepEqual(bobPart.args.slice(0, 12), [77, 'dev:bob', 'Bob', 'coop', 'trench', 'complete', 3000, 6, 0, 1, 1, 180], 'score and deaths take the lower value, kills cannot be raised');
-  const bobXp = runXp({ mode: 'coop', difficulty: 'pilot', outcome: 'complete', score: 3000, kills: 6, escaped: true, won: true, duration: 180 });
+  const bobXp = mineNightXp(runXp({ mode: 'coop', difficulty: 'pilot', outcome: 'complete', score: 3000, kills: 6, escaped: true, won: true, duration: 180 }), Date.now());
   const bobUser = runCalls(calls, /INSERT INTO users \(sub, name, created_at, last_seen, missions/i).find((c) => c.args[0] === 'dev:bob');
   assert.ok(bobUser);
   assert.equal(bobUser.args[5], 3000);
@@ -471,7 +471,7 @@ test('POST /api/rooms/:code/confirm stores the first confirmation and awards the
   const res = await worker.fetch(post('/api/rooms/ABCD/confirm', 'alice', { matchId: 2, score: 9000, kills: 99, deaths: 2, escaped: true }), env);
   assert.equal(res.status, 200);
   const data = await res.json();
-  const xp = runXp({ mode: 'coop', difficulty: 'pilot', outcome: 'complete', score: 4000, kills: 6, escaped: true, won: true, duration: 200 });
+  const xp = mineNightXp(runXp({ mode: 'coop', difficulty: 'pilot', outcome: 'complete', score: 4000, kills: 6, escaped: true, won: true, duration: 200 }), Date.now());
   assert.equal(data.ok, true);
   assert.equal(data.already, undefined);
   assert.equal(data.xpGained, xp);
@@ -579,7 +579,7 @@ test('GET room gives unconfirmed pilots the reported result after the 30 second 
   const parts = runCalls(late.calls, /INSERT INTO run_participants/i);
   assert.equal(parts.length, 1);
   assert.deepEqual(parts[0].args.slice(0, 12), [42, 'dev:bob', 'Bob', 'coop', 'trench', 'complete', 9000, 6, 1, 1, 1, 180]);
-  const bobXp = runXp({ mode: 'coop', difficulty: 'pilot', outcome: 'complete', score: 9000, kills: 6, escaped: true, won: true, duration: 180 });
+  const bobXp = mineNightXp(runXp({ mode: 'coop', difficulty: 'pilot', outcome: 'complete', score: 9000, kills: 6, escaped: true, won: true, duration: 180 }), Date.now());
   const bobUser = runCalls(late.calls, /INSERT INTO users \(sub, name, created_at, last_seen, missions/i)[0];
   assert.equal(bobUser.args[0], 'dev:bob');
   assert.equal(bobUser.args[8], bobXp);

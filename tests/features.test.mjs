@@ -138,7 +138,9 @@ test('cosmetics have defaults at level 1 and unique ids', () => {
   assert.ok(l1Skins.every((id) => cosmeticById('skins', id).unlockLevel === 1));
   assert.ok(l1Skins.includes('standard'));
   assert.ok(!l1Skins.includes('ember'));
-  assert.equal(unlockedCosmetics(50).skin.length, COSMETICS.skins.length);
+  assert.equal(unlockedCosmetics(50).skin.length, COSMETICS.skins.filter((c) => !c.special).length);
+  assert.ok(!unlockedCosmetics(50).skin.includes('minenight'));
+  assert.ok(unlockedCosmetics(1, ['minenight']).skin.includes('minenight'));
 });
 
 test('daily and weekly challenges are deterministic and well-formed', () => {

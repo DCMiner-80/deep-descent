@@ -3,7 +3,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import worker from '../src/worker.js';
-import { validateRunResult, plausibilityCaps, UNVERIFIED_RUN_XP_CAP, runXp } from '../src/shared/features.js';
+import { validateRunResult, plausibilityCaps, UNVERIFIED_RUN_XP_CAP, runXp, mineNightXp } from '../src/shared/features.js';
 import { makeEnv, req, post, roomRow, memberRow, runCalls } from './helpers/fake-d1.mjs';
 
 const now = Date.now();
@@ -69,19 +69,20 @@ test('validateRunResult caps a short run to plausible stats and still accepts a 
 });
 
 test('finish without a stored replay logs the run but caps XP at the unverified baseline', async () => {
-  const full = runXp({ mode: 'coop', difficulty: 'pilot', outcome: 'complete', score: 5000, kills: 1, escaped: true, won: true, duration: 180 });
+  const full = mineNightXp(runXp({ mode: 'coop', difficulty: 'pilot', outcome: 'complete', score: 5000, kills: 1, escaped: true, won: true, duration: 180 }), Date.now());
   assert.ok(full > UNVERIFIED_RUN_XP_CAP, 'precondition: a verified run earns more than the cap');
 
   const none = finishEnv({ storedReplay: null });
   const res = await worker.fetch(post('/api/rooms/ABCD/finish', 'alice', ALICE_BODY), none.env);
   assert.equal(res.status, 200);
   const data = await res.json();
-  assert.equal(data.xpGained, UNVERIFIED_RUN_XP_CAP);
+  const capped = mineNightXp(UNVERIFIED_RUN_XP_CAP, Date.now());
+  assert.equal(data.xpGained, capped);
   assert.equal(data.summary.replayVerified, false);
   const runInsert = runCalls(none.calls, /INSERT INTO runs \(/i)[0];
   assert.equal(JSON.parse(runInsert.args[9]).replayVerified, false);
   const userRow = runCalls(none.calls, /INSERT INTO users \(sub, name, created_at, last_seen, missions/i)[0];
-  assert.equal(userRow.args[8], UNVERIFIED_RUN_XP_CAP);
+  assert.equal(userRow.args[8], capped);
 
   const verified = finishEnv({ storedReplay: ALICE_REPLAY });
   const ok = await worker.fetch(post('/api/rooms/ABCD/finish', 'alice', ALICE_BODY), verified.env);

@@ -2,7 +2,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import worker, { METRIC_EVENTS } from '../src/worker.js';
-import { dailyKey, dailyConfig, dailyEndsAt, runXp } from '../src/shared/features.js';
+import { dailyKey, dailyConfig, dailyEndsAt, runXp, mineNightXp } from '../src/shared/features.js';
 import {
   ORIGIN, makeEnv, req, post, runCalls, allCalls, firstCalls, roomRow, captureRoomWrites,
 } from './helpers/fake-d1.mjs';
@@ -167,7 +167,7 @@ test('POST /api/daily/finish validates the run, logs a normal run and awards XP'
   assert.equal(res.status, 200);
   const data = await res.json();
   const conf = dailyConfig();
-  const gained = runXp({ mode: 'coop', difficulty: conf.difficulty, outcome: 'complete', score: 4000, kills: 5, escaped: true, won: true, duration: 120 });
+  const gained = mineNightXp(runXp({ mode: 'coop', difficulty: conf.difficulty, outcome: 'complete', score: 4000, kills: 5, escaped: true, won: true, duration: 120 }), Date.now());
   assert.equal(data.ok, true);
   assert.equal(data.xpGained, gained);
   assert.ok(data.summary && data.daily);

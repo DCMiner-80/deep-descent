@@ -61,7 +61,7 @@ test('Expedition flow: start, carry to the next mine, finish, win and fail', () 
   assert.ok(launch.includes("mode: 'coop'"));
   assert.ok(launch.includes('expedition: { stage: index + 1, total: exp.length, title: exp.plan.label.toUpperCase() }'));
   assert.ok(launch.includes('if (exp.carry) opts.carry = exp.carry;'));
-  assert.ok(launch.includes("if (index === 0) api.metric('offline_launch')"));
+  assert.ok(launch.includes("if (index === 0) trackEvent('offline_launch')"));
 
   const end = fnBody(main, 'handleExpeditionEnd');
   assert.ok(end, 'handleExpeditionEnd is defined');

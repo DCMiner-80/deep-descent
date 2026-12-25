@@ -257,3 +257,18 @@ Do this after itch.io and the community posts, and only with a guest build (Play
 - [ ] Decide on Poki / GameDistribution after the first month (needs portal-specific builds and account/link handling).
 - [ ] After 4–6 weeks, review `/admin/reports` metrics (returning pilots, queue joins, offline launches/finishes, weekly starts) before spending on ads.
 - [ ] Keep the version, README and release notes in step with each launch post.
+
+---
+
+## 10. Growth release additions
+
+- **Daily rival ghost:** Mine of the Day stores the best run path for the day. The next pilot starts with a glowing ghost ship that repeats that run, so every daily run is a race against a visible rival. The home panel shows the ghost to beat.
+- **Pilot bots with names and skills:** offline Anarchy and Team Anarchy use six named pilots (Rook, Vega, Nyx, Talon, Kestrel, Mako) with Cadet, Pilot and Ace skill tiers. Each bot picks up a damage and fire-rate upgrade every fourth kill. A bot gets a rival line on the results screen, and the home screen has an **Anarchy now** button for a full match in one click.
+- **Save clip:** press `K` in a match or use **Save clip** on the results screen and the game saves up to the last 15 seconds of the game view as a `WebM` file (when the browser supports MediaRecorder). The file name includes the callsign and time. The clip records at up to 1280×720 and burns in a caption with callsign, mode, map, score, kills, deaths and match time. The in-game HUD is not in the video.
+- **Beat-my-run links:** shared result pages (`/s/CODE`) now have a button that leads straight into the same mine: `Play this exact mine` for seed links, today's mine for daily links, this week's mine for weekly links, and a matching offline sortie for offline runs.
+- **Public watch page:** `/watch` shows public online matches with a live scoreboard and a top-down map. Snapshots come from each room host every few seconds; private rooms are hidden and no sign-in is needed.
+- **Chaos rule of the week:** one rule rotates every ISO week in Anarchy on a set map: Railgun Duel, Low Gravity, Hazard Storm or Thin Shields. The landing page and home screen show the current rule, and **Play chaos run** starts it at once against five bot pilots.
+- **Mine Night rewards:** while the Saturday 19:00–21:00 UTC window is live, online room results, Mine of the Day runs and local offline runs earn double XP. Every finished run in the window (online, daily, weekly community seed, seed challenge or offline sortie) earns the grant-only **Mine Night** ship skin; a skin earned offline carries to the account on offline progress import. Weekly and seed challenge runs do not award account XP (existing rule). The landing page shows a Mine Night banner with a countdown and online count, and a scheduled workflow sends a browser push reminder in the window before the start.
+- **Season reward track:** the home screen shows a season track with the skins, trails, badges and decals that unlock at levels 2 to 10, plus the next reward to chase.
+- **Portal guest pack:** `?portal=1` gives a guest-only build, and `npm run pack:portal` makes `dist/portal/deep-descent-portal.zip` with page copy for itch.io. The packed `index.html` forces guest mode automatically, hides the watch link and keeps Play now on offline solo.
+- **Discord community posts:** a workflow posts Mine of the Day, the weekly community mine and the Mine Night reminder through a Discord webhook. Setup steps are in `docs/community-bot.md`. Owning a Discord server, webhook and portal accounts still needs the owner.

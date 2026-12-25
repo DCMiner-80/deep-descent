@@ -1,0 +1,30 @@
+name: Mine Night reminder
+
+# Sends a browser push reminder about 30 minutes before Mine Night
+# (Saturdays 19:00-21:00 UTC). The Worker must have the same value in its
+# CRON_SECRET environment secret; the route answers 503 until it is set.
+on:
+  schedule:
+    - cron: '*/10 18 * * 6'
+  workflow_dispatch:
+
+jobs:
+  remind:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Call the Worker reminder route
+        env:
+          CRON_SECRET: ${{ secrets.CRON_SECRET }}
+          SITE_URL: ${{ vars.DD_SITE_URL }}
+        run: |
+          set -euo pipefail
+          if [ -z "${CRON_SECRET}" ]; then
+            echo "CRON_SECRET repository secret is not set." >&2
+            exit 1
+          fi
+          BASE="${SITE_URL:-https://deep-descent-x0e4wn.freebuff.site}"
+          BASE="${BASE%/}"
+          echo "POST ${BASE}/api/cron/mine-night"
+          curl -fsS -X POST -H "Authorization: Bearer ${CRON_SECRET}" "${BASE}/api/cron/mine-night"
+          echo
