@@ -112,7 +112,7 @@ Rules below come from the 2026 research listed in section 8. Always re-read a su
 - Link directly to the game: https://deep-descent-x0e4wn.freebuff.site
 - Say "free in the browser, no download, no account needed to start".
 - Attach gameplay footage (video or GIF) or a real screenshot. Posting text only performs badly and breaks some subreddit rules.
-- Ready media files are in `public/assets/media/`: `deep-descent-trailer.mp4` (29 s, 1920x1080, real gameplay and game audio) and six 1600x900 screenshots: `screenshot-leviathan-raid.jpg`, `screenshot-ultimate.jpg`, `screenshot-mine-event.jpg`, `screenshot-core-heist.jpg`, `screenshot-world-eater.jpg`, `screenshot-anarchy.jpg`. The trailer shows the Leviathan Raid, ship ultimates, mine events, Core Heist, solo Anarchy and the World Eater. `screenshot-world-eater.jpg` shows the real Community Raid panel with sample week data from a local test build (62% damage, seven pilots).
+- Ready media files are in `public/assets/media/`: `deep-descent-trailer.mp4` (29 s, 1920x1080, real gameplay with the original trailer score, music only) and six 1600x900 screenshots: `screenshot-leviathan-raid.jpg`, `screenshot-ultimate.jpg`, `screenshot-mine-event.jpg`, `screenshot-core-heist.jpg`, `screenshot-world-eater.jpg`, `screenshot-anarchy.jpg`. The trailer shows the Leviathan Raid, ship ultimates, mine events, Core Heist, solo Anarchy and the World Eater. `screenshot-world-eater.jpg` shows the real Community Raid panel with sample week data from a local test build (62% damage, seven pilots).
 - Do not use generated/AI art as gameplay footage for subreddits that ban AI content.
 - Post one place at a time and answer comments for a few hours.
 
